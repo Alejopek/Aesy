@@ -1,0 +1,5 @@
+         1798585240.074  2837  3693 D GreezeManager: onForegroundServicesChanged pid=28607 uid=10526 fg=true
+         1798585250.128  2837  3695 D GreezeManager: Uid 10526 was show on screen, skip it
+         1798585425.849  2837  3693 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' ACQ=-3m5s766ms LONG (uid=10526 pid=28607 pkg=dev.aesy.spike)], disabled: true, procState: 4, reason: greeze
+         1798585430.318  2837  4625 D GreezeManager: THAW uid = 10526 pid = [ 28607 ]  reason : PACKET caller : 1000
+         1798585430.319  2837  4625 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' DISABLED (uid=10526 pid=28607 pkg=dev.aesy.spike)], disabled: false, procState: 4, reason: greeze

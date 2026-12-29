@@ -1,0 +1,157 @@
+namespace aesy.tls
+
+@repr(transparent) @derive(Copy)
+priv struct IdentityPtr { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+priv struct SessionPtr { priv raw: u64 }
+
+/// El contrato de cada función está en `aesy_tls.h`.
+pub extern service Sys {
+    priv fn identity_open(path: [u8], id: [u8], mut error: i32) -> Option<IdentityPtr> = "aesy_identity_open"
+    priv fn identity_free(id: IdentityPtr) = "aesy_identity_free"
+    priv fn identity_cert(id: IdentityPtr, mut out: [u8]) -> i64 = "aesy_identity_cert"
+    priv fn tls_new(id: IdentityPtr, role: i32, pinned: [u8], mut error: i32) -> Option<SessionPtr> = "aesy_tls_new"
+    priv fn tls_free(s: SessionPtr) = "aesy_tls_free"
+    priv fn tls_feed(s: SessionPtr, bytes: [u8]) -> i32 = "aesy_tls_feed"
+    priv fn tls_drain(s: SessionPtr, mut out: [u8]) -> i64 = "aesy_tls_drain"
+    priv fn tls_handshake(s: SessionPtr) -> i32 = "aesy_tls_handshake"
+    priv fn tls_read(s: SessionPtr, mut out: [u8]) -> i64 = "aesy_tls_read"
+    priv fn tls_write(s: SessionPtr, bytes: [u8]) -> i64 = "aesy_tls_write"
+    priv fn tls_close(s: SessionPtr) -> i32 = "aesy_tls_close"
+    priv fn tls_peer_cert(s: SessionPtr, mut out: [u8]) -> i64 = "aesy_tls_peer_cert"
+    priv fn cert_cn_raw(der: [u8], mut out: [u8]) -> i64 = "aesy_cert_cn"
+    priv fn cert_spki_raw(der: [u8], mut out: [u8]) -> i64 = "aesy_cert_spki"
+    priv fn sha256_raw(bytes: [u8], mut out: [u8]) -> i32 = "aesy_sha256"
+    priv fn random_raw(mut out: [u8]) -> i32 = "aesy_random"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Failure { Argument, Io, Crypto, Protocol, Pin, Closed, Space, State }
+
+@derive(Copy, Eq)
+pub enum Role { Client, Server }
+
+/// Un certificado propio de KDE Connect pesa menos de 1 KiB.
+priv const MAX_CERT: u64 = 8192
+
+priv fn failure(code: i64) -> Failure {
+    match code {
+        -1 => .Argument,
+        -2 => .Io,
+        -4 => .Protocol,
+        -5 => .Pin,
+        -6 => .Closed,
+        -7 => .Space,
+        -8 => .State,
+        _ => .Crypto,
+    }
+}
+
+priv fn sized(n: i64) -> u64 fails { Failure } {
+    if n < 0 { fail failure(n) }
+    n.to_u64()
+}
+
+pub linear struct Identity { priv ptr: IdentityPtr }
+
+pub fn Identity.open(path: str, id: str) -> Identity needs { Sys } fails { Failure } {
+    let error: i32 = 0
+    let .Some(ptr) = Sys.identity_open(path, id, mut error) else { fail failure(error.to_i64()) }
+    Identity { ptr }
+}
+
+pub fn Identity.close(move id: Identity) needs { Sys } {
+    let Identity { ptr } = move id
+    Sys.identity_free(ptr)
+}
+
+pub fn Identity.cert(id: Identity) -> Vec<u8> needs { Sys } fails { Failure } {
+    let out = Vec.filled<u8>(MAX_CERT, 0)
+    let n = sized(Sys.identity_cert(id.ptr, mut out))?
+    out.truncate(n)
+    out
+}
+
+pub linear struct Session { priv ptr: SessionPtr }
+
+/// Con `pinned` vacío acepta cualquier certificado y quien llama decide si confía.
+pub fn Session.open(id: Identity, role: Role, pinned: [u8]) -> Session needs { Sys } fails { Failure } {
+    let error: i32 = 0
+    let role: i32 = if role is .Client { 0 } else { 1 }
+    let .Some(ptr) = Sys.tls_new(id.ptr, role, pinned, mut error) else { fail failure(error.to_i64()) }
+    Session { ptr }
+}
+
+pub fn Session.free(move s: Session) needs { Sys } {
+    let Session { ptr } = move s
+    Sys.tls_free(ptr)
+}
+
+pub fn Session.feed(mut s: Session, bytes: [u8]) needs { Sys } fails { Failure } {
+    let _ = sized(Sys.tls_feed(s.ptr, bytes).to_i64())?
+}
+
+/// Agrega a `out` todo lo cifrado que falta enviar. Llamar también después de un error.
+pub fn Session.drain(mut s: Session, mut out: std.bytes.Bytes) needs { Sys } fails { Failure } {
+    let chunk: [u8; 4096] = [0; 4096]
+    while true {
+        let n = sized(Sys.tls_drain(s.ptr, mut chunk))?
+        if n == 0 { return }
+        out.push_bytes(chunk[..n])
+    }
+}
+
+/// `true` cuando el saludo terminó, `false` si faltan bytes del otro lado.
+pub fn Session.handshake(mut s: Session) -> bool needs { Sys } fails { Failure } {
+    sized(Sys.tls_handshake(s.ptr).to_i64())? == 0
+}
+
+/// Agrega a `out` a lo sumo 4096 bytes en claro. Devuelve 0 si faltan bytes del otro lado.
+pub fn Session.read(mut s: Session, mut out: std.bytes.Bytes) -> u64 needs { Sys } fails { Failure } {
+    let chunk: [u8; 4096] = [0; 4096]
+    let n = sized(Sys.tls_read(s.ptr, mut chunk))?
+    out.push_bytes(chunk[..n])
+    n
+}
+
+pub fn Session.write(mut s: Session, bytes: [u8]) needs { Sys } fails { Failure } {
+    let _ = sized(Sys.tls_write(s.ptr, bytes))?
+}
+
+pub fn Session.shutdown(mut s: Session) needs { Sys } fails { Failure } {
+    let _ = sized(Sys.tls_close(s.ptr).to_i64())?
+}
+
+pub fn Session.peer_cert(s: Session) -> Vec<u8> needs { Sys } fails { Failure } {
+    let out = Vec.filled<u8>(MAX_CERT, 0)
+    let n = sized(Sys.tls_peer_cert(s.ptr, mut out))?
+    out.truncate(n)
+    out
+}
+
+pub fn cert_cn(der: [u8]) -> Vec<u8> needs { Sys } fails { Failure } {
+    let out = Vec.filled<u8>(256, 0)
+    let n = sized(Sys.cert_cn_raw(der, mut out))?
+    out.truncate(n)
+    out
+}
+
+pub fn cert_spki(der: [u8]) -> Vec<u8> needs { Sys } fails { Failure } {
+    let out = Vec.filled<u8>(MAX_CERT, 0)
+    let n = sized(Sys.cert_spki_raw(der, mut out))?
+    out.truncate(n)
+    out
+}
+
+pub fn sha256(bytes: [u8]) -> [u8; 32] needs { Sys } fails { Failure } {
+    let out: [u8; 32] = [0; 32]
+    let _ = sized(Sys.sha256_raw(bytes, mut out).to_i64())?
+    out
+}
+
+pub fn random(count: u64) -> Vec<u8> needs { Sys } fails { Failure } {
+    let out = Vec.filled<u8>(count, 0)
+    let _ = sized(Sys.random_raw(mut out).to_i64())?
+    out
+}

@@ -1,0 +1,1 @@
+Package { name: "heartbeat", ffi: Ffi { symbols: ["Java_dev_aesy_spike_Core_*"] } }

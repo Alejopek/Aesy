@@ -1,0 +1,79 @@
+namespace aesy.tls
+
+const PC: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const PHONE: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+/// Pasa los bytes de una sesión a la otra hasta que ninguna tenga nada para decir.
+fn pump(mut a: Session, mut b: Session) -> bool needs { Sys } fails { Failure } {
+    let wire = std.bytes.Bytes.new()
+    let done = (false, false)
+    for _ in 0..8 {
+        wire.clear()
+        done.0 = a.handshake()?
+        a.drain(mut wire)?
+        b.feed(wire)?
+        wire.clear()
+        done.1 = b.handshake()?
+        b.drain(mut wire)?
+        a.feed(wire)?
+    }
+    done.0 && done.1
+}
+
+test "ID-3 ID-4: dos identidades se saludan, se fijan y rechazan a una tercera" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("aesy-tls")?
+        defer std.r#test.TempDir.close(move dir)?
+        let pc = Identity.open(dir.join("pc.pem"), PC)?
+        defer Identity.close(move pc)
+        let phone = Identity.open(dir.join("phone.pem"), PHONE)?
+        defer Identity.close(move phone)
+        let other = Identity.open(dir.join("other.pem"), PHONE)?
+        defer Identity.close(move other)
+
+        let a = Session.open(pc, .Client, b"")?
+        defer Session.free(move a)
+        let b = Session.open(phone, .Server, b"")?
+        defer Session.free(move b)
+        assert pump(mut a, mut b)?
+        let seen = a.peer_cert()?
+        assert seen == phone.cert()?
+        assert std.text.from_utf8_slice(cert_cn(seen)?)? == PHONE
+        a.write("hola")?
+        let wire = std.bytes.Bytes.new()
+        a.drain(mut wire)?
+        b.feed(wire)?
+        let text = std.bytes.Bytes.new()
+        assert b.read(mut text)? == 4
+        assert text.to_str()? == "hola"
+        assert b.read(mut text)? == 0
+
+        // Mismo ID, otra clave: es lo que haría quien suplanta al teléfono emparejado.
+        let c = Session.open(pc, .Client, seen)?
+        defer Session.free(move c)
+        let d = Session.open(other, .Server, b"")?
+        defer Session.free(move d)
+        assert (try pump(mut c, mut d)) is .Err(.Pin)
+
+        // Lo mismo cuando la PC es el servidor TLS.
+        let g = Session.open(pc, .Server, seen)?
+        defer Session.free(move g)
+        let h = Session.open(other, .Client, b"")?
+        defer Session.free(move h)
+        assert (try pump(mut h, mut g)) is .Err(.Pin)
+
+        let e = Session.open(pc, .Client, seen)?
+        defer Session.free(move e)
+        let f = Session.open(phone, .Server, pc.cert()?)?
+        defer Session.free(move f)
+        assert pump(mut e, mut f)?
+    }
+}
+
+test "PA-1: SHA-256 conocido y bytes aleatorios distintos" {
+    provide { Sys } {
+        assert std.enc.hex_str(sha256("abc")?) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert random(16)? != random(16)?
+        assert (try cert_cn("basura")) is .Err(_)
+    }
+}

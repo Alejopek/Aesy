@@ -1,0 +1,260 @@
+namespace spike.a
+
+// Uso: aesy-a [IP:puerto]. Sin destino anuncia por difusión al 1716. Guarda su estado en `AESY_STATE`, que ya tiene que
+// existir con permisos 0700.
+
+priv const SECOND: u64 = 1_000_000_000
+priv const NAME: str = "Aesy (prueba)"
+
+@derive(Copy, Eq, Show)
+priv enum Stop { Timeout, Closed, TooLong, BadIdentity, NotSameDevice, Rejected, BadPacket, NoPort }
+
+priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+priv fn millis() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// LI-2: toda espera termina en `deadline`, aunque el otro lado mande de a un byte.
+priv fn wait(fd: std.os.Fd, flag: std.sys.InterestFlag, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Stop } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(flag))?
+    let events = Vec.new<std.sys.PollEvent>()
+    while true {
+        let at = now()
+        if at >= deadline { fail Stop.Timeout }
+        if std.sys.Poll.wait(mut poller, mut events, .Some(deadline - at))? > 0 { return }
+    }
+}
+
+priv fn receive(fd: std.os.Fd, mut into: std.bytes.Bytes, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Stop } {
+    wait(fd, .Readable, deadline)?
+    if std.sys.Net.recv_upto(fd, mut into, 4096)? == 0 { fail Stop.Closed }
+}
+
+priv fn send(fd: std.os.Fd, bytes: std.bytes.Bytes, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Stop } {
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        wait(fd, .Writable, deadline)?
+        sent += std.sys.Net.send_from(fd, bytes, sent)?
+    }
+}
+
+priv linear struct Link {
+    fd: view std.os.Fd
+    tls: aesy.tls.Session
+    rx: std.bytes.Bytes
+}
+
+priv fn Link.free(move l: Link) needs { aesy.tls.Sys } {
+    let Link { fd: _, tls, rx: _ } = move l
+    tls.free()
+}
+
+priv fn Link.flush(mut l: Link, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, aesy.tls.Sys } fails { std.sys.IoError, Stop, aesy.tls.Failure } {
+    let out = std.bytes.Bytes.new()
+    l.tls.drain(mut out)?
+    send(l.fd, out, deadline)?
+}
+
+priv fn Link.fill(mut l: Link, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, aesy.tls.Sys } fails { std.sys.IoError, Stop, aesy.tls.Failure } {
+    let wire = std.bytes.Bytes.new()
+    receive(l.fd, mut wire, deadline)?
+    l.tls.feed(wire)?
+}
+
+priv fn Link.handshake(mut l: Link, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, aesy.tls.Sys } fails { std.sys.IoError, Stop, aesy.tls.Failure } {
+    while true {
+        match (try l.tls.handshake()) {
+            .Ok(done) => {
+                l.flush(deadline)?
+                if done { return }
+                l.fill(deadline)?
+            }
+            .Err(e) => {
+                // La alerta le explica al otro lado por qué se corta.
+                try { l.flush(deadline)? } catch { _ => {} }
+                fail e
+            }
+        }
+    }
+}
+
+priv fn Link.send_text(mut l: Link, text: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, aesy.tls.Sys } fails { std.sys.IoError, Stop, aesy.tls.Failure } {
+    l.tls.write(text)?
+    l.flush(deadline)?
+}
+
+priv fn Link.line(mut l: Link, max: u64, deadline: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, aesy.tls.Sys } fails { std.sys.IoError, Stop, aesy.tls.Failure } {
+    loop {
+        match take_line(mut l.rx, max) {
+            .Ok(.Some(line)) => return line,
+            .Ok(.None) => {}
+            .Err(_) => fail Stop.TooLong,
+        }
+        if l.tls.read(mut l.rx)? == 0 { l.fill(deadline)? }
+    }
+}
+
+priv struct Me {
+    id: str
+    state: str
+}
+
+/// Atiende una conexión TCP entrante. Quien aceptó el TCP es el cliente TLS.
+priv fn serve(me: Me, identity: aesy.tls.Identity, fd: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, aesy.tls.Sys }
+    fails { std.sys.IoError, Stop, aesy.tls.Failure }
+{
+    let limit = now() + 5 * SECOND
+    let first = std.bytes.Bytes.new()
+    let .Some(peer) = parse_identity(read_hello(fd, mut first, limit)?) else { fail Stop.BadIdentity }
+    if peer.id == me.id || !peer.is_for(me.id) { fail Stop.BadIdentity }
+
+    // `peer.id` ya pasó por `valid_id`: no puede salir de la carpeta.
+    let pin_path = "${me.state}/${peer.id}.der"
+    let paired = std.sys.Fs.exists(pin_path)?
+    let pinned: Vec<u8> = if paired { std.sys.Fs.read(pin_path)? } else { [] }
+    // Un archivo vacío no es "sin emparejar": abrir sin certificado fijado dejaría entrar a cualquiera.
+    if paired && pinned.is_empty() { fail Stop.NotSameDevice }
+    let link = Link { fd, tls: aesy.tls.Session.open(identity, .Client, pinned)?, rx: std.bytes.Bytes.new() }
+    defer Link.free(move link)
+    link.tls.feed(first)?
+    link.handshake(limit)?
+
+    let cert = link.tls.peer_cert()?
+    link.send_text(identity_packet(me.id, NAME, millis(), .None), limit)?
+    let .Some(inner) = parse_identity(link.line(MAX_IDENTITY, limit)?) else { fail Stop.BadIdentity }
+    if !same_device(peer, aesy.tls.cert_cn(cert)?, inner) { fail Stop.NotSameDevice }
+    std.sys.Stdio.eprintln("Conectado por TLS con \"${inner.name}\". Certificado ${if paired { "igual al guardado" } else { "nuevo" }}.")
+
+    if !paired {
+        pair(mut link, identity, cert)?
+        save_new(pin_path, cert)?
+        std.sys.Stdio.eprintln("Emparejado. Certificado guardado.")
+    }
+    ping(mut link)?
+    link.tls.shutdown()?
+    link.flush(now() + SECOND)?
+}
+
+/// ID-3: nunca reemplaza un certificado guardado, ni siquiera si otra instancia lo escribió recién.
+/// Si se corta a la mitad queda un archivo inválido, y con eso la conexión se bloquea en vez de abrirse.
+priv fn save_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn read_hello(fd: std.os.Fd, mut rx: std.bytes.Bytes, limit: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Stop } {
+    loop {
+        match take_line(mut rx, MAX_IDENTITY) {
+            .Ok(.Some(line)) => return line,
+            .Ok(.None) => receive(fd, mut rx, limit)?,
+            .Err(_) => fail Stop.TooLong,
+        }
+    }
+}
+
+priv fn pair(mut link: Link, identity: aesy.tls.Identity, cert: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, aesy.tls.Sys }
+    fails { std.sys.IoError, Stop, aesy.tls.Failure }
+{
+    let seconds = millis() / 1000
+    let own = aesy.tls.cert_spki(identity.cert()?)?
+    let digest = aesy.tls.sha256(verification_input(own, aesy.tls.cert_spki(cert)?, seconds))?
+    let code = std.enc.hex_str_in(digest[..4], .Upper)
+    let limit = now() + 30 * SECOND
+    link.send_text("{\"id\":${millis()},\"type\":\"kdeconnect.pair\",\"body\":{\"pair\":true,\"timestamp\":$seconds}}\n", limit)?
+    std.sys.Stdio.eprintln("CODIGO $code. Aceptá en el teléfono solo si muestra el mismo. Hay 25 s.")
+    while true {
+        match parse_packet(link.line(MAX_PACKET, limit)?) {
+            .Some(.Pair(true)) => return,
+            .Some(.Pair(false)) => fail Stop.Rejected,
+            // NA-3: sin emparejar no se acepta nada más.
+            _ => fail Stop.BadPacket,
+        }
+    }
+}
+
+priv fn ping(mut link: Link)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, aesy.tls.Sys }
+    fails { std.sys.IoError, Stop, aesy.tls.Failure }
+{
+    let limit = now() + 120 * SECOND
+    link.send_text("{\"id\":${millis()},\"type\":\"kdeconnect.ping\",\"body\":{\"message\":\"Hola desde Blood\"}}\n", limit)?
+    std.sys.Stdio.eprintln("Ping enviado. Mandá uno desde el teléfono. Hay 120 s.")
+    while true {
+        match parse_packet(link.line(MAX_PACKET, limit)?) {
+            .Some(.Ping) => { std.sys.Stdio.eprintln("Ping recibido del teléfono."); return }
+            .Some(.Pair(false)) => fail Stop.Rejected,
+            .Some(_) => {}
+            .None => fail Stop.BadPacket,
+        }
+    }
+}
+
+priv fn device_id(state: str) -> str needs { std.sys.Fs, aesy.tls.Sys } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Stop } {
+    let path = "$state/device_id"
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.write_atomic(path, std.enc.hex_str(aesy.tls.random(16)?))? }
+    let id = std.sys.Fs.read_text(path)?
+    if !valid_id(id) { fail Stop.BadIdentity }
+    id
+}
+
+/// Desde 1717: el 1716 lo usa KDE Connect y así conviven.
+priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError, Stop } {
+    for port in 1717..1765 {
+        match (try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, port.to_u16()), std.sys.ListenOptions { backlog: 4 })) {
+            .Ok(fd) => return fd,
+            .Err(_) => {}
+        }
+    }
+    fail Stop.NoPort
+}
+
+priv fn run() -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, aesy.tls.Sys }
+    fails { std.sys.IoError, std.Malformed, Stop, aesy.tls.Failure }
+{
+    let state = std.sys.Env.var("AESY_STATE") ?? "build/estado"
+    let me = Me { id: device_id(state)?, state }
+    let identity = aesy.tls.Identity.open("${me.state}/identity.pem", me.id)?
+    defer aesy.tls.Identity.close(move identity)
+    let listener = listen()?
+    defer std.sys.Net.close_quiet(move listener)
+    let udp = std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, 0))?
+    defer std.sys.Net.close_quiet(move udp)
+    std.sys.Net.set_broadcast(udp, true)?
+    let target = std.sys.SocketAddr.parse(std.sys.Env.arg(0) ?? "255.255.255.255:1716")?
+    let port = std.sys.Net.local_port(listener)?
+    let limit = now() + 60 * SECOND
+    while now() < limit {
+        let _ = std.sys.Net.send_to(udp, target, identity_packet(me.id, NAME, millis(), .Some(port)))?
+        std.sys.Stdio.eprintln("Anuncio enviado. Escucho en el puerto $port.")
+        let ready = try { wait(listener, .Readable, now() + 5 * SECOND)?; true } catch { Stop.Timeout => false, _ => ? }
+        if !ready { continue }
+        // Si el otro lado se arrepintió antes de tiempo, se sigue escuchando.
+        let .Ok(fd) = (try std.sys.Net.accept_nonblocking(listener)) else { continue }
+        defer std.sys.Net.close_quiet(move fd)
+        // Una conexión mala no apaga el programa: se informa y se sigue escuchando.
+        try { serve(me, identity, fd)?; return true } catch {
+            Stop.Rejected => { std.sys.Stdio.eprintln("El teléfono rechazó o canceló."); return false }
+            Stop.Timeout => std.sys.Stdio.eprintln("Se agotó el tiempo."),
+            aesy.tls.Failure.Pin => std.sys.Stdio.eprintln("BLOQUEADO: el certificado no es el que se guardó al emparejar."),
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Error de red: $kind"),
+            Stop.BadIdentity => std.sys.Stdio.eprintln("Descartada: identidad inválida."),
+            Stop.NotSameDevice => std.sys.Stdio.eprintln("Descartada: el ID no coincide en todos los pasos."),
+            Stop.TooLong => std.sys.Stdio.eprintln("Descartada: línea demasiado larga."),
+            Stop.BadPacket => std.sys.Stdio.eprintln("Descartada: paquete fuera de lugar."),
+            Stop.Closed => std.sys.Stdio.eprintln("El otro lado cerró."),
+            aesy.tls.Failure.Protocol => std.sys.Stdio.eprintln("Descartada: TLS inválido."),
+            _ => std.sys.Stdio.eprintln("Descartada."),
+        }
+    }
+    false
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, aesy.tls.Sys } {
+        try { if run()? { 0 } else { 1 } } catch { _ => { std.sys.Stdio.eprintln("No se pudo arrancar. ¿Existe AESY_STATE con permisos 0700?"); 2 } }
+    }
+}

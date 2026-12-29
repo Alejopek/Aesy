@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export PATH="$HOME/.blood/toolchains/v0.0.26:$PATH"
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME="$HOME/Android/Sdk"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
+export EXPO_NO_TELEMETRY=1 CI=1 NODE_ENV=production
+
+out="$PWD/modules/heartbeat/android/src/main/jniLibs/arm64-v8a"
+mkdir -p "$out"
+(cd core && blood build --emit cdylib --target android-arm64 -o "$out/libheartbeat.so")
+npx expo prebuild -p android --no-install --no-clean
+cd android
+./gradlew -I ../sdk.gradle --no-daemon --no-parallel -Dorg.gradle.workers.max=4 -Dorg.gradle.jvmargs=-Xmx3g \
+  -Pandroid.builder.sdkDownload=false -Pandroid.targetSdkVersion=36 \
+  -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease

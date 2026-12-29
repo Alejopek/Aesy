@@ -1,0 +1,143 @@
+namespace spike.b
+
+@derive(Copy, Eq, Show)
+pub enum Win { Main, Panel }
+
+/// Que hace la linea: latir despacio, llevar una transferencia o estar cortada.
+@derive(Copy, Eq, Show)
+pub enum Link { Rest, Transfer, Cut }
+
+@derive(Copy, Eq)
+pub enum Msg { Beat, Set(Link), TogglePanel, Hide, Quit }
+
+@derive(Copy)
+pub struct State {
+    link: Link = .Rest
+    /// Paletas de origen y destino; `themes` cuenta los cambios y mueve el resorte entre ambas.
+    from: Palette = FALLBACK
+    to: Palette = FALLBACK
+    themes: u64 = 0
+    beat: u64 = 0
+    visible: bool = true
+    panel: bool = true
+}
+
+/// Cuadros por latido y por segundo en reposo: pocos, porque el movimiento es lento.
+pub const BEAT_FRAMES: u64 = 24
+pub const BEAT_MS: i64 = 83
+
+pub fn State.set_palette(mut s: State, p: Palette) -> bool {
+    if s.to == p { return false }
+    s.from = s.to
+    s.to = p
+    s.themes += 1
+    true
+}
+
+/// Altura del latido en `0..=1`: un golpe fuerte y otro suave, como un corazon.
+pub fn beat_height(frame: u64) -> f32 {
+    let t = (frame % BEAT_FRAMES).to_f32() / BEAT_FRAMES.to_f32()
+    bump(t, 0.12, 0.10) + 0.55 * bump(t, 0.36, 0.10)
+}
+
+priv fn bump(t: f32, at: f32, half: f32) -> f32 {
+    let d = (t - at) / half
+    if d <= -1.0 || d >= 1.0 { return 0.0 }
+    let q = 1.0 - d * d
+    q * q
+}
+
+priv fn mix(a: u32, b: u32, t: f32) -> ui.Color {
+    ui.Color.mix_srgb(ui.Color.from_rgb(a, 1.0), ui.Color.from_rgb(b, 1.0), t)
+}
+
+/// La linea entre los dos equipos. `join` va de 0 (cortada) a 1 (unida).
+priv fn paint_pulse(mut c: ui.canvas.Ctx, w: f32, h: f32, lift: f32, join: f32, transfer: bool, ink: ui.Color, faint: ui.Color) {
+    let y = h * 0.5
+    let left = ui.canvas.Pt.new(16.0, y)
+    let right = ui.canvas.Pt.new(w - 16.0, y)
+    let gap = (1.0 - join) * w * 0.18
+    let mid_l = ui.canvas.Pt.new(w * 0.5 - gap, y)
+    let mid_r = ui.canvas.Pt.new(w * 0.5 + gap, y)
+    let amp = lift * h * 0.9
+    let base = ui.canvas.StrokeStyle { width: 2.0 + 3.0 * join, ink: if transfer { faint } else { ink }, caps: ui.CAP_ROUND }
+    c.quad_bezier(left, ui.canvas.Pt.new(w * 0.3, y - amp), mid_l, base)
+    c.quad_bezier(mid_r, ui.canvas.Pt.new(w * 0.7, y + amp), right, base)
+    if transfer {
+        let flow = ui.canvas.StrokeStyle { width: 6.0, ink, s1: 0.35, tail_feather_px: 60.0, caps: ui.CAP_ROUND, drift: .Slide { period_ns: 900_000_000 } }
+        c.quad_bezier(left, ui.canvas.Pt.new(w * 0.5, y), right, flow)
+    }
+    let node = ui.canvas.StrokeStyle { width: 9.0, ink, caps: ui.CAP_ROUND }
+    c.ring(left, 5.0, 0.0, 6.2831, 1.0, node)
+    c.ring(right, 5.0, 0.0, 6.2831, 1.0, node)
+}
+
+pub fn draw(win: Win, s: State, mut v: ui.View<Msg>) {
+    let n = s.themes.to_f32()
+    let t = ui.clamp01(v.spring("theme", n, motion.DRIFT) - (n - 1.0))
+    let join = v.spring("join", if s.link is .Cut { 0.0 } else { 1.0 }, motion.MORPH)
+    let (a, b) = (s.from, s.to)
+    let ink = mix(a.ink, b.ink, t)
+    let muted = mix(a.muted, b.muted, t)
+    let primary = mix(a.primary, b.primary, t)
+    let raised = mix(a.raised, b.raised, t)
+    let faint = primary.with_alpha(0.25)
+    let lift = if s.link is .Rest { 0.25 + beat_height(s.beat) * 0.75 } else { 0.0 }
+    let transfer = s.link is .Transfer
+    match win {
+        .Panel => {
+            let card = v.style(ui.Style { bg: .Some(raised), radius: 28.0, pad: ui.Insets.xy(20.0, 12.0) })
+            v.row("panel", ui.Box { style: card, w: .Fill, h: .Fill, gap: 14.0, align: .Center }) { v =>
+                v.text("name", "Redmi", v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 15.0 } }))
+                v.canvas("pulse", ui.Size { w: 200.0, h: 48.0 }) { mut c, _ => paint_pulse(mut c, 200.0, 48.0, lift, join, transfer, primary, faint) }
+                v.text("state", if transfer { "Enviando" } else if s.link is .Cut { "Sin conexión" } else { "Conectado" }, v.style(ui.Style { color: .Some(muted), font: ui.Font { size_pt: 13.0 } }))
+            }
+        }
+        .Main => {
+            let root = v.style(ui.Style { bg: .Some(mix(a.surface, b.surface, t)), pad: ui.Insets.all(32.0) })
+            v.col("root", ui.Box { style: root, w: .Fill, h: .Fill, gap: 24.0 }) { v =>
+                v.text("title", "Aesy", v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 34.0 } }))
+                v.canvas("pulse", ui.Size { w: 576.0, h: 120.0 }) { mut c, _ => paint_pulse(mut c, 576.0, 120.0, lift, join, transfer, primary, faint) }
+                v.row("actions", ui.Box { gap: 12.0 }) { v =>
+                    action(mut v, "rest", "Reposo", s.link is .Rest, primary, mix(a.on_primary, b.on_primary, t), raised, ink, .Set(.Rest))
+                    action(mut v, "send", "Transferir", transfer, primary, mix(a.on_primary, b.on_primary, t), raised, ink, .Set(.Transfer))
+                    action(mut v, "cut", "Cortar", s.link is .Cut, primary, mix(a.on_primary, b.on_primary, t), raised, ink, .Set(.Cut))
+                }
+                v.key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+            }
+        }
+    }
+}
+
+priv fn action(mut v: ui.View<Msg>, key: str, label: str, on: bool, primary: ui.Color, on_primary: ui.Color, raised: ui.Color, ink: ui.Color, move msg: Msg) {
+    let open = v.spring(key, if on { 1.0 } else { 0.0 }, motion.POP)
+    let bg = ui.Color.mix_srgb(raised, primary, open)
+    let fg = ui.Color.mix_srgb(ink, on_primary, open)
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(ui.Color.over_srgb(bg, fg, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(bg, fg, 0.14))
+        color: .Some(fg)
+        radius: 12.0 + 12.0 * open
+        pad: ui.Insets.xy(20.0 + 6.0 * open, 12.0)
+        font: ui.Font { size_pt: 14.0 }
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Beat => s.beat += 1
+        .Set(link) => s.link = link
+        .TogglePanel => s.panel = !s.panel
+        .Hide => s.visible = !s.visible
+        .Quit => cmds.quit()
+    }
+}
+
+pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Main, "Aesy", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: 640.0, h: 360.0 }, visible: s.visible } })
+    sh.window_with(.Panel, "Aesy panel", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.Size { w: 420.0, h: 72.0 }, visible: s.visible && s.panel } })
+    // El latido solo existe si alguien lo ve.
+    if s.visible && s.link is .Rest { sh.every("beat", std.time.millis(BEAT_MS), .Beat) }
+}

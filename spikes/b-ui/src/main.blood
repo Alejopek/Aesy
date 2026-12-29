@@ -1,0 +1,61 @@
+namespace spike.b
+
+// `ui.app.Runner` no expone las opciones de layer-shell y la operacion de `ui.WaylandHost` es
+// privada, asi que se llama al mismo simbolo de C. Vale para los paneles que se abran despues.
+@repr(C, nopad) @derive(Copy)
+priv struct LayerRequest {
+    layer: u32, anchors: u32, top: i32, right: i32, bottom: i32, left: i32, zone: i32, keyboard: u32, output: u32
+}
+
+extern service LayerHost {
+    fn stage(request: [LayerRequest]) = "blood_linux_stage_layer"
+}
+
+/// Guion de la medicion, en segundos: reposo, transferencia, corte, oculto y reposo otra vez.
+priv fn script(at_s: u64, mut s: State) -> str {
+    if at_s < 6 { s.link = .Rest; s.visible = true; "reposo" }
+    else if at_s < 12 { s.link = .Transfer; "transferencia" }
+    else if at_s < 14 { s.link = .Cut; "corte" }
+    else if at_s < 22 { s.link = .Rest; s.visible = false; "oculto" }
+    else { s.visible = true; "vuelta" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let scripted = std.sys.Env.var("AESY_SCRIPT") is .Some(_)
+        let home = std.sys.Env.var("HOME") ?? ""
+        let scheme = std.sys.Env.var("AESY_SCHEME") ?? "$home/.local/state/caelestia/scheme.json"
+        let s = State { panel: std.sys.Env.var("AESY_SOLO") is .None }
+        provide { ui.WindowHost, LayerHost } {
+            // Capa superior, anclado arriba con 12 px de margen, sin tomar el teclado.
+            LayerHost.stage([LayerRequest { layer: 2, anchors: 1, top: 12, right: 0, bottom: 0, left: 0, zone: 0, keyboard: 0, output: std.u32.MAX }])
+            let r = ui.app.Runner.open<Win, Msg>()
+            defer r.close()
+            r.set_idle_wait_ms(500)
+            let start = std.sys.Clock.now()
+            let next_read = start
+            let last = ""
+            while r.next(mut s, shell, draw, update) {
+                let now = std.sys.Clock.now()
+                if now >= next_read {
+                    // shortcut: relee el archivo cada 500 ms; en la app va inotify con Shell.fd.
+                    next_read = now + 500_000_000
+                    let text = std.sys.Fs.read_text(scheme) catch { _ => "" }
+                    if Palette.from_scheme(text) is .Some(p) && s.set_palette(p) { r.invalidate_all() }
+                }
+                if scripted {
+                    let at = (now - start) / 1_000_000_000
+                    if at >= 26 { r.request_quit() }
+                    let (link, visible) = (s.link, s.visible)
+                    let phase = script(at, mut s)
+                    if phase != last {
+                        std.sys.Stdio.eprintln("FASE $phase")
+                        last = phase.clone()
+                    }
+                    if link != s.link || visible != s.visible { r.invalidate_all() }
+                }
+            }
+        }
+    }
+    0
+}

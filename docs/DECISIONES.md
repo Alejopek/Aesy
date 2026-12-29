@@ -2,12 +2,69 @@
 
 La más nueva arriba.
 
-## 2026-12-29 · Licencia propuesta: GPL-3.0-or-later (**falta que la apruebe Ale**)
+## 2026-12-29 · La PC espera la respuesta 15 s, no 5
+
+HyperOS tardó unos 4,5 s en descongelar el proceso después del latido, y con un plazo de 5 s la PC cortó una
+conexión sana. La PC pasa a esperar lo mismo que el teléfono. Costo: una caída real se nota 10 s más tarde.
+**Falta medirlo** usando el teléfono con otras apps, que es cuando se congela.
+
+## 2026-12-29 · Lo que la prueba A no resuelve y `core/` tiene que resolver
+
+La revisión independiente (`spikes/a-tls/REVISION.md`) no encontró fallas críticas ni altas. Se corrigieron
+las que `core/` iba a heredar. Quedan para la primera versión, y no se integra red sin ellas:
+
+- PA-2 y PA-3: validar la marca de tiempo de un pedido **entrante** y admitir uno solo por equipo.
+- LI-3: un intento cada 500 ms por dirección y por ID, y varias conexiones a la vez.
+- LO-1: comprobar que la carpeta de estado sea 0700, y guardar todo con 0600.
+- Leer el certificado fijado sin seguir enlaces simbólicos y con tope de tamaño.
+- Ser también servidor TLS, que es el caso en que la PC inicia la conexión.
+- Confirmar el código en la PC además de en el teléfono.
+
+## 2026-12-29 · El simulador del teléfono se corrige contra el teléfono
+
+KDE Connect 1.37.8 manda `targetProtocolVersion` como texto y el simulador lo mandaba como número: todas
+las pruebas pasaban y el Redmi no se conectaba. Cada diferencia que aparezca con la app oficial se copia al
+simulador y a una prueba.
+
+## 2026-12-29 · Revisiones de seguridad con Antigravity
+
+El filtro de OpenAI cortó la revisión adversarial de Codex. No se reformula el pedido para esquivarlo. La
+regla pide otro proveedor distinto del que escribe, y Antigravity cumple. Alternativa si hace falta Codex:
+que Ale pida el acceso para trabajo de seguridad que ofrece el mensaje de error.
+
+## 2026-12-29 · El latido lo inicia la PC
+
+HyperOS congeló el proceso de Android 25 s después de sacarlo de recientes, con servicio en primer plano y
+bloqueo de CPU activos, y lo descongeló un paquete **entrante** (`GreezeManager: THAW ... reason : PACKET`).
+Un latido que nace en el teléfono no sirve si el teléfono está congelado. Alternativa: que Ale exceptúe a
+Aesy del ahorro de batería, como ya tiene a KDE Connect. No se excluyen.
+
+## 2026-12-29 · La paleta se lee de `scheme.json`
+
+Caelestia reescribe `~/.local/state/caelestia/scheme.json` en cada cambio, con todos los roles. Leerlo no
+toca la configuración de nadie. La plantilla de usuario que pedía el plan crea un archivo en
+`~/.config/caelestia/templates/` y necesita permiso. Queda como alternativa si cambia el formato interno.
+
+## 2026-12-29 · Clang 22 para compilar
+
+Clang 23.1.4 tiene un error conocido de vectorización con `-O2` y `-O3`. `BLOOD_CC` apunta a
+`/usr/lib/llvm22/bin/clang` hasta que Arch tenga 23.1.8.
+
+## 2026-12-29 · La prueba A usa el puerto 1717
+
+El protocolo permite del 1716 al 1764. Así convive con el KDE Connect de la PC, sin pausarlo.
+
+## 2026-12-29 · Los worktrees salen de un proyecto aparte en Orca
+
+Aesy figura en Orca como carpeta y no admite worktrees. Se registró `Aesy-worktrees/base`, del mismo
+repositorio, como proyecto "base".
+
+## 2026-12-29 · Licencia: GPL-3.0-or-later (aprobada por Ale)
 
 KDE Connect es `GPL-2.0-only OR GPL-3.0-only`. Aesy se escribe mirando su comportamiento, sin copiar
 código, pero GPLv3 deja la puerta abierta a hacerlo alguna vez. Es compatible con OpenSSL 3 (Apache-2.0),
 Blood (MIT), Blood Native (MIT) y wgpu-native (MIT/Apache-2.0). `scrcpy`, `adb` y `sshfs` se ejecutan
-aparte. Alternativa: MIT, más permisiva, que cierra esa puerta. No hay archivo `LICENSE` hasta decidirlo.
+aparte. Se descartó MIT, más permisiva, porque cierra esa puerta.
 
 ## 2026-12-29 · El shim de TLS no toca sockets
 

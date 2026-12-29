@@ -1,0 +1,15 @@
+namespace app
+
+test "la interfaz dirige el servicio y vuelve a consultar el estado" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    t.reply("Heartbeat", 200, "Detenido")
+    assert t.text("page/status") == "Detenido"
+    t.type_text("page/ip", "192.168.0.5")
+    t.tap("page/start")
+    assert t.called("Heartbeat", "start") == "[\"192.168.0.5\"]"
+    t.wait(1100.0)
+    t.reply("Heartbeat", 200, "Conectado")
+    assert t.text("page/status") == "Conectado"
+    t.tap("page/stop")
+    assert t.called("Heartbeat", "stop") == "[]"
+}

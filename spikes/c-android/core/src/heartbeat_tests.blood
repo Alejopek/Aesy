@@ -1,0 +1,68 @@
+namespace heartbeat
+
+test "LI-2: solo un pedido inicia el envío y renueva el plazo" {
+    let s = State {}
+    assert s.step(.Connected, 100) == .Wait
+    assert s.step(.Tick, 5100) == .Wait
+    assert s.step(.Received, 5200) == .Send
+    assert s.step(.Tick, 10200) == .Wait
+    assert s.step(.Received, 10200) == .Send
+    assert s.step(.Tick, 25199) == .Wait
+    assert s.step(.Tick, 25200) == .Cut
+    assert s.step(.Tick, 40000) == .Wait
+}
+
+test "LI-2: vence el primer pedido y un paquete tardío no revive el socket" {
+    let s = State {}
+    assert s.step(.Connected, 100) == .Wait
+    assert s.step(.Tick, 15099) == .Wait
+    assert s.step(.Tick, 15100) == .Cut
+    assert s.step(.Received, 15101) == .Wait
+    assert s.step(.Connected, 20000) == .Wait
+    assert s.step(.Received, 35000) == .Cut
+}
+
+test "reloj corrido, salto atrás y suspensión larga sin ráfaga" {
+    let s = State {}
+    assert s.step(.Connected, 9000000000) == .Wait
+    assert s.step(.Tick, 1) == .Wait
+    assert s.step(.Received, 2) == .Wait
+    assert s.step(.Tick, 9000010000) == .Wait
+    assert s.step(.Received, 9000010001) == .Send
+    assert s.step(.Tick, 9000100000) == .Cut
+}
+
+test "LI-3: el primer pedido es inmediato, una ráfaga corta la sesión" {
+    let s = State {}
+    assert s.step(.Connected, 1000) == .Wait
+    assert s.step(.Received, 1000) == .Send
+    assert s.step(.Received, 1500) == .Send
+    assert s.step(.Received, 1999) == .Cut
+    assert s.step(.Received, 3000) == .Wait
+}
+
+test "LI-3: reintenta incluso si falla la conexión y reinicia los plazos" {
+    let s = State {}
+    assert s.step(.Disconnected, 0) == .Reconnect(2000)
+    assert s.step(.Connected, 2000) == .Wait
+    assert s.step(.Received, 2000) == .Send
+    assert s.step(.Disconnected, 2030) == .Reconnect(2000)
+    assert s.step(.Received, 2050) == .Wait
+    assert s.step(.Tick, 21000) == .Wait
+    assert s.step(.Connected, 25000) == .Wait
+    assert s.step(.Tick, 25001) == .Wait
+    assert s.step(.Received, 25001) == .Send
+}
+
+test "JNI conserva el estado y rechaza el handle liberado" {
+    let id = open(0, 0)
+    assert id != 0
+    assert timeout_ms(0, 0) == 15000
+    assert step(0, 0, id, 1, 10) == -1
+    assert step(0, 0, id, 4, 5010) == -1
+    assert step(0, 0, id, 2, 5050) == -2
+    assert step(0, 0, id, 4, 20050) == -3
+    assert step(0, 0, id, 3, 20051) == 2000
+    assert close(0, 0, id) == 1
+    assert step(0, 0, id, 1, 30000) == 0
+}

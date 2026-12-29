@@ -1,0 +1,11 @@
+1798585733.570  2837  3695 D GreezeManager: Uid 10526 was show on screen, skip it
+1798585743.625  2837  3695 D GreezeManager: Uid 10526 was show on screen, skip it
+1798585747.578  2837  3693 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' ACQ=-3m20s360ms LONG (uid=10526 pid=28607 pkg=dev.aesy.spike)], disabled: true, procState: 4, reason: greeze
+1798585749.967  2837  5980 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' DISABLED (uid=10526 pid=28607 pkg=dev.aesy.spike)], disabled: false, procState: 4, reason: Process Priority
+1798585753.641  2837  4159 D GreezeManager: THAW uid = 10526 pid = [ 28607 ]  reason : PACKET caller : 1000
+1798585753.642  2837  4159 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' DISABLED (uid=10526 pid=28607 pkg=dev.aesy.spike)], disabled: false, procState: 4, reason: greeze
+1798585763.647  2837  3695 D GreezeManager: Uid 10526 was show on screen, skip it
+1798585763.698  2837  3693 D GreezeManager: onForegroundServicesChanged pid=28607 uid=10526 fg=false
+1798585764.817  2837  3693 D GreezeManager: onForegroundServicesChanged pid=28607 uid=10526 fg=true
+1798585774.490  2837  3693 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' ACQ=-9s661ms (uid=10526 pid=28607 pkg=dev.aesy.spike)], disabled: true, procState: 4, reason: greeze
+1798585777.725  2837  3438 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' DISABLED (uid=10526 pid=28607 pkg=dev.aesy.spike)], disabled: false, procState: 4, reason: Process Priority

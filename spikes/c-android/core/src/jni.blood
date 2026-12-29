@@ -1,0 +1,37 @@
+namespace heartbeat
+
+// Long y los dos punteros de JNI ocupan 64 bits en arm64. Cero queda reservado para fallos y traps.
+@export("Java_dev_aesy_spike_Core_open")
+pub fn open(_env: u64, _self: u64) -> u64 {
+    match std.hot.try_box_new(State {}) {
+        .Ok(id) => id,
+        .Err(_) => 0,
+    }
+}
+
+@export("Java_dev_aesy_spike_Core_step")
+pub fn step(_env: u64, _self: u64, id: u64, code: i32, now: u64) -> i32 {
+    let event: Event = match code {
+        1 => .Connected,
+        2 => .Received,
+        3 => .Disconnected,
+        4 => .Tick,
+        _ => return 0,
+    }
+    let action = std.hot.try_with_box_mut<State, Action>(id) { mut s => s.step(event, now) }
+    match action {
+        .Some(.Wait) => -1,
+        .Some(.Send) => -2,
+        .Some(.Cut) => -3,
+        .Some(.Reconnect(ms)) => ms,
+        .None => 0,
+    }
+}
+
+@export("Java_dev_aesy_spike_Core_close")
+pub fn close(_env: u64, _self: u64, id: u64) -> i32 {
+    if std.hot.try_box_drop<State>(id) { 1 } else { 0 }
+}
+
+@export("Java_dev_aesy_spike_Core_timeoutMs")
+pub fn timeout_ms(_env: u64, _self: u64) -> i32 { SILENCE_MS.to_i32() }

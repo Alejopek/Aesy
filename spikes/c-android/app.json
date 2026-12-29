@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "Aesy C",
+    "slug": "aesy-spike",
+    "platforms": ["android"],
+    "android": {
+      "package": "dev.aesy.spike",
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.VIBRATE"
+      ]
+    },
+    "plugins": ["blood-native"]
+  }
+}

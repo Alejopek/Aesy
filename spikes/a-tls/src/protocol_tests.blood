@@ -1,0 +1,125 @@
+namespace spike.a
+
+const ID: str = "0123456789abcdef0123456789abcdef"
+const OTHER: str = "ffffffffffffffffffffffffffffffff"
+
+fn identity(id: str, version: str) -> str {
+    "{\"id\":1,\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$id\",\"deviceName\":\"Redmi\",\"protocolVersion\":$version,\"targetDeviceId\":\"$OTHER\",\"targetProtocolVersion\":8}}"
+}
+
+fn accepted(line: str) -> bool { parse_identity(std.bytes.of_str(line)) is .Some(_) }
+
+fn peer(id: str) -> Peer { Peer { id: id.clone(), name: "", version: VERSION } }
+
+test "ID-5: el ID respeta el formato y no puede ser una ruta" {
+    assert accepted(identity(ID, "8"))
+    assert !accepted(identity("../../../../etc/passwd/aaaaaaaaaa", "8"))
+    assert !accepted(identity("0123456789abcdef0123456789abcde", "8"))
+    assert !accepted(identity("0123456789abcdef0123456789abcdef0123456", "8"))
+    assert !accepted(identity("0123456789abcdef0123456789abcde\\u0000", "8"))
+    assert !accepted(identity("0123456789abcdef0123456789abcdeñ", "8"))
+}
+
+test "ID-2: no baja de versión ni acepta versiones raras" {
+    for v in ["7", "9", "-8", "8.5", "\"8\"", "null", "18446744073709551624"] { assert !accepted(identity(ID, v)) }
+}
+
+test "ID-1 CVE-2025-66270 CVE-2025-32900: el ID coincide en claro, en el certificado y dentro de TLS" {
+    assert same_device(peer(ID), std.bytes.of_str(ID), peer(ID))
+    assert !same_device(peer(ID), std.bytes.of_str(OTHER), peer(ID))
+    assert !same_device(peer(ID), std.bytes.of_str(ID), peer(OTHER))
+    assert !same_device(peer(OTHER), std.bytes.of_str(ID), peer(ID))
+    assert !same_device(peer(ID), b"", peer(ID))
+    assert !same_device(peer("corto"), b"corto", peer("corto"))
+}
+
+test "ID-2: la versión no cambia dentro de TLS" {
+    assert !same_device(peer(ID), std.bytes.of_str(ID), Peer { version: 7, ..peer(ID) })
+}
+
+test "ID-1: la conexión tiene que nombrar a este equipo" {
+    let .Some(p) = parse_identity(std.bytes.of_str(identity(ID, "8"))) else { assert false; return }
+    assert p.is_for(OTHER)
+    assert !p.is_for(ID)
+    assert !peer(ID).is_for(ID)
+    for v in ["7", "\"7\"", "null"] {
+        let line = identity(ID, "8").replace("targetProtocolVersion\":8", "targetProtocolVersion\":$v")
+        let .Some(old) = parse_identity(std.bytes.of_str(line)) else { assert false; return }
+        assert !old.is_for(OTHER)
+    }
+    // Así llega desde KDE Connect 1.37.8 en Android.
+    let .Some(q) = parse_identity(std.bytes.of_str(identity(ID, "8").replace("\"targetProtocolVersion\":8", "\"targetProtocolVersion\":\"8\""))) else { assert false; return }
+    assert q.is_for(OTHER)
+}
+
+test "LI-1: una línea sin fin se corta, y una partida se junta" {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("hola")
+    assert take_line(mut rx, 8) == .Ok(.None)
+    rx.push_str("\nmas")
+    assert take_line(mut rx, 8) == .Ok(.Some(std.bytes.of_str("hola")))
+    assert rx.to_str()? == "mas"
+    rx.push_str("123456")
+    assert take_line(mut rx, 8) == .Err(())
+    rx.push_str("\n")
+    assert take_line(mut rx, 8) == .Err(())
+}
+
+test "LI-1: identidades y paquetes rotos no rompen nada" {
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..8000 { deep.push_byte('[') }
+    assert parse_identity(deep) is .None
+    assert parse_packet(deep) is .None
+    for bad in ["", "{}", "[]", "null", "{\"type\":3}", "{\"type\":\"kdeconnect.pair\"}", "{\"type\":\"kdeconnect.pair\",\"body\":{\"pair\":\"true\"}}", "{\"type\":\"kdeconnect.pair\",\"body\":[]}"] {
+        assert parse_packet(std.bytes.of_str(bad)) is .None
+        assert parse_identity(std.bytes.of_str(bad)) is .None
+    }
+    assert parse_packet(std.bytes.of_str("{\"type\":\"kdeconnect.pair\",\"body\":{\"pair\":false}}")) is .Some(.Pair(false))
+    assert parse_packet(std.bytes.of_str("{\"type\":\"kdeconnect.ping\",\"body\":{}}")) is .Some(.Ping)
+}
+
+test "PA-1: el código no depende de quién lo calcula" {
+    let a = verification_input(b"\x01\x02", b"\x01\x03", 1700000000)
+    assert a.view_of() == verification_input(b"\x01\x03", b"\x01\x02", 1700000000).view_of()
+    assert a.view_of() == b"\x01\x03\x01\x021700000000"
+}
+
+test "LI-1: tamaño, profundidad y cantidad justo en el límite" {
+    let line = std.bytes.Bytes.new()
+    line.push_str(identity(ID, "8"))
+    while line.len() < MAX_IDENTITY { line.push_byte(' ') }
+    assert parse_identity(line) is .Some(_)
+    line.push_byte(' ')
+    assert parse_identity(line) is .None
+
+    assert shallow(b"[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]")
+    assert !shallow(b"[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]")
+    assert shallow(b"[\"[[[[[[[[[[[[[[[[[[[[\\\"[[[[\", {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]")
+
+    for (count, ok) in [(256u64, true), (257u64, false)] {
+        let caps = "\"a\""
+        for _ in 1..count { caps.push(",\"a\"") }
+        assert accepted(identity(ID, "8").replace("\"deviceName\"", "\"incomingCapabilities\":[$caps],\"deviceName\"")) == ok
+    }
+}
+
+fn named(name: str) -> str {
+    let .Some(p) = parse_identity(std.bytes.of_str(identity(ID, "8").replace("Redmi", name))) else { return "?" }
+    p.name
+}
+
+test "PA-4: el nombre se recorta a 32 caracteres y no invierte el texto" {
+    assert named("ññññññññññññññññññññññññññññññññññññ") == "ññññññññññññññññññññññññññññññññ"
+    assert named("a\\u202eb\\u2066c\\u200fd\\u2028e") == "abcde"
+}
+
+test "PA-4: el nombre ajeno no trae secuencias de terminal" {
+    let line = "{\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$ID\",\"deviceName\":\"a\\u001b[31mb\\u009bc\\n\",\"protocolVersion\":8}}"
+    let .Some(p) = parse_identity(std.bytes.of_str(line)) else { assert false; return }
+    assert p.name == "a[31mbc"
+}
+
+test "la identidad propia la entiende el mismo lector, incluso con comillas en el nombre" {
+    let .Some(p) = parse_identity(std.bytes.of_str(identity_packet(ID, "PC \"de\" Ale", 1, .Some(1717)))) else { assert false; return }
+    assert p.id == ID && p.name == "PC \"de\" Ale"
+}

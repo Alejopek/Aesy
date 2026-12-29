@@ -1,0 +1,16 @@
+namespace spike.b
+
+test "parse_rgb acepta solo seis digitos hexadecimales" {
+    assert parse_rgb("9ccfd5") == .Some(0x9ccfd5u32)
+    assert parse_rgb("FFFFFF") == .Some(0xffffffu32)
+    assert parse_rgb("fff") is .None
+    assert parse_rgb("9ccfdg") is .None
+    assert parse_rgb("#9ccfd") is .None
+}
+
+test "una paleta incompleta o rota se rechaza entera" {
+    assert Palette.from_scheme("") is .None
+    assert Palette.from_scheme("{\"colours\":{\"surface\":\"010303\"}}") is .None
+    let ok = Palette.from_scheme("{\"colours\":{\"surface\":\"010303\",\"surfaceContainerHigh\":\"111111\",\"onSurface\":\"eeeeee\",\"onSurfaceVariant\":\"aaaaaa\",\"primary\":\"9ccfd5\",\"onPrimary\":\"0c474c\"}}")
+    assert ok is .Some(_)
+}

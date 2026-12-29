@@ -1,0 +1,3 @@
+         1798584747.484  2837  3693 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' ACQ=-1m25s342ms LONG (uid=10526 pid=21081 pkg=dev.aesy.spike)], disabled: true, procState: 4, reason: greeze
+         1798584765.513  2837  4948 D GreezeManager: THAW uid = 10526 pid = [ 21081 ]  reason : PACKET caller : 1000
+         1798584765.513  2837  4948 I PowerManagerServiceImpl: Partial wakeLock:[PARTIAL_WAKE_LOCK                 'Aesy:Heartbeat' DISABLED (uid=10526 pid=21081 pkg=dev.aesy.spike)], disabled: false, procState: 4, reason: greeze

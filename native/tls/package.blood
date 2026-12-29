@@ -1,0 +1,14 @@
+/// TLS mutuo por OpenSSL 3. Es el único paquete que enlaza `libssl`.
+Package {
+    name: "aesy.tls"
+    caps: []
+    test_caps: [.Fs, .Env]
+    ffi: Ffi {
+        symbols: ["aesy_*"]
+        linux: Link {
+            c_sources: ["aesy_tls.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"]
+            libs: ["ssl", "crypto"]
+        }
+    }
+}

@@ -1,0 +1,17 @@
+# Primer emparejamiento, KDE Connect 1.37.8 en Android 16
+20:07:12.999 Anuncio enviado. Escucho en el puerto 1718.
+20:07:18.002 Anuncio enviado. Escucho en el puerto 1718.
+20:07:23.008 Anuncio enviado. Escucho en el puerto 1718.
+20:07:28.013 Anuncio enviado. Escucho en el puerto 1718.
+20:07:33.018 Anuncio enviado. Escucho en el puerto 1718.
+20:07:38.023 Anuncio enviado. Escucho en el puerto 1718.
+20:07:38.051 Conectado por TLS con "Redmi Note 13 Pro 5G". Certificado nuevo.
+20:07:38.052 CODIGO 4CCB1998. Aceptá en el teléfono solo si muestra el mismo. Hay 25 s.
+20:07:46.557 Emparejado. Certificado guardado.
+20:07:46.558 Ping enviado. Mandá uno desde el teléfono. Hay 120 s.
+20:07:54.800 Ping recibido del teléfono.
+
+# Segunda conexión: no vuelve a pedir emparejar
+20:08:10.484 Anuncio enviado. Escucho en el puerto 1717.
+20:08:10.709 Conectado por TLS con "Redmi Note 13 Pro 5G". Certificado igual al guardado.
+20:08:10.710 Ping enviado. Mandá uno desde el teléfono. Hay 120 s.

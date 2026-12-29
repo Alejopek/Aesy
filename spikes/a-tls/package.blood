@@ -1,0 +1,7 @@
+/// Prueba A de la fase 0: emparejarse con la app oficial de KDE Connect e intercambiar un ping.
+Package {
+    name: "spike.a"
+    entry: "spike.a.main"
+    caps: [.Net, .Fs, .Env, .Stdio, .Clock]
+    deps: [Dep { name: "aesy.tls", source: .Path { path: "../../native/tls" }, caps: [], allow_ffi: true }]
+}

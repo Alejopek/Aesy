@@ -1,0 +1,153 @@
+namespace spike.a
+
+// Sin red ni reloj: esto es lo que después pasa a `core/`.
+
+pub const MAX_IDENTITY: u64 = 8192
+/// Alcanza para emparejar y para un ping. Los demás paquetes grandes se cortan.
+pub const MAX_PACKET: u64 = 65536
+pub const VERSION: u64 = 8
+priv const MAX_DEPTH: u64 = 16
+priv const MAX_CAPABILITIES: u64 = 256
+
+pub struct Peer {
+    id: str
+    name: str
+    version: u64
+    target_id: Option<str> = .None
+    target_version: Option<u64> = .None
+}
+
+/// La identidad en claro que llega por TCP dice a quién busca. Tiene que ser a este equipo.
+pub fn Peer.is_for(p: Peer, id: str) -> bool {
+    p.target_id is .Some(t) && t == id && p.target_version == .Some(VERSION)
+}
+
+pub enum Packet {
+    Pair(bool)
+    Ping
+    Other(str)
+}
+
+pub fn valid_id(id: str) -> bool {
+    if id.len() < 32 || id.len() > 38 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// LI-1: cuenta el anidamiento sin reservar memoria. La biblioteca de Blood admite 128 niveles.
+pub fn shallow(line: [u8]) -> bool {
+    let depth: u64 = 0
+    let text = false
+    let escaped = false
+    for c in line {
+        if escaped { escaped = false; continue }
+        if text {
+            if c == '\\' { escaped = true } else if c == '"' { text = false }
+            continue
+        }
+        if c == '"' { text = true }
+        if c == '{' || c == '[' {
+            depth += 1
+            if depth > MAX_DEPTH { return false }
+        }
+        if (c == '}' || c == ']') && depth > 0 { depth -= 1 }
+    }
+    true
+}
+
+priv fn few(body: std.json.Value, key: str) -> bool {
+    match body.get_view(key) { .Some(v) => v.is_array() && v.len() <= MAX_CAPABILITIES, .None => true }
+}
+
+/// ID-2: versión 8 exacta. Aceptar una menor permitiría bajar a un saludo sin identidad cifrada.
+pub fn parse_identity(line: [u8]) -> Option<Peer> {
+    if line.len > MAX_IDENTITY || !shallow(line) { return .None }
+    let root = std.json.Value.parse_bytes(line) catch { _ => return .None }
+    if root.get_view("type")?.as_str_view()? != "kdeconnect.identity" { return .None }
+    let body = root.get_view("body")?
+    let id = body.get_view("deviceId")?.as_str()?
+    let version = body.get_view("protocolVersion")?.as_u64()?
+    if !valid_id(id) || version != VERSION { return .None }
+    if !few(body, "incomingCapabilities") || !few(body, "outgoingCapabilities") { return .None }
+    .Some(Peer {
+        id
+        name: clean_name(body.get_view("deviceName")?.as_str_view()?)
+        version
+        target_id: match body.get_view("targetDeviceId") { .Some(v) => v.as_str(), .None => .None }
+        // La app de Android manda este número como texto.
+        target_version: match body.get_view("targetProtocolVersion") {
+            .Some(v) if v.as_str_view() == .Some("8") => .Some(VERSION),
+            .Some(v) => v.as_u64(),
+            .None => .None,
+        }
+    })
+}
+
+/// PA-4: el nombre viene de la red y termina a la vista. Sin controles, sin marcas que inviertan el
+/// sentido del texto y corto.
+priv fn clean_name(raw: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in raw.chars() {
+        if count == 32 { break }
+        if c < 0x20 || (c >= 0x7f && c < 0xa0) { continue }
+        if c == 0x061c || c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { continue }
+        std.text.push_scalar(mut out, c)
+        count += 1
+    }
+    out
+}
+
+/// ID-1 e ID-2: el ID y la versión en claro, el CN del certificado y la identidad cifrada tienen que ser
+/// los mismos. Solo el último dato está autenticado por TLS, y es contra el que se comparan todos.
+pub fn same_device(plain: Peer, cert_cn: [u8], inner: Peer) -> bool {
+    valid_id(plain.id) && std.bytes.of_str(plain.id).view_of() == cert_cn
+        && plain.id == inner.id && plain.version == inner.version
+}
+
+pub fn parse_packet(line: [u8]) -> Option<Packet> {
+    if line.len > MAX_PACKET || !shallow(line) { return .None }
+    let root = std.json.Value.parse_bytes(line) catch { _ => return .None }
+    let kind = root.get_view("type")?.as_str_view()?
+    let body = root.get_view("body")?
+    if kind == "kdeconnect.pair" { return .Some(.Pair(body.get_view("pair")?.as_bool()?)) }
+    if kind == "kdeconnect.ping" { return .Some(.Ping) }
+    .Some(.Other(kind.to_owned()))
+}
+
+/// Primero la clave mayor, como hacen los clientes oficiales, y al final la marca de tiempo en texto.
+pub fn verification_input(a: [u8], b: [u8], seconds: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let a_first = std.bytes.cmp(a, b) is .Greater
+    out.push_bytes(if a_first { a } else { b })
+    out.push_bytes(if a_first { b } else { a })
+    out.push_u64(seconds)
+    out
+}
+
+/// Saca la primera línea completa de `rx`, sin el salto. `Err` si se pasa de `max` sin terminar.
+pub fn take_line(mut rx: std.bytes.Bytes, max: u64) -> Result<Option<Vec<u8>>, ()> {
+    let end = std.bytes.find_byte(rx, 0, rx.len(), '\n')
+    if end > max { return .Err(()) }
+    if end == rx.len() { return .Ok(.None) }
+    let line = rx.view_range(0, end).to_vec()
+    rx.consume(end + 1)
+    .Ok(.Some(move line))
+}
+
+/// La misma identidad sirve para el anuncio UDP (con `port`) y para la que va dentro de TLS.
+pub fn identity_packet(id: str, name: str, millis: u64, port: Option<u16>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":$millis,\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":")
+    std.json.push_str(mut out, id)
+    out.push_str(",\"deviceName\":")
+    std.json.push_str(mut out, name)
+    out.push_str(",\"deviceType\":\"laptop\",\"protocolVersion\":$VERSION")
+    if port is .Some(p) { out.push_str(",\"tcpPort\":$p") }
+    out.push_str(",\"incomingCapabilities\":[\"kdeconnect.ping\"],\"outgoingCapabilities\":[\"kdeconnect.ping\"]}}\n")
+    std.text.from_utf8_lossy(out)
+}

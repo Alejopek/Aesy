@@ -1,0 +1,38 @@
+namespace app
+
+@derive(Eq, std.Json)
+pub struct State {
+    ip: str = "192.168.1.56"
+    status: str = "Consultando…"
+    poll: bool = false
+}
+
+@derive(Eq)
+pub enum Msg { Edit(str), Start, Stop, Poll, Status(str) }
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .Edit(value) => { s.ip = move value }
+        .Start => cmds.call("Heartbeat", "start", "[${std.json.encode(s.ip)}]"),
+        .Stop => cmds.call("Heartbeat", "stop", "[]"),
+        .Poll => { s.poll = !s.poll }
+        .Status(value) => { s.status = move value }
+    }
+}
+
+const INK: native.Color = native.rgb(0x142C36)
+const BUTTON: native.Style = native.Style { padding_y: 16.0, radius: 12.0, color: native.WHITE, weight: .Semibold, font_size: 18.0 }
+
+pub fn draw(s: State, mut v: native.View<Msg>) {
+    v.every("refresh", 1000.0, .Poll)
+    v.call(if s.poll { "a" } else { "b" }, "Heartbeat", "status", "[]") { move r =>
+        .Status(if r.ok { r.body.clone() } else { "Error del módulo" })
+    }
+    v.col("page", native.Style { flex: 1.0, padding_x: 24.0, padding_top: v.env.top + 48.0, gap: 16.0, background: native.rgb(0xF2F6F7) }) { v =>
+        v.text("label", "IPv4 de la PC", native.Style { color: INK, font_size: 18.0, weight: .Semibold })
+        v.field("ip", s.ip, native.Field { placeholder: "192.168.1.10", keyboard: .Phone, max_length: 15, return_key: .Done }, native.Style { height: 56.0, padding_x: 16.0, radius: 12.0, background: native.WHITE, color: INK, font_size: 20.0 }) { move t => .Edit(move t) }
+        v.button("start", "Iniciar", .Start, native.Style { background: native.rgb(0x006B59), ..BUTTON })
+        v.button("stop", "Detener", .Stop, native.Style { background: INK, ..BUTTON })
+        v.text("status", s.status, native.Style { color: INK, font_size: 17.0 })
+    }
+}

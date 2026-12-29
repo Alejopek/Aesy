@@ -1,0 +1,44 @@
+namespace heartbeat
+
+const SILENCE_MS: u64 = 15000
+
+@derive(Copy)
+pub struct State {
+    connected: bool = false
+    answered: bool = false
+    received: u64 = 0
+}
+
+@derive(Copy)
+pub enum Event { Connected, Received, Disconnected, Tick }
+
+@derive(Copy, Eq)
+pub enum Action { Wait, Send, Cut, Reconnect(i32) }
+
+pub fn State.step(mut s: State, event: Event, now: u64) -> Action {
+    match event {
+        .Connected => {
+            s.connected = true
+            s.answered = false
+            s.received = now
+        }
+        .Disconnected => {
+            s.connected = false
+            return .Reconnect(2000)
+        }
+        .Received | .Tick => {
+            if !s.connected || now < s.received { return .Wait }
+            let elapsed = now - s.received
+            if elapsed >= SILENCE_MS || (event is .Received && s.answered && elapsed < 500) {
+                s.connected = false
+                return .Cut
+            }
+            if event is .Received {
+                s.received = now
+                s.answered = true
+                return .Send
+            }
+        }
+    }
+    .Wait
+}

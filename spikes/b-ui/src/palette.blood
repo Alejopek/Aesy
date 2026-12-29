@@ -1,0 +1,43 @@
+namespace spike.b
+
+/// Los roles de Material You que usa la prueba.
+@derive(Copy, Eq)
+pub struct Palette { surface: u32, raised: u32, ink: u32, muted: u32, primary: u32, on_primary: u32 }
+
+pub const FALLBACK: Palette = Palette {
+    surface: 0x101418, raised: 0x1c2024, ink: 0xe0e2e8, muted: 0x8c9199, primary: 0x9ccbfb, on_primary: 0x003353
+}
+
+/// `rrggbb`, exactamente seis dígitos.
+pub fn parse_rgb(s: str) -> Option<u32> {
+    if s.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6 {
+        let b = s.byte(i)
+        let digit: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
+            else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
+            else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 }
+            else { return .None }
+        out = out * 16 + digit
+    }
+    .Some(out)
+}
+
+priv fn role(colours: std.json.Value, name: str) -> Option<u32> {
+    let .Some(v) = colours.get_view(name) else { return .None }
+    let .Some(s) = v.as_str() else { return .None }
+    parse_rgb(s)
+}
+
+/// Lee el `scheme.json` de Caelestia. `.None` si falta algo: se conserva la paleta anterior.
+pub fn Palette.from_scheme(text: str) -> Option<Palette> {
+    let doc = std.json.Value.parse(text) catch { _ => return .None }
+    let .Some(c) = doc.get_view("colours") else { return .None }
+    let .Some(surface) = role(c, "surface") else { return .None }
+    let .Some(raised) = role(c, "surfaceContainerHigh") else { return .None }
+    let .Some(ink) = role(c, "onSurface") else { return .None }
+    let .Some(muted) = role(c, "onSurfaceVariant") else { return .None }
+    let .Some(primary) = role(c, "primary") else { return .None }
+    let .Some(on_primary) = role(c, "onPrimary") else { return .None }
+    .Some(Palette { surface, raised, ink, muted, primary, on_primary })
+}
