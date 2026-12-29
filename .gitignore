@@ -1,0 +1,9 @@
+.blood/
+build/
+node_modules/
+.blood-native/
+.expo/
+android/build/
+*.o
+*.so
+*.pem

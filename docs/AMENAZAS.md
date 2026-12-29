@@ -1,0 +1,132 @@
+# Modelo de amenazas
+
+Escrito antes que el código de red. Si una función nueva abre una entrada que no está acá, primero se
+actualiza este documento.
+
+## Qué protegemos
+
+| Activo | Por qué importa |
+|---|---|
+| Clave privada de cada equipo | Quien la tenga se hace pasar por ese equipo |
+| Lista de equipos emparejados y sus certificados | Decide en quién se confía |
+| Entrada remota, comandos y scrcpy | Dan control de la PC o del teléfono |
+| Archivos de ambos lados | Se pueden robar, pisar o plantar |
+| Notificaciones, mensajes y portapapeles | Contienen códigos, contraseñas y conversaciones |
+
+## Quién ataca
+
+| Atacante | Puede | No puede |
+|---|---|---|
+| **A1. Wi-Fi hostil** | Leer, inventar, modificar, repetir y descartar todo el tráfico; anunciar cualquier ID | Romper TLS ni obtener la clave privada |
+| **A2. Teléfono robado** | Usar todo lo que el teléfono tenía permitido | Superar los permisos dados en la PC |
+| **A3. Equipo emparejado comprometido** | Mandar cualquier paquete, bien o mal formado, por una sesión legítima | Lo mismo que A2 |
+| **A4. Otro usuario de la misma PC** | Conectarse a sockets locales, leer `/tmp`, ver argumentos en `/proc` | Leer archivos 0600 ajenos |
+| **A5. App maliciosa en el teléfono** | Mandar intents, abrir puertos locales | Leer el almacenamiento privado de Aesy |
+
+**Fuera de alcance:** root o kernel comprometido en cualquiera de los dos equipos, y acceso físico a una
+PC desbloqueada.
+
+**Riesgo aceptado:** Blood es pre-alpha. Un bug del compilador puede convertir código correcto en
+inseguro. Se reduce con sanitizers, fuzzing y dejando las claves fuera de su memoria, pero no se elimina.
+
+## Fronteras de confianza
+
+1. UDP 1716, sin autenticar.
+2. TCP antes de TLS, sin autenticar.
+3. TLS con un equipo **no emparejado**: cifrado, pero con un desconocido.
+4. TLS con un equipo emparejado: autenticado, **no** confiable (A3).
+5. Socket Unix del IPC.
+6. JNI e intents en Android.
+7. Programas externos: `adb`, `scrcpy`, `sshfs`.
+
+## Reglas
+
+Cada regla tiene un identificador. Las pruebas lo nombran, para saber cuál cubre a cuál.
+
+### Identidad y saludo
+
+- **ID-1.** El ID anunciado, el del paquete previo a TLS, el del paquete dentro de TLS y el `CN` del
+  certificado son el mismo. Si uno difiere, se corta. *(CVE-2025-66270)*
+- **ID-2.** La versión del protocolo no cambia a mitad del saludo, y un equipo emparejado no puede volver
+  con una versión menor.
+- **ID-3.** Al emparejar se guarda el certificado completo. Un certificado distinto para un ID ya
+  emparejado corta la conexión y pide emparejar de nuevo. Nunca se reemplaza solo.
+- **ID-4.** TLS 1.2 como mínimo, certificado obligatorio en ambos lados, sin reanudación de sesión ni
+  renegociación.
+- **ID-5.** El ID cumple `[A-Za-z0-9_-]{32,38}`. Nunca se usa para armar una ruta sin validarlo antes.
+
+### Datos sin autenticar
+
+- **NA-1.** Nada recibido por las fronteras 1, 2 o 3 cambia datos guardados. *(CVE-2025-32899,
+  CVE-2025-32900)*
+- **NA-2.** Un anuncio UDP solo sirve para intentar una conexión. No actualiza nombre, tipo ni dirección de
+  un equipo conocido. *(CVE-2025-32900)*
+- **NA-3.** A un equipo sin emparejar solo se le aceptan paquetes `kdeconnect.pair`.
+- **NA-4.** Desemparejar solo vale dentro de una sesión TLS con el certificado fijado. *(CVE-2025-32899)*
+
+### Emparejamiento
+
+- **PA-1.** El código de verificación sale de las dos claves públicas y de la marca de tiempo del pedido.
+  Se muestra en ambos lados y siempre lo confirma una persona. *(CVE-2025-32898)*
+- **PA-2.** La marca de tiempo tiene una tolerancia de 30 minutos y el pedido vence a los 30 segundos.
+- **PA-3.** Un solo pedido pendiente por equipo. Repetirlo no renueva el plazo ni cambia el código.
+- **PA-4.** El nombre remoto se limpia, se recorta a 32 caracteres y se muestra entre comillas.
+
+El código tiene 8 dígitos hexadecimales (32 bits) porque es lo que fija el protocolo. La marca de tiempo
+impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los intentos.
+
+### Entrada de red
+
+- **LI-1.** Paquete de identidad: 8 KiB. Paquete normal: 1 MiB. Profundidad JSON: 16. Capacidades: 256.
+  El límite se aplica **antes** de reservar memoria o de interpretar.
+- **LI-2.** El saludo completo tiene 5 s y cada espera, su propio plazo.
+- **LI-3.** Un intento cada 500 ms por dirección y por ID, 32 conexiones sin emparejar como máximo, y
+  tablas de seguimiento acotadas.
+- **LI-4.** Los mapas con claves de la red usan `std.SecureMap`.
+- **LI-5.** Un paquete inválido se descarta o corta la conexión. Nunca detiene el daemon.
+
+### Permisos
+
+- **PE-1.** Permisos por equipo y por función. Entrada remota, archivos, comandos y scrcpy empiezan
+  **apagados**.
+- **PE-2.** El permiso se revisa en `core/`, en un único punto, al recibir y al enviar.
+- **PE-3.** Los comandos se definen en la PC. El teléfono manda un ID; nunca texto para ejecutar. Se lanzan
+  con una lista de argumentos, sin shell.
+
+### Archivos
+
+- **AR-1.** El nombre recibido se reduce a su último componente. Se rechazan vacío, `.`, `..`, `/`, `\`,
+  NUL y caracteres de control.
+- **AR-2.** Se escribe en un temporal dentro de la carpeta de destino, abierto sin seguir enlaces
+  simbólicos y con creación exclusiva. El nombre final nunca pisa un archivo existente.
+- **AR-3.** El tamaño declarado es un tope. Sobrar o faltar bytes invalida la transferencia.
+- **AR-4.** La conexión de datos usa TLS con el certificado fijado del mismo equipo.
+
+### Equipo local
+
+- **LO-1.** Claves y equipos emparejados en `~/.local/share/aesy`, carpeta 0700 y archivos 0600.
+- **LO-2.** IPC por socket Unix en `$XDG_RUNTIME_DIR`, 0600, verificando el UID con `SO_PEERCRED`.
+- **LO-3.** El daemon corre sin root, con una unidad de systemd restringida.
+- **LO-4.** En Android, la clave no sale de Android Keystore si la negociación TLS lo permite. Los
+  componentes no se exportan, salvo los que el sistema exige.
+
+### Registro y privacidad
+
+- **RE-1.** No se registran contenido de notificaciones, mensajes, portapapeles, nombres de archivo ni
+  claves. Los ID se abrevian a 6 caracteres.
+- **RE-2.** Sin telemetría ni servidores externos.
+
+## Pruebas de regresión obligatorias
+
+| CVE | Prueba | Regla |
+|---|---|---|
+| [CVE-2025-66270](https://kde.org/info/security/advisory-20251128-1.txt) | ID distinto antes y después de TLS, y distinto del `CN`: se corta | ID-1 |
+| [CVE-2025-32898](https://kde.org/info/security/advisory-20250418-3.txt) | El código cambia con la marca de tiempo; marca vieja o ausente: se rechaza | PA-1, PA-2 |
+| [CVE-2025-32899](https://kde.org/info/security/advisory-20250418-1.txt) | Anuncio UDP inválido con el ID de un equipo emparejado: sigue emparejado | NA-1, NA-4 |
+| [CVE-2025-32900](https://kde.org/info/security/advisory-20250418-2.txt) | Anuncio UDP con otro nombre: el nombre mostrado no cambia | NA-2 |
+
+## Qué expone scrcpy
+
+La depuración USB le da a la PC autorizada control casi total del teléfono: instalar apps, leer datos
+compartidos y ver la pantalla. La inalámbrica suma un puerto en la red. Aesy no la activa, explica esto
+antes de usarla y recuerda apagarla.
