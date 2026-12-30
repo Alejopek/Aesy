@@ -52,3 +52,15 @@ priv fn load_devices(dir: str) -> Vec<aesy.core.Device> needs { std.sys.Fs } fai
 priv fn save_devices(dir: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write("$dir/devices.json", std.bytes.of_str(text))?
 }
+
+/// Una dirección por línea. Si está roto se empieza sin ninguna: se vuelven a escribir en un minuto.
+priv fn load_hosts(dir: str) -> Vec<std.sys.Ipv4Addr> needs { std.sys.Fs } {
+    let text = (std.sys.Fs.read_regular_bounded_nofollow("$dir/hosts", 4096) ?? std.bytes.Bytes.new()).to_str() ?? ""
+    let out: Vec<std.sys.Ipv4Addr> = []
+    for line in std.text.split(text, "\n") { if out.len() < MAX_HOSTS && (try std.sys.Ipv4Addr.parse(line)) is .Ok(ip) { out.push(ip) } }
+    out
+}
+
+priv fn save_hosts(dir: str, hosts: Vec<std.sys.Ipv4Addr>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$dir/hosts", std.bytes.of_str(std.text.join([ip.text() for ip in hosts], "\n")))?
+}

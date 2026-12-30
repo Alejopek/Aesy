@@ -1,0 +1,77 @@
+namespace app
+
+@derive(Eq, std.Json)
+pub struct State {
+    host: str = ""
+    target_id: str = ""
+    code: str = ""
+    events: str = "[]"
+    status: str = "Detenido"
+    poll: bool = false
+}
+
+@derive(Eq)
+pub enum Msg {
+    Start
+    EditHost(str)
+    EditId(str)
+    EditCode(str)
+    Connect
+    Pair
+    Confirm
+    Poll
+    Drained(str)
+    Replied(str)
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .Start => {
+            s.status = "Iniciando…"
+            cmds.call("Aesy", "start", "[]")
+        }
+        .EditHost(v) => { s.host = move v }
+        .EditId(v) => { s.target_id = move v }
+        .EditCode(v) => { s.code = move v }
+        .Connect => {
+            let payload = "{\"do\":\"connect\",\"host\":${std.json.encode(s.host)}}"
+            cmds.call("Aesy", "request", "[${std.json.encode(payload)}]")
+        }
+        .Pair => {
+            let payload = "{\"do\":\"pair\",\"id\":${std.json.encode(s.target_id)}}"
+            cmds.call("Aesy", "request", "[${std.json.encode(payload)}]")
+        }
+        .Confirm => {
+            let payload = "{\"do\":\"confirm\",\"id\":${std.json.encode(s.target_id)},\"code\":${std.json.encode(s.code)}}"
+            cmds.call("Aesy", "request", "[${std.json.encode(payload)}]")
+        }
+        .Poll => { s.poll = !s.poll }
+        .Drained(v) => {
+            if !v.is_empty() && v != "[]" { s.events = move v }
+        }
+        .Replied(v) => { s.status = move v }
+    }
+}
+
+const INK: native.Color = native.rgb(0x142C36)
+const BUTTON: native.Style = native.Style { padding_y: 12.0, radius: 10.0, color: native.WHITE, weight: .Semibold, font_size: 16.0 }
+const FIELD: native.Style = native.Style { height: 48.0, padding_x: 12.0, radius: 10.0, background: native.WHITE, color: INK, font_size: 16.0 }
+
+pub fn draw(s: State, mut v: native.View<Msg>) {
+    v.every("refresh", 1000.0, .Poll)
+    v.call(if s.poll { "a" } else { "b" }, "Aesy", "drain", "[]") { move r =>
+        .Drained(if r.ok { r.body.clone() } else { "[]" })
+    }
+    v.col("page", native.Style { flex: 1.0, padding_x: 20.0, padding_top: v.env.top + 32.0, gap: 12.0, background: native.rgb(0xF2F6F7) }) { v =>
+        v.text("title", "Aesy", native.Style { color: INK, font_size: 22.0, weight: .Semibold })
+        v.button("start", "Iniciar servicio", .Start, native.Style { background: native.rgb(0x006B59), ..BUTTON })
+        v.field("host", s.host, native.Field { placeholder: "IPv4 de la PC", keyboard: .Phone, max_length: 15, return_key: .Done }, FIELD) { move t => .EditHost(move t) }
+        v.button("connect", "Conectar IP", .Connect, native.Style { background: INK, ..BUTTON })
+        v.field("tid", s.target_id, native.Field { placeholder: "ID de equipo", keyboard: .Default, max_length: 40, return_key: .Done }, FIELD) { move t => .EditId(move t) }
+        v.button("pair", "Emparejar", .Pair, native.Style { background: native.rgb(0x006B59), ..BUTTON })
+        v.field("code", s.code, native.Field { placeholder: "Código", keyboard: .Default, max_length: 12, return_key: .Done }, FIELD) { move t => .EditCode(move t) }
+        v.button("confirm", "Confirmar", .Confirm, native.Style { background: INK, ..BUTTON })
+        v.text("status", s.status, native.Style { color: INK, font_size: 14.0 })
+        v.text("events", s.events, native.Style { color: INK, font_size: 12.0 })
+    }
+}

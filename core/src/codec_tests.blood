@@ -51,11 +51,17 @@ test "AR-1: un nombre de archivo nunca es una ruta" {
     assert short.len() <= 200 && short.ends_with("ñ.jpeg")
 }
 
+test "LI-1: el texto y las acciones de una notificación se recortan" {
+    let .Some(.Notice(n)) = body("notification", "{\"id\":\"a\",\"text\":\"${std.text.repeat("ñ", 9000)}\",\"actions\":[${std.text.join(["\"x\"" for _ in 0..20], ",")}]}") else { assert false; return }
+    assert n.text.len() <= 4096 && n.text.len() > 4000 && n.text.ends_with("ñ") && n.actions.len() == 8
+}
+
 test "AR-1: una carpeta ajena no sale de donde se la recibe" {
     for good in ["", "a", "viaje/día 1/x"] { assert safe_folder(good) == .Some(good.clone()) }
     for bad in ["/", "/a", "a/", "a//b", "..", "a/../b", "./a", "a\\b", "a/\nb", "a/\u{202e}b"] { assert safe_folder(bad) is .None }
     assert safe_folder(std.text.join(["a" for _ in 0..16], "/")) is .Some(_) && safe_folder(std.text.join(["a" for _ in 0..17], "/")) is .None
     assert body("share.request", "{\"filename\":\"a\",\"aesyFolder\":\"../b\"}") is .None
+    assert body("share.request", "{\"filename\":\"a\",\"aesyFolder\":123}") is .None
 }
 
 fn file(size: str, port: str) -> Option<Message> {

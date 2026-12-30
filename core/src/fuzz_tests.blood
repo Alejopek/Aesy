@@ -155,11 +155,11 @@ test "fuzz Core.received en cada etapa" (seed: u64, mut t: std.Tape) {
     let out: Vec<Action> = []
     if stage == 0 {
         let c = fresh()
-        let link = c.accepted(at(0), HOST) ?? 0
+        let link = c.accepted(at(0), HOST, mut out) ?? 0
         c.received(at(1), link, fuzz_identity_bytes(mut t), mut out)
     } else if stage == 1 {
         let c = fresh()
-        let link = c.accepted(at(0), HOST) ?? 0
+        let link = c.accepted(at(0), HOST, mut out) ?? 0
         c.received(at(0), link, identity(PHONE, "Redmi"), mut out)
         c.secured(at(0), link, GOOD, std.bytes.of_str(PHONE), [8], mut out)
         c.received(at(1), link, fuzz_identity_bytes(mut t), mut out)

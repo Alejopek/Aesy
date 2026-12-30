@@ -50,7 +50,10 @@ fn Net.run(mut n: Net, who: u64, move actions: Vec<Action>) {
             .Dial { link, .. } => {
                 // El impostor y el teléfono están en la misma dirección que anunciaron.
                 let to = if who == 0 { n.clock % 2 + 1 } else { 0 }
-                if n.nodes[to].accepted(n.now(), "h$who") is .Some(other) {
+                let evicted: Vec<Action> = []
+                let entered = n.nodes[to].accepted(n.now(), "h$who", mut evicted)
+                n.run(to, move evicted)
+                if entered is .Some(other) {
                     n.wires.push(Wire { from: who, from_link: link, to, to_link: other })
                     let more: Vec<Action> = []
                     n.nodes[who].dialed(at(n.clock), link, mut more)

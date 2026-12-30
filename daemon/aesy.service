@@ -1,0 +1,42 @@
+[Unit]
+Description=Aesy: teléfono y PC conectados
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/aesyd
+Restart=on-failure
+RestartSec=2
+
+# LO-3. Escribe en Descargas y en su estado, que pueden estar en cualquier lugar de la carpeta personal.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=%h %t
+InaccessiblePaths=-%h/.ssh -%h/.gnupg
+# No lanza ningún programa: ni un fallo de memoria debería poder hacerlo.
+NoExecPaths=/
+ExecPaths=%h/.local/bin/aesyd /usr/lib
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+# Sin RestrictSUIDSGID: bloquea `openat2`, con la que se abre la clave sin atravesar enlaces.
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+TasksMax=8
+MemoryMax=256M
+
+[Install]
+WantedBy=graphical-session.target

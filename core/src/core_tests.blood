@@ -56,7 +56,7 @@ fn paired(c: Core, id: str) -> bool { view(c, id) is .Some(v) && v.paired }
 /// Una sesión entrante completa hasta quedar abierta.
 fn enter(mut c: Core, now: Now, id: str, cert: [u8]) -> u64 {
     let out: Vec<Action> = []
-    let link = c.accepted(now, HOST) ?? 0
+    let link = c.accepted(now, HOST, mut out) ?? 0
     c.received(now, link, identity(id, "Redmi"), mut out)
     c.secured(now, link, cert, std.bytes.of_str(id), [8], mut out)
     c.received(now, link, identity(id, "Redmi"), mut out)
@@ -165,7 +165,7 @@ test "ID-1 CVE-2025-66270: el ID tiene que ser el mismo en claro, en el certific
     for (cn, inner) in [(OTHER, PHONE), (PHONE, OTHER), ("", PHONE)] {
         let c = fresh()
         let out: Vec<Action> = []
-        let link = c.accepted(at(0), HOST) ?? 0
+        let link = c.accepted(at(0), HOST, mut out) ?? 0
         c.received(at(0), link, identity(PHONE, "Redmi"), mut out)
         c.secured(at(0), link, GOOD, std.bytes.of_str(cn), [8], mut out)
         c.received(at(0), link, identity(inner, "Redmi"), mut out)
@@ -178,7 +178,7 @@ test "ID-1: quien llama tiene que buscar a este equipo, y no puede ser él mismo
     for (id, line) in [(PC, identity(PC, "x")), (PHONE, std.bytes.of_str(std.text.from_utf8_lossy(identity(PHONE, "x")).replace("\"targetDeviceId\":\"$PC\"", "\"targetDeviceId\":\"$OTHER\""))), (PHONE, std.bytes.of_str(std.text.from_utf8_lossy(identity(PHONE, "x")).replace("\"targetProtocolVersion\":8", "\"targetProtocolVersion\":7")))] {
         let c = fresh()
         let out: Vec<Action> = []
-        let link = c.accepted(at(0), HOST) ?? 0
+        let link = c.accepted(at(0), HOST, mut out) ?? 0
         c.received(at(0), link, line, mut out)
         assert has_close(out, .BadIdentity)
     }
@@ -188,7 +188,7 @@ test "ID-3: un certificado distinto se corta, avisa y no toca lo guardado" {
     let (c, _) = known()
     let before = c.save()
     let out: Vec<Action> = []
-    let link = c.accepted(at(1000), HOST) ?? 0
+    let link = c.accepted(at(1000), HOST, mut out) ?? 0
     c.received(at(1000), link, identity(PHONE, "Ladrón"), mut out)
     assert out[0] is .Secure { pinned, .. } && pinned.view_of() == GOOD
     // Aunque el shim fallara y lo dejara pasar.
@@ -210,11 +210,11 @@ test "NA-1 NA-4 CVE-2025-32899: nada sin autenticar desempareja" {
     for bad in ["", "{}", "{\"type\":\"kdeconnect.pair\",\"body\":{\"pair\":false}}", "{\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$PHONE\"}}", "{\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$PHONE\",\"deviceName\":\"x\",\"protocolVersion\":7,\"tcpPort\":1716}}"] {
         n += 1
         c.announced(at(1000 * n), "10.0.0.9", std.bytes.of_str(bad), mut out)
-        let link = c.accepted(at(1000 * n), "10.0.0.9") ?? 0
+        let link = c.accepted(at(1000 * n), "10.0.0.9", mut out) ?? 0
         c.received(at(1000 * n), link, std.bytes.of_str("$bad\n"), mut out)
     }
     // Un extraño con el mismo ID y otro certificado, ya dentro de TLS, tampoco.
-    let link = c.accepted(at(9000), "10.0.0.9") ?? 0
+    let link = c.accepted(at(9000), "10.0.0.9", mut out) ?? 0
     c.received(at(9000), link, identity(PHONE, "x"), mut out)
     c.secured(at(9000), link, BAD, std.bytes.of_str(PHONE), [8], mut out)
     c.received(at(9000), link, say("kdeconnect.pair", "{\"pair\":false}"), mut out)
@@ -299,7 +299,7 @@ test "LI-1: una línea sin fin corta antes a un desconocido que a un emparejado"
     let chunk = Vec.filled<u8>(MAX_IDENTITY + 1, 'a')
     let c = fresh()
     let out: Vec<Action> = []
-    let raw = c.accepted(at(0), HOST) ?? 0
+    let raw = c.accepted(at(0), HOST, mut out) ?? 0
     c.received(at(0), raw, chunk, mut out)
     assert has_close(out, .TooLong)
     let guest = enter(mut c, at(1000), PHONE, GOOD)
@@ -330,7 +330,7 @@ test "LI-1: la identidad respeta tamaño, profundidad y cantidad justo en el lí
 test "LI-2: un saludo a medias vence a los 5 segundos" {
     let c = fresh()
     let out: Vec<Action> = []
-    let _ = c.accepted(at(0), HOST)
+    let _ = c.accepted(at(0), HOST, mut out)
     assert c.next_tick(at(0)) == .Some(5000)
     c.tick(at(4999), mut out)
     assert out.is_empty()
@@ -342,15 +342,27 @@ test "LI-2: un saludo a medias vence a los 5 segundos" {
 test "LI-3: medio segundo entre intentos y un tope de desconocidos" {
     let c = fresh()
     let out: Vec<Action> = []
-    assert c.accepted(at(0), HOST) is .Some(_)
-    assert c.accepted(at(499), HOST) is .None
-    for n in 1..4u64 { assert c.accepted(at(500 * n), HOST) is .Some(_) }
+    assert c.accepted(at(0), HOST, mut out) is .Some(_)
+    assert c.accepted(at(499), HOST, mut out) is .None
+    for n in 1..4u64 { assert c.accepted(at(500 * n), HOST, mut out) is .Some(_) }
     // La quinta del mismo equipo no entra aunque espere.
-    assert c.accepted(at(2000), HOST) is .None
-    for n in 0..28u64 { assert c.accepted(at(2000), "10.1.0.$n") is .Some(_) }
-    assert c.accepted(at(2000), "10.2.0.1") is .None
+    assert c.accepted(at(2000), HOST, mut out) is .None
+    for n in 0..28u64 { assert c.accepted(at(2000), "10.1.0.$n", mut out) is .Some(_) }
+    assert c.accepted(at(2000), "10.2.0.1", mut out) is .None
     c.announced(at(2000), "10.3.0.1", identity(PHONE, "x"), mut out)
     assert out.is_empty()
+}
+
+test "LI-3: el desconocido callado más viejo deja el lugar, y uno emparejado o emparejándose no" {
+    let (c, _) = known()
+    let out: Vec<Action> = []
+    let guests: Vec<u64> = []
+    for n in 1..5u64 { guests.push(enter(mut c, at(1000 * n), std.text.repeat("$n", 32), GOOD)) }
+    assert c.pair(at(5000), std.text.repeat("1", 32), mut out)
+    out = []
+    assert c.accepted(at(6000), HOST, mut out) is .Some(_)
+    assert [a.clone() for a in out if a is .Close { .. }] == [Action.Close { link: guests[1], why: .Crowded }]
+    assert paired(c, PHONE) && view(c, std.text.repeat("1", 32)) is .Some(_)
 }
 
 test "LI-3: el mismo ID desde muchas direcciones abre una sola conexión" {
@@ -374,7 +386,7 @@ test "un desconocido no desplaza a otro con el mismo ID y distinto certificado" 
     let c = fresh()
     let first = enter(mut c, at(0), PHONE, GOOD)
     let out: Vec<Action> = []
-    let link = c.accepted(at(1000), HOST) ?? 0
+    let link = c.accepted(at(1000), HOST, mut out) ?? 0
     c.received(at(1000), link, identity(PHONE, "x"), mut out)
     c.secured(at(1000), link, BAD, std.bytes.of_str(PHONE), [8], mut out)
     c.received(at(1000), link, identity(PHONE, "x"), mut out)
@@ -421,7 +433,7 @@ test "PA-4: el nombre se limpia, se recorta y no trae secuencias de terminal" {
 test "ID-3: quien empezó el saludo antes de emparejar no entra después con otro certificado" {
     let c = fresh()
     let out: Vec<Action> = []
-    let slow = c.accepted(at(0), "10.0.0.9") ?? 0
+    let slow = c.accepted(at(0), "10.0.0.9", mut out) ?? 0
     c.received(at(0), slow, identity(PHONE, "x"), mut out)
     c.secured(at(0), slow, BAD, std.bytes.of_str(PHONE), [8], mut out)
     let link = enter(mut c, at(600), PHONE, GOOD)
@@ -488,7 +500,7 @@ test "PA-1: una huella que no es SHA-256 no se muestra" {
 test "nada se interpreta entre el saludo en claro y TLS" {
     let c = fresh()
     let out: Vec<Action> = []
-    let link = c.accepted(at(0), HOST) ?? 0
+    let link = c.accepted(at(0), HOST, mut out) ?? 0
     c.received(at(0), link, identity(PHONE, "x"), mut out)
     c.received(at(0), link, identity(PHONE, "x"), mut out)
     assert has_close(out, .BadPacket)

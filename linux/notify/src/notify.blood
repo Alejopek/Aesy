@@ -1,0 +1,468 @@
+namespace aesy.notify
+
+pub const MAX_NOTES: u64 = 200
+pub const MAX_TITLE_CHARS: u64 = 200
+pub const MAX_BODY_CHARS: u64 = 2000
+pub const MAX_ACTIONS: u64 = 8
+pub const MAX_ACTION_CHARS: u64 = 100
+priv const MAX_PENDING: u64 = 256
+priv const CLOSED_BY_USER: u32 = 2
+
+priv const DBUS_BUS: str = "org.freedesktop.DBus"
+priv const DBUS_PATH: str = "/org/freedesktop/DBus"
+priv const NOTIFY_BUS: str = "org.freedesktop.Notifications"
+priv const NOTIFY_PATH: str = "/org/freedesktop/Notifications"
+priv const NOTIFY_IFACE: str = "org.freedesktop.Notifications"
+
+@derive(Eq, Show)
+pub struct Note {
+    /// Identificador propio; mostrar otra con la misma clave la reemplaza.
+    pub key: str
+    pub title: str
+    pub body: str = ""
+    /// App de origen, se muestra si el servidor lo admite.
+    pub app: str = ""
+    /// (identificador, texto visible)
+    pub actions: Vec<(str, str)> = []
+    /// Tocar el cuerpo es una acción con este texto visible: Event.Acted con "".
+    pub open: Option<str> = .None
+    /// Texto del campo de respuesta, si el servidor admite responder en línea.
+    pub reply: Option<str> = .None
+    pub urgent: bool = false
+    pub silent: bool = false
+    /// No queda en el historial.
+    pub transient: bool = false
+    /// 0 a 100.
+    pub progress: Option<u64> = .None
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Acted { key: str, action: str }
+    Replied { key: str, text: str }
+    Closed { key: str, by_person: bool }
+}
+
+@derive(Eq, Show)
+priv enum PendingKind {
+    GetCapabilities
+    GetNameOwner
+    Notify(str)
+}
+
+@derive(Eq, Show)
+priv struct Pending {
+    serial: u32
+    kind: PendingKind
+}
+
+@derive(Eq, Show)
+priv struct TrackedNote {
+    key: str
+    id: u32 = 0
+    in_flight: bool = false
+    queued_show: Option<Note> = .None
+    queued_close: bool = false
+}
+
+pub struct Notify {
+    owner: str
+    body_markup: bool
+    inline_reply: bool
+    notes: Vec<TrackedNote>
+    pending: Vec<Pending>
+}
+
+pub fn Notify.new() -> Notify {
+    Notify {
+        owner: ""
+        body_markup: false
+        inline_reply: false
+        notes: []
+        pending: []
+    }
+}
+
+pub fn Notify.can_reply(n: Notify) -> bool {
+    n.inline_reply
+}
+
+/// EN-2: quita caracteres de control (salvo salto de línea) y marcas bidi, y recorta a `max` escalares.
+priv fn clean_text(raw: str, max: u64, escape_markup: bool) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in raw.chars() {
+        if count == max { break }
+        if (c < 0x20 && c != '\n') || (c >= 0x7f && c < 0xa0) { continue }
+        if c == 0x061c || c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { continue }
+        if escape_markup {
+            if c == '&' { out.push("&amp;") }
+            else if c == '<' { out.push("&lt;") }
+            else if c == '>' { out.push("&gt;") }
+            else { std.text.push_scalar(mut out, c) }
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+        count += 1
+    }
+    out
+}
+
+priv fn push_pending(mut n: Notify, serial: u32, move kind: PendingKind) {
+    if n.pending.len() >= MAX_PENDING {
+        let _ = (try n.pending.remove(0)).ok()
+    }
+    n.pending.push(Pending { serial, kind })
+}
+
+priv fn take_pending(mut n: Notify, serial: u32) -> Option<PendingKind> {
+    for i in 0..n.pending.len() {
+        if n.pending[i].serial == serial {
+            let entry = n.pending.remove(i) ?? return .None
+            return .Some(entry.kind)
+        }
+    }
+    .None
+}
+
+priv fn send_call(mut bus: aesy.dbus.Bus, move msg: aesy.dbus.Message) -> Option<u32> {
+    (try bus.call(move msg)).ok()
+}
+
+priv fn call_add_match(mut bus: aesy.dbus.Bus, rule: str) {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: DBUS_PATH,
+        interface: DBUS_BUS,
+        member: "AddMatch",
+        destination: DBUS_BUS,
+        body: [.Str(rule.clone())],
+    }
+    let _ = send_call(mut bus, move msg)
+}
+
+priv fn call_get_capabilities(mut n: Notify, mut bus: aesy.dbus.Bus) {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: NOTIFY_PATH,
+        interface: NOTIFY_IFACE,
+        member: "GetCapabilities",
+        destination: NOTIFY_BUS,
+    }
+    if send_call(mut bus, move msg) is .Some(serial) {
+        push_pending(mut n, serial, .GetCapabilities)
+    }
+}
+
+priv fn call_get_name_owner(mut n: Notify, mut bus: aesy.dbus.Bus) {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: DBUS_PATH,
+        interface: DBUS_BUS,
+        member: "GetNameOwner",
+        destination: DBUS_BUS,
+        body: [.Str(NOTIFY_BUS)],
+    }
+    if send_call(mut bus, move msg) is .Some(serial) {
+        push_pending(mut n, serial, .GetNameOwner)
+    }
+}
+
+priv fn call_close_id(mut bus: aesy.dbus.Bus, id: u32) {
+    if id == 0 { return }
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: NOTIFY_PATH,
+        interface: NOTIFY_IFACE,
+        member: "CloseNotification",
+        destination: NOTIFY_BUS,
+        body: [.U32(id)],
+    }
+    let _ = send_call(mut bus, move msg)
+}
+
+priv fn find_by_key(n: Notify, key: str) -> Option<u64> {
+    for i in 0..n.notes.len() {
+        if n.notes[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_by_id(n: Notify, id: u32) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..n.notes.len() {
+        if n.notes[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn send_notify(mut n: Notify, mut bus: aesy.dbus.Bus, idx: u64, note: Note) {
+    let replaces_id = n.notes[idx].id
+    let app_name = if note.app.is_empty() { "Aesy" } else { clean_text(note.app, MAX_ACTION_CHARS, false) }
+    let summary = clean_text(note.title, MAX_TITLE_CHARS, false)
+    let body = clean_text(note.body, MAX_BODY_CHARS, n.body_markup)
+
+    let actions: Vec<str> = []
+    if note.open is .Some(open_label) {
+        let label = clean_text(open_label, MAX_ACTION_CHARS, false)
+        if !label.is_empty() {
+            actions.push("default")
+            actions.push(label)
+        }
+    }
+    let act_count: u64 = 0
+    for pair in note.actions {
+        if act_count >= MAX_ACTIONS { break }
+        let aid = clean_text(pair.0, MAX_ACTION_CHARS, false)
+        let alabel = clean_text(pair.1, MAX_ACTION_CHARS, false)
+        if aid.is_empty() || alabel.is_empty() { continue }
+        actions.push(aid)
+        actions.push(alabel)
+        act_count += 1
+    }
+
+    let hints: Vec<(str, aesy.dbus.Value)> = [
+        ("desktop-entry", .Str("aesy")),
+        ("urgency", .Byte(if note.urgent { 2 } else { 1 })),
+    ]
+    if note.transient {
+        hints.push(("transient", .Bool(true)))
+    }
+    if note.silent {
+        hints.push(("suppress-sound", .Bool(true)))
+    }
+    if note.progress is .Some(pct) {
+        let clamped = if pct > 100 { 100 } else { pct }
+        hints.push(("value", .I32(clamped.to_i32())))
+    }
+    if n.inline_reply {
+        if note.reply is .Some(placeholder) {
+            let clean_reply = clean_text(placeholder, MAX_ACTION_CHARS, false)
+            if !clean_reply.is_empty() {
+                actions.push("inline-reply")
+                actions.push(clean_reply.clone())
+                hints.push(("x-kde-reply-placeholder-text", .Str(clean_reply)))
+            }
+        }
+    }
+
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: NOTIFY_PATH,
+        interface: NOTIFY_IFACE,
+        member: "Notify",
+        destination: NOTIFY_BUS,
+        body: [
+            .Str(app_name),
+            .U32(replaces_id),
+            .Str(""),
+            .Str(summary),
+            .Str(body),
+            aesy.dbus.array_str(move actions),
+            aesy.dbus.dict_sv(move hints),
+            .I32(-1),
+        ],
+    }
+    if send_call(mut bus, move msg) is .Some(serial) {
+        n.notes[idx].in_flight = true
+        push_pending(mut n, serial, .Notify(note.key.clone()))
+    }
+}
+
+priv fn evict_oldest(mut n: Notify, mut bus: aesy.dbus.Bus) {
+    // Cerramos la notificación más vieja que no esté ya esperando cierre.
+    for i in 0..n.notes.len() {
+        if !n.notes[i].in_flight {
+            let entry = n.notes.remove(i) ?? return
+            call_close_id(mut bus, entry.id)
+            return
+        }
+    }
+    if !n.notes.is_empty() {
+        let entry = n.notes.remove(0) ?? return
+        call_close_id(mut bus, entry.id)
+    }
+}
+
+pub fn Notify.start(mut n: Notify, mut bus: aesy.dbus.Bus) {
+    call_add_match(mut bus, "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',path='/org/freedesktop/DBus'")
+    call_add_match(mut bus, "type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked',path='/org/freedesktop/Notifications'")
+    call_add_match(mut bus, "type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed',path='/org/freedesktop/Notifications'")
+    call_add_match(mut bus, "type='signal',interface='org.freedesktop.Notifications',member='ActivationToken',path='/org/freedesktop/Notifications'")
+    call_add_match(mut bus, "type='signal',interface='org.freedesktop.Notifications',member='NotificationReplied',path='/org/freedesktop/Notifications'")
+    call_get_name_owner(mut n, mut bus)
+    call_get_capabilities(mut n, mut bus)
+}
+
+pub fn Notify.show(mut n: Notify, mut bus: aesy.dbus.Bus, note: Note) {
+    if find_by_key(n, note.key) is .Some(idx) {
+        if n.notes[idx].in_flight {
+            n.notes[idx].queued_close = false
+            n.notes[idx].queued_show = .Some(note.clone())
+            return
+        }
+        send_notify(mut n, mut bus, idx, note)
+        return
+    }
+    if n.notes.len() >= MAX_NOTES {
+        evict_oldest(mut n, mut bus)
+    }
+    let idx = n.notes.len()
+    n.notes.push(TrackedNote { key: note.key.clone() })
+    send_notify(mut n, mut bus, idx, note)
+}
+
+pub fn Notify.close(mut n: Notify, mut bus: aesy.dbus.Bus, key: str) {
+    let .Some(idx) = find_by_key(n, key) else { return }
+    if n.notes[idx].in_flight {
+        n.notes[idx].queued_show = .None
+        n.notes[idx].queued_close = true
+        return
+    }
+    let entry = n.notes.remove(idx) ?? return
+    call_close_id(mut bus, entry.id)
+}
+
+pub fn Notify.feed(mut n: Notify, mut bus: aesy.dbus.Bus, message: aesy.dbus.Message, mut events: Vec<Event>) -> bool {
+    if message.kind == .Return || message.kind == .Error {
+        let .Some(reply_to) = message.reply_to else { return false }
+        let .Some(kind) = take_pending(mut n, reply_to) else { return false }
+        if message.kind == .Error {
+            if kind is .Notify(key) {
+                if find_by_key(n, key) is .Some(idx) {
+                    n.notes[idx].in_flight = false
+                    if n.notes[idx].queued_close {
+                        let _ = (try n.notes.remove(idx)).ok()
+                    } else {
+                        let next = std.mem.take(mut n.notes[idx].queued_show)
+                        if next is .Some(qnote) {
+                            send_notify(mut n, mut bus, idx, qnote)
+                        } else if n.notes[idx].id == 0 {
+                            let _ = (try n.notes.remove(idx)).ok()
+                        }
+                    }
+                }
+            }
+            return true
+        }
+        match kind {
+            .GetCapabilities => {
+                n.body_markup = false
+                n.inline_reply = false
+                if message.body.len() >= 1 {
+                    if message.body[0].items() is .Some(caps) {
+                        for cap in caps {
+                            if cap.as_str() == .Some("body-markup") { n.body_markup = true }
+                            if cap.as_str() == .Some("inline-reply") { n.inline_reply = true }
+                        }
+                    }
+                }
+            },
+            .GetNameOwner => {
+                if message.body.len() >= 1 {
+                    if message.body[0].as_str() is .Some(owner) {
+                        n.owner = owner
+                    }
+                }
+            },
+            .Notify(key) => {
+                let id: u32 = if message.body.len() >= 1 {
+                    match message.body[0] {
+                        .U32(v) => v,
+                        .I32(v) => if v > 0 { v.to_u32() } else { 0 },
+                        _ => 0,
+                    }
+                } else { 0 }
+
+                if find_by_key(n, key) is .Some(idx) {
+                    n.notes[idx].in_flight = false
+                    n.notes[idx].id = id
+                    if n.notes[idx].queued_close {
+                        let entry = n.notes.remove(idx) ?? return true
+                        call_close_id(mut bus, entry.id)
+                    } else {
+                        let next = std.mem.take(mut n.notes[idx].queued_show)
+                        if next is .Some(qnote) {
+                            send_notify(mut n, mut bus, idx, qnote)
+                        } else if id == 0 {
+                            let _ = (try n.notes.remove(idx)).ok()
+                        }
+                    }
+                } else {
+                    // La entrada fue desalojada mientras estaba en vuelo: cerramos para no dejar huérfana.
+                    call_close_id(mut bus, id)
+                }
+            },
+        }
+        return true
+    }
+
+    if message.kind != .Signal {
+        return false
+    }
+
+    if message.interface == DBUS_BUS && message.member == "NameOwnerChanged" {
+        if message.sender != DBUS_BUS { return true }
+        if message.body.len() < 3 { return false }
+        if message.body[0].as_str() != .Some(NOTIFY_BUS) { return false }
+        let old_owner = message.body[1].as_str() ?? ""
+        let new_owner = message.body[2].as_str() ?? ""
+        n.owner = new_owner.clone()
+        n.body_markup = false
+        n.inline_reply = false
+        // Si el dueño viejo estaba vacío, el servidor recién arrancó (quizás por nuestro propio Notify).
+        if !old_owner.is_empty() {
+            n.notes.clear()
+        }
+        if !new_owner.is_empty() {
+            call_get_capabilities(mut n, mut bus)
+        }
+        return true
+    }
+
+    if message.path != NOTIFY_PATH || message.interface != NOTIFY_IFACE {
+        return false
+    }
+    if n.owner.is_empty() || message.sender != n.owner {
+        return true
+    }
+
+    if message.member == "ActionInvoked" {
+        if message.body.len() < 2 { return true }
+        let .U32(id) = message.body[0] else { return true }
+        let .Some(action) = message.body[1].as_str() else { return true }
+        let .Some(idx) = find_by_id(n, id) else { return true }
+        let emitted = if action == "default" { "" } else { action }
+        events.push(.Acted { key: n.notes[idx].key.clone(), action: emitted })
+        return true
+    }
+
+    if message.member == "NotificationClosed" {
+        if message.body.len() < 2 { return true }
+        let .U32(id) = message.body[0] else { return true }
+        let .U32(reason) = message.body[1] else { return true }
+        let .Some(idx) = find_by_id(n, id) else { return true }
+        let entry = n.notes.remove(idx) ?? return true
+        events.push(.Closed { key: entry.key, by_person: reason == CLOSED_BY_USER })
+        return true
+    }
+
+    if message.member == "ActivationToken" {
+        return true
+    }
+
+    if message.member == "NotificationReplied" {
+        if message.body.len() < 2 { return true }
+        let .U32(id) = message.body[0] else { return true }
+        let .Some(text) = message.body[1].as_str() else { return true }
+        let .Some(idx) = find_by_id(n, id) else { return true }
+        events.push(.Replied { key: n.notes[idx].key.clone(), text: clean_text(text, MAX_BODY_CHARS, false) })
+        return true
+    }
+
+    false
+}

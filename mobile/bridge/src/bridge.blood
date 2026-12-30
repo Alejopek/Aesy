@@ -30,7 +30,7 @@ priv fn start(o: std.json.Value) -> Option<Session> {
     }, devices) })
 }
 
-priv enum Reply { Done, Bad, No(str), Link(u64), Text(Vec<u8>), Channel { cert: Vec<u8>, host: str } }
+priv enum Reply { Done, Bad, No(str), Link(u64), Text(Vec<u8>), Channel { cert: Vec<u8>, host: str, plus: bool } }
 
 priv fn yes_or(done: bool) -> Reply { if done { .Done } else { .No("refused") } }
 
@@ -45,7 +45,7 @@ priv fn Session.handle(mut s: Session, o: std.json.Value, now: aesy.core.Now, mu
             s.core.announced(now, host, bytes, mut out)
             .Done
         }
-        "accepted" => if s.core.accepted(now, host) is .Some(no) { .Link(no) } else { .No("full") },
+        "accepted" => if s.core.accepted(now, host, mut out) is .Some(no) { .Link(no) } else { .No("full") },
         "dialed" => { s.core.dialed(now, link, mut out); .Done }
         "received" => {
             let .Some(bytes) = data(o, "data") else { return .Bad }
@@ -79,7 +79,7 @@ priv fn Session.handle(mut s: Session, o: std.json.Value, now: aesy.core.Now, mu
             let .Some(message) = aesy.core.parse_message(aesy.core.text(packet, "type") ?? "", packet) else { return .Bad }
             if s.core.send(now, id, message, mut out) is .Err(why) { .No(why.name()) } else { .Done }
         }
-        "channel" => if s.core.channel(id) is .Some(found) { .Channel { cert: found.0.clone(), host: found.1.clone() } } else { .No("offline") },
+        "channel" => if s.core.channel(id) is .Some(found) { .Channel { cert: found.0.clone(), host: found.1.clone(), plus: s.core.accepts(id, aesy.core.FILES_PLUS) } } else { .No("offline") },
         _ => .Bad,
     }
 }
@@ -153,7 +153,7 @@ priv fn answer(reply: Reply, core: aesy.core.Core, now: aesy.core.Now, actions: 
             .No(why) => o.field_str("why", why),
             .Link(no) => o.field_u64("link", no),
             .Text(bytes) => put_data(mut o, "data", bytes),
-            .Channel { cert, host } => { put_data(mut o, "cert", cert); o.field_str("host", host) }
+            .Channel { cert, host, plus } => { put_data(mut o, "cert", cert); o.field_str("host", host); o.field_bool("plus", plus) }
         }
         o.field_opt("next", core.next_tick(now))
         o.field_array("actions") { mut a => for action in actions { a.object { mut x => put_action(mut x, core, now, action) } } }

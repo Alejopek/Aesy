@@ -1,0 +1,363 @@
+"""Los casos de pruebas/escritorio.sh. Los servicios arrancan después que el daemon, que tiene que encontrarlos solo."""
+import json, os, re, socket, statistics, subprocess, sys, threading, time
+
+tmp = sys.argv[1]
+fallas = 0
+
+
+def prueba(que, bien, detalle="", vital=False):
+    """Sin una `vital` las demás solo esperarían para fallar."""
+    global fallas
+    fallas += not bien
+    print(f"{'OK   ' if bien else 'FALLA'} {que}" + ("" if bien or not detalle else f" ({detalle})"), flush=True)
+    if vital and not bien:
+        sys.exit(1)
+
+
+class Cinta:
+    """Líneas que llegan de otro proceso, con la hora de llegada."""
+
+    def __init__(self):
+        self.lineas, self.hay = [], threading.Condition()
+
+    def leer(self, archivo):
+        def bucle():
+            for linea in archivo:
+                with self.hay:
+                    self.lineas.append((time.perf_counter(), linea.rstrip("\n")))
+                    self.hay.notify_all()
+        threading.Thread(target=bucle, daemon=True).start()
+
+    def marca(self):
+        return len(self.lineas)
+
+    def espera(self, que, desde=0, plazo=3.0):
+        """La primera línea desde `desde` que cumple `que`: un texto que empieza así, o una función."""
+        cumple = que if callable(que) else lambda linea: linea.startswith(que)
+        fin = time.perf_counter() + plazo
+        with self.hay:
+            while True:
+                for hora, linea in self.lineas[desde:]:
+                    if cumple(linea):
+                        return hora, linea
+                resta = fin - time.perf_counter()
+                if resta <= 0 or not self.hay.wait(resta):
+                    return None
+
+    def ausente(self, que, desde=0, plazo=0.4):
+        return self.espera(que, desde, plazo) is None
+
+
+class Daemon:
+    def __init__(self, lado):
+        self.ruta, self.cinta = f"{tmp}/{lado}/aesy.sock", Cinta()
+        mira = self.abrir()
+        mira.sendall(b'{"do":"watch"}\n')
+        self.cinta.leer(mira.makefile(encoding="utf-8"))
+        self.pide = self.abrir()
+        self.lee = self.pide.makefile(encoding="utf-8")
+        _, linea = self.cinta.espera('{"event":"devices"')
+        self.otro = json.loads(linea)["devices"][0]["id"]
+
+    def abrir(self):
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(self.ruta)
+        return s
+
+    def pedir(self, do, **datos):
+        self.pide.sendall((json.dumps({"do": do, "id": self.otro, **datos}, ensure_ascii=False) + "\n").encode())
+        return json.loads(self.lee.readline())
+
+    def manda(self, tipo, **cuerpo):
+        r = self.pedir("send", packet={"type": f"kdeconnect.{tipo}", "body": cuerpo})
+        if not r["ok"]:
+            print(f"      (no salió {tipo}: {r})")
+        return r["ok"]
+
+    def paquete(self, tipo, desde=0, plazo=3.0, **cuerpo):
+        """Espera un paquete recibido con al menos esos campos."""
+        def cumple(linea):
+            e = json.loads(linea)
+            if e.get("event") != "packet" or e["packet"]["type"] != f"kdeconnect.{tipo}":
+                return False
+            return all(e["packet"]["body"].get(k) == v for k, v in cuerpo.items())
+        return self.cinta.espera(cumple, desde, plazo)
+
+    def evento(self, desde=0, plazo=3.0, **campos):
+        def cumple(linea):
+            e = json.loads(linea)
+            return all(e.get(k) == v for k, v in campos.items())
+        return self.cinta.espera(cumple, desde, plazo)
+
+    def equipo(self):
+        with self.cinta.hay:
+            listas = [l for _, l in self.cinta.lineas if l.startswith('{"event":"devices"')]
+        return next(d for d in json.loads(listas[-1])["devices"] if d["id"] == self.otro)
+
+
+class Servicio:
+    ORDENES = {
+        "compositor": [f"{tmp}/compositor", "wayland-0"],
+        "compositor del teléfono": [f"{tmp}/compositor", "wayland-0"],
+        "bus": [f"{tmp}/falsos", "dbus", f"{tmp}/a/bus", str(os.getuid()), f"{tmp}/bus.ctl"],
+        "sonido": [f"{tmp}/falsos", "pulse", f"{tmp}/a/pulse/native", f"{tmp}/sonido.ctl"],
+    }
+
+    def __init__(self, nombre):
+        self.nombre, self.cinta = nombre, Cinta()
+        self.prender()
+
+    def prender(self):
+        self.p = subprocess.Popen(self.ORDENES[self.nombre], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  env={**os.environ, "XDG_RUNTIME_DIR": f"{tmp}/{'b' if 'teléfono' in self.nombre else 'a'}"})
+        self.cinta.leer(self.p.stdout)
+
+    def apagar(self):
+        self.p.kill()
+        self.p.wait()
+
+    def orden(self, linea):
+        if self.p.stdin and self.nombre.startswith("compositor"):
+            self.p.stdin.write(linea + "\n")
+            self.p.stdin.flush()
+            return
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(f"{tmp}/{self.nombre}.ctl")
+            s.sendall((linea + "\n").encode())
+
+
+with open(f"{tmp}/bus.conf", "w") as f:
+    f.write(f"""<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path={tmp}/a/bus</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+dbus = subprocess.Popen(["dbus-daemon", f"--config-file={tmp}/bus.conf", "--nofork", "--nopidfile"])
+while not os.path.exists(f"{tmp}/a/bus"):
+    time.sleep(0.02)
+os.makedirs(f"{tmp}/a/pulse", exist_ok=True)
+
+pc, tel = Daemon("a"), Daemon("b")
+comp, comp_tel, bus, sonido = [Servicio(n) for n in ("compositor", "compositor del teléfono", "bus", "sonido")]
+raton = "mousepad.request"
+
+
+def llega_al_compositor(plazo):
+    """Manda un movimiento distinto cada vez hasta que uno llega: así no confunde uno viejo con uno nuevo."""
+    fin = time.time() + plazo
+    while time.time() < fin:
+        desde = comp.cinta.marca()
+        tel.manda(raton, dx=3, dy=3)
+        if comp.cinta.espera("motion 3 3", desde, 0.2):
+            return True
+    return False
+
+
+def nota(texto, desde=0, plazo=3.0):
+    """El número de una notificación mostrada que contiene `texto`."""
+    hallada = bus.cinta.espera(lambda l: l.startswith("notify ") and texto in l, desde, plazo)
+    return hallada and hallada[1].split()[1]
+
+
+fin, hallados = time.time() + 8, False
+while time.time() < fin and not hallados:
+    desde = bus.cinta.marca()
+    tel.manda("ping", message="¿hay alguien?")
+    hallados = nota("hay alguien", desde, 0.3) is not None
+prueba("los servicios que arrancan después se encuentran solos", hallados, vital=True)
+
+# PE-2: el permiso rige también para mandar. Acá se prueba el del que recibe.
+tel.pedir("allow", feature="input", on=True)
+desde = pc.cinta.marca()
+for _ in range(3):
+    tel.manda(raton, dx=7, dy=-4)
+pc.evento(event="blocked", feature="input")
+time.sleep(0.3)
+veces = sum('"blocked"' in l and '"input"' in l for _, l in pc.cinta.lineas[desde:])
+prueba("PE-1: la entrada apagada avisa una sola vez", veces == 1, f"{veces} avisos")
+permiso = nota("no tiene permiso")
+prueba("PE-1: una notificación ofrece prenderla", permiso is not None, vital=True)
+prueba("PE-1: nada llegó al compositor", comp.cinta.ausente("motion"))
+tel.pedir("allow", feature="clipboard", on=True)
+tel.manda("clipboard", content="prohibido")
+prueba("PE-1: ni al portapapeles", comp.cinta.ausente("clipboard prohibido"))
+bus.orden(f"act {permiso} allow")
+prueba("permitir desde la notificación prende la función", pc.cinta.espera(lambda l: '"devices"' in l and '"input"' in l) is not None)
+pc.pedir("allow", feature="clipboard", on=True)
+with open(f"{tmp}/energia/BAT0/capacity", "w") as f:
+    f.write("45\n")
+cambio_bateria = time.time()
+
+# Entrada.
+prueba("mover", llega_al_compositor(8), vital=True)
+for que, pedido, sale in [
+    ("desplazar: arriba en KDE Connect es negativo en Wayland", {"scroll": True, "dx": 0, "dy": 4}, "axis 0 -4"),
+    ("clic", {"singleclick": True}, "button 272 1"),
+    ("clic derecho", {"rightclick": True}, "button 273 0"),
+    ("clic del medio", {"middleclick": True}, "button 274 0"),
+    ("mantener", {"singlehold": True}, "button 272 1"),
+    ("soltar", {"singlerelease": True}, "button 272 0"),
+    ("acentos", {"key": "ñandú"}, "text ñ"),
+    ("emoji", {"key": "😀"}, "text 😀"),
+    ("Control y flecha izquierda", {"specialKey": 4, "ctrl": True}, "key 105 Left mods=4"),
+]:
+    desde = comp.cinta.marca()
+    tel.manda(raton, **pedido)
+    prueba(que, comp.cinta.espera(sale, desde) is not None, [l for _, l in comp.cinta.lineas[desde:]])
+desde = comp.cinta.marca()
+tel.manda(raton, doubleclick=True)
+comp.cinta.espera("button 272 0", desde)
+time.sleep(0.1)
+botones = [l for _, l in comp.cinta.lineas[desde:]]
+prueba("doble clic", botones == ["button 272 1", "button 272 0"] * 2, botones)
+desde = tel.cinta.marca()
+tel.manda(raton, dx=1, dy=1, sendAck=True)
+prueba("confirma cuando se lo piden", tel.paquete("mousepad.echo", desde, isAck=True) is not None)
+
+ida_y_vuelta = []
+for _ in range(50):
+    t = time.perf_counter()
+    tel.pedir("nada")
+    ida_y_vuelta.append((time.perf_counter() - t) * 1000)
+tiempos = []
+for i in range(1, 201):
+    desde, t = comp.cinta.marca(), time.perf_counter()
+    tel.manda(raton, dx=i, dy=9)
+    llegada = comp.cinta.espera(f"motion {i} 9", desde)
+    if llegada:
+        tiempos.append((llegada[0] - t) * 1000)
+tiempos.sort()
+p95 = tiempos[int(len(tiempos) * 0.95)] if tiempos else 0
+prueba("200 movimientos, p95 por debajo de 20 ms", len(tiempos) == 200 and p95 < 20)
+print(f"      mediana {statistics.median(tiempos or [0]):.2f} ms, p95 {p95:.2f} ms, llegaron {len(tiempos)} (red virtual, sin Wi-Fi; el IPC solo: {statistics.median(ida_y_vuelta):.2f} ms)")
+
+# Portapapeles.
+desde = tel.cinta.marca()
+tel.manda("clipboard", content="del teléfono")
+prueba("portapapeles del teléfono a la PC", comp.cinta.espera("clipboard del teléfono") is not None)
+prueba("sin eco", comp_tel.cinta.ausente("clipboard"))
+tel.manda("clipboard.connect", content="viejo", timestamp=1)
+prueba("el de una conexión vieja no pisa", comp.cinta.ausente("clipboard viejo"))
+tel.manda("clipboard.connect", content="nuevo", timestamp=int(time.time() * 1000) + 60000)
+prueba("el más nuevo sí", comp.cinta.espera("clipboard nuevo") is not None)
+comp.orden("secret contraseña")
+prueba("EN-3: lo secreto no sale", comp_tel.cinta.ausente("clipboard contraseña"))
+comp.orden("copy de la PC")
+prueba("portapapeles de la PC al teléfono", comp_tel.cinta.espera("clipboard de la PC") is not None)
+
+# Multimedia y volumen.
+desde = tel.cinta.marca()
+tel.manda("mpris.request", requestPlayerList=True)
+prueba("lista de reproductores", tel.paquete("mpris", desde, playerList=["Fake Player"]) is not None)
+tel.manda("mpris.request", player="Fake Player", requestNowPlaying=True)
+prueba("qué suena", tel.paquete("mpris", desde, title="Fake Track", isPlaying=True) is not None)
+desde = tel.cinta.marca()
+tel.manda("mpris.request", player="Fake Player", action="Pause")
+prueba("pausar, y se entera el teléfono", bus.cinta.espera("mpris_pause") is not None and tel.paquete("mpris", desde, isPlaying=False) is not None)
+tel.manda("systemvolume.request", requestSinks=True)
+prueba("lista de salidas", tel.cinta.espera(lambda l: '"sinkList"' in l and "speakers" in l, desde) is not None)
+tel.manda("systemvolume.request", name="speakers", volume=50000)
+prueba("cambiar el volumen", sonido.cinta.espera("volume speakers 50000") is not None)
+desde = tel.cinta.marca()
+sonido.orden("setvol speakers 44000")
+prueba("el volumen cambiado en la PC llega solo", tel.paquete("systemvolume", desde, name="speakers", volume=44000) is not None)
+
+# Encontrar la PC.
+tel.manda("findmyphone.request")
+prueba("encontrar la PC suena", sonido.cinta.espera("play ") is not None)
+bus.orden(f"act {nota('busca esta PC')} stop")
+prueba("se detiene desde la notificación", sonido.cinta.espera("hush ") is not None)
+
+# Notificaciones.
+tel.manda("ping", message="hola <b>vos</b>")
+prueba("EN-2: el texto ajeno va escapado", nota("hola &lt;b&gt;vos&lt;/b&gt;") is not None)
+tel.manda("share.request", url="https://ejemplo.org/a?b=1")
+enlace = nota("Enlace recibido")
+prueba("EN-1: un enlace no se abre solo", bus.cinta.ausente("OpenURI"))
+bus.orden(f"act {enlace} open")
+prueba("EN-1: se abre al tocar", bus.cinta.espera("OpenURI https://ejemplo.org/a?b=1") is not None)
+tel.manda("share.request", url="file:///etc/passwd")
+raro = nota("Texto recibido")
+bus.orden(f"act {raro} open")
+prueba("EN-1: otro esquema es solo texto", raro is not None and bus.cinta.ausente("OpenURI file"))
+desde = tel.cinta.marca()
+aviso = dict(id="n1", appName="Mensajes", title="Ana", text="¿venís?", isClearable=True, actions=["Marcar leído"], requestReplyId="r1")
+prueba("un aviso del teléfono sale por la red", tel.manda("notification", **aviso))
+numero = nota("Ana")
+prueba("y se muestra", numero is not None)
+bus.orden(f"act {numero} a0")
+bus.orden(f"reply {numero} voy")
+bus.orden(f"close {numero}")
+prueba("su acción vuelve al teléfono", tel.paquete("notification.action", desde, key="n1", action="Marcar leído") is not None)
+prueba("la respuesta también", tel.paquete("notification.reply", desde, requestReplyId="r1", message="voy") is not None)
+prueba("cerrarlo lo descarta en el teléfono", tel.paquete("notification.request", desde, cancel="n1") is not None)
+tel.manda("notification", id="n2", appName="Sistema", title="Callado", text="x", silent=True)
+prueba("uno silencioso no salta", nota("Callado", plazo=0.4) is None)
+tel.manda("notification", id="n3", appName="Mensajes", title="Beto", text="x")
+numero = nota("Beto")
+tel.manda("notification", id="n3", isCancel=True)
+prueba("si se quita en el teléfono se cierra acá", bus.cinta.espera(f"notify_close {numero}") is not None)
+tel.manda("battery", currentCharge=10, isCharging=False, thresholdEvent=1)
+tel.manda("battery", currentCharge=9, isCharging=False, thresholdEvent=1)
+prueba("batería baja avisa una vez", nota("Batería baja") is not None and nota("9 %", plazo=0.4) is None)
+
+# Archivo recibido.
+pc.pedir("allow", feature="files", on=True)
+tel.pedir("allow", feature="files", on=True)
+with open(f"{tmp}/a ñ.txt", "w") as f:
+    f.write("hola")
+tel.pedir("file", paths=[f"{tmp}/a ñ.txt"])
+archivo = nota("Archivo recibido")
+bus.orden(f"act {archivo} show")
+prueba("mostrar un archivo recibido en su carpeta", bus.cinta.espera(lambda l: l.startswith("ShowItems file://") and l.endswith("/a%20%C3%B1.txt")) is not None)
+
+# Cada servicio se cae y vuelve. Con uno caído, los otros siguen.
+comp.apagar()
+desde = sonido.cinta.marca()
+tel.manda("systemvolume.request", name="speakers", volume=30000)
+prueba("sin compositor, el volumen sigue", sonido.cinta.espera("volume speakers 30000", desde) is not None)
+sonido.apagar()
+bus.apagar()
+for ruta in (f"{tmp}/a/wayland-0", f"{tmp}/a/wayland-0.lock"):
+    if os.path.exists(ruta):
+        os.unlink(ruta)
+for servicio in (comp, sonido, bus):
+    servicio.prender()
+prueba("vuelve el compositor", llega_al_compositor(8))
+desde_s, desde_b = sonido.cinta.marca(), bus.cinta.marca()
+fin, volvio = time.time() + 8, False
+while time.time() < fin and not volvio:
+    tel.manda("systemvolume.request", name="speakers", volume=20000)
+    volvio = sonido.cinta.espera("volume speakers 20000", desde_s, 0.3) is not None
+prueba("vuelve el sonido", volvio)
+tel.manda("ping", message="otra vez")
+prueba("vuelven las notificaciones", nota("otra vez", desde_b, 8) is not None)
+
+# PA-1: emparejar desde la notificación.
+pc.pedir("reject")
+tel.evento(event="pairing", how="Rejected", plazo=1)
+fin = time.time() + 8
+while time.time() < fin and not tel.pedir("pair")["ok"]:
+    time.sleep(0.2)
+hallada = bus.cinta.espera(lambda l: l.startswith("notify ") and "quiere emparejarse" in l, plazo=5)
+codigo = hallada and re.search(r"\b[0-9A-F]{8}\b", hallada[1])
+suyo = tel.cinta.espera(lambda l: '"asking"' in l and codigo and codigo[0] in l) if codigo else None
+prueba("PA-1: el pedido muestra el mismo código en los dos lados", suyo is not None, hallada)
+if codigo:
+    bus.orden(f"act {hallada[1].split()[1]} accept")
+    tel.pedir("confirm", code=codigo[0])
+    prueba("PA-1: aceptar desde la notificación empareja", tel.cinta.espera(lambda l: '"pairing"' in l and "aired" in l) is not None)
+
+# LI-3: después de emparejar de nuevo la cuenta empieza en cero.
+desde = bus.cinta.marca()
+time.sleep(0.3)
+for i in range(60):
+    tel.manda("ping", message=f"molesto {i}")
+time.sleep(0.5)
+saltaron = sum("molesto" in l for _, l in bus.cinta.lineas[desde:])
+prueba("LI-3: un equipo no puede tapar la pantalla", 0 < saltaron <= 20, f"saltaron {saltaron}")
+
+resta = cambio_bateria + 33 - time.time()
+prueba("el cambio de batería de la PC llega solo", tel.paquete("battery", plazo=max(resta, 1), currentCharge=45) is not None)
+
+for p in (comp.p, comp_tel.p, bus.p, sonido.p, dbus):
+    p.kill()
+sys.exit(1 if fallas else 0)

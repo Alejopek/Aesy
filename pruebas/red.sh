@@ -5,6 +5,8 @@ set -euo pipefail
 raiz=$(cd -- "$(dirname -- "$0")/.." && pwd)
 if [[ ${AESY_RED:-} != 1 ]]; then
     export AESY_RED=1
+    # Los sockets con nombre atraviesan la red aislada: nada de esto toca el escritorio de quien prueba.
+    unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY WAYLAND_SOCKET PULSE_SERVER DISPLAY
     exec unshare --user --map-current-user --keep-caps --net --mount --pid --fork --kill-child --mount-proc \
         -- "$raiz/pruebas/red.sh" "$@"
 fi

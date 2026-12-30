@@ -1,0 +1,6 @@
+// Algunas bibliotecas de React Native heredan el valor de AGP (36.0.0) en lugar del SDK de Expo.
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin("com.android.library") {
+        project.android.buildToolsVersion = "37.0.0"
+    }
+}

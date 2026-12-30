@@ -1,0 +1,11 @@
+/// Prueba de integración de aesy.notify contra un dbus-daemon privado con un servidor falso.
+Package {
+    name: "aesy.notify.probe"
+    entry: "aesy.notify.probe.main"
+    caps: [.Net, .Stdio, .Env, .Fs, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "aesy.notify", source: .Path { path: ".." }, caps: [] },
+        Dep { name: "aesy.dbus", source: .Path { path: "../../dbus" }, caps: [] },
+    ]
+}

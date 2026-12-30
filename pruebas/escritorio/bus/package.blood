@@ -1,0 +1,11 @@
+/// Servidores falsos de D-Bus (MPRIS y notificaciones) y PulseAudio para pruebas/escritorio.sh.
+Package {
+    name: "aesy.bench.bus"
+    entry: "aesy.bench.bus.main"
+    caps: [.Net, .Stdio, .Env, .Fs, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "aesy.dbus", source: .Path { path: "../../../linux/dbus" }, caps: [] },
+        Dep { name: "aesy.pulse", source: .Path { path: "../../../linux/pulse" }, caps: [] },
+    ]
+}

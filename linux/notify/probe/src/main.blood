@@ -1,0 +1,165 @@
+namespace aesy.notify.probe
+
+priv fn connect_bus(sock: str, uid: u32) -> (std.os.Fd, aesy.dbus.Bus) needs { std.os.Libc } fails { std.os.Errno, aesy.dbus.Broken } {
+    let fd = std.os.unix_connect(sock)?
+    errdefer { let _ = try std.os.close(move fd) }
+    let bus = aesy.dbus.Bus.new(uid)
+    let out = bus.take()
+    if !out.is_empty() {
+        std.os.send_all(fd, out)?
+    }
+    let rx = std.bytes.Bytes.zeroed(4096)
+    let incoming: Vec<aesy.dbus.Message> = []
+    while bus.name.is_empty() {
+        let n = std.os.recv(fd, mut rx.slice_mut(0, rx.len()))?
+        if n == 0 { break }
+        bus.feed(rx.view_range(0, n), mut incoming)?
+        let to_send = bus.take()
+        if !to_send.is_empty() {
+            std.os.send_all(fd, to_send)?
+        }
+    }
+    (fd, bus)
+}
+
+priv fn flush_bus(fd: std.os.Fd, mut bus: aesy.dbus.Bus) needs { std.os.Libc } fails { std.os.Errno } {
+    let out = bus.take()
+    if !out.is_empty() {
+        std.os.send_all(fd, out)?
+    }
+}
+
+priv fn run_fake_server(sock: str, uid: u32) needs { std.os.Libc, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    let (fd, bus) = connect_bus(sock, uid)?
+    defer { let _ = try std.os.close(move fd) }
+
+    let req = aesy.dbus.Message {
+        kind: .Call,
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "RequestName",
+        destination: "org.freedesktop.DBus",
+        body: [.Str("org.freedesktop.Notifications"), .U32(0)],
+    }
+    let _ = bus.call(move req)?
+    flush_bus(fd, mut bus)?
+    std.sys.Stdio.write_err_bytes("server: ready\n")?
+
+    let rx = std.bytes.Bytes.zeroed(8192)
+    let incoming: Vec<aesy.dbus.Message> = []
+    let next_id: u32 = 1
+    let saw_notify = false
+    let saw_close = false
+
+    let rounds: u64 = 0
+    while rounds < 200 {
+        let n = std.os.recv(fd, mut rx.slice_mut(0, rx.len()))?
+        if n == 0 { break }
+        bus.feed(rx.view_range(0, n), mut incoming)?
+        for msg in incoming {
+            if msg.kind == .Call && msg.interface == "org.freedesktop.Notifications" && msg.member == "GetCapabilities" {
+                bus.reply(msg, [aesy.dbus.array_str(["body-markup", "inline-reply"])])?
+            } else if msg.kind == .Call && msg.interface == "org.freedesktop.Notifications" && msg.member == "Notify" {
+                let id = next_id
+                next_id += 1
+                saw_notify = true
+                bus.reply(msg, [.U32(id)])?
+                bus.signal(
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "NotificationReplied",
+                    [.U32(id), .Str("reply from fake")],
+                )?
+            } else if msg.kind == .Call && msg.interface == "org.freedesktop.Notifications" && msg.member == "CloseNotification" {
+                if msg.body.len() >= 1 {
+                    saw_close = true
+                    bus.reply(msg, [])?
+                    bus.signal(
+                        "/org/freedesktop/Notifications",
+                        "org.freedesktop.Notifications",
+                        "NotificationClosed",
+                        [msg.body[0].clone(), .U32(2)],
+                    )?
+                }
+            }
+        }
+        incoming.clear()
+        flush_bus(fd, mut bus)?
+        if saw_notify && saw_close {
+            std.sys.Stdio.write_out("SERVER_OK\n")?
+            break
+        }
+        rounds += 1
+    }
+}
+
+priv fn run_client(sock: str, uid: u32) needs { std.os.Libc, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    let (fd, bus) = connect_bus(sock, uid)?
+    defer { let _ = try std.os.close(move fd) }
+
+    let n = aesy.notify.Notify.new()
+    n.start(mut bus)
+    flush_bus(fd, mut bus)?
+
+    let rx = std.bytes.Bytes.zeroed(8192)
+    let incoming: Vec<aesy.dbus.Message> = []
+    let events: Vec<aesy.notify.Event> = []
+    let sent = false
+    let got_reply = false
+    let sent_close = false
+
+    let rounds: u64 = 0
+    while rounds < 200 {
+        let sz = std.os.recv(fd, mut rx.slice_mut(0, rx.len()))?
+        if sz == 0 { break }
+        bus.feed(rx.view_range(0, sz), mut incoming)?
+        for msg in incoming {
+            let _ = n.feed(mut bus, msg, mut events)
+        }
+        incoming.clear()
+
+        for ev in events {
+            if ev == (.Replied { key: "k1", text: "reply from fake" }) {
+                got_reply = true
+                n.close(mut bus, "k1")
+                sent_close = true
+            }
+        }
+        events.clear()
+
+        if !sent && n.can_reply() {
+            n.show(mut bus, aesy.notify.Note {
+                key: "k1",
+                title: "Test",
+                body: "<b>hi</b>",
+                reply: .Some("Reply"),
+            })
+            sent = true
+        }
+        flush_bus(fd, mut bus)?
+        if got_reply && sent_close {
+            std.sys.Stdio.write_out("CLIENT_OK\n")?
+            return
+        }
+        rounds += 1
+    }
+    std.sys.Stdio.write_err_bytes("CLIENT_TIMEOUT\n")?
+}
+
+pub fn main() fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 3 {
+            std.sys.Stdio.write_err_bytes("usage: probe server|client <sock> <uid>\n")?
+            return
+        }
+        let mode = args[0]
+        let sock = args[1]
+        let uid = (try std.num.parse_u64(args[2])).ok() ?? 0
+        if mode == "server" {
+            run_fake_server(sock, uid.to_u32())?
+        } else {
+            run_client(sock, uid.to_u32())?
+        }
+    }
+}

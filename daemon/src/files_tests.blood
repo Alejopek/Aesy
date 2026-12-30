@@ -21,7 +21,7 @@ fn received(dir: str, size: Option<u64>, sum: bool, parts: [str], ended: bool) -
 }
 
 test "AR-3: sobra, falta o cambia un byte y el archivo no vale" {
-    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys } {
+    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys, aesy.wayland.Sys, Disk } {
         let tmp = std.r#test.TempDir.with_prefix("aesy")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.join("d")?
@@ -33,6 +33,17 @@ test "AR-3: sobra, falta o cambia un byte y el archivo no vale" {
         assert received(dir, .None, false, ["hola"], true)? == .Ok(true)
         assert received(dir, .Some(5), true, ["hola!", "0123456789abcdef0123456789abcdef"], false)? == .Err(.Integrity)
         assert received(dir, .Some(5), true, ["hola!", "0123"], true)? == .Err(.Closed)
+    }
+}
+
+test "AR-3: un tamaño que no entra en el disco se rechaza antes de recibir" {
+    provide { std.sys.Host, Disk } {
+        let tmp = std.r#test.TempDir.with_prefix("aesy")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let fd = std.sys.Fs.open(tmp.join("x")?, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert fits(fd, 5) && !fits(fd, 1 << 60) && !fits(fd, ~0)
+        assert std.sys.Fs.stat_fd(fd)?.len == 0
     }
 }
 

@@ -52,9 +52,22 @@ fn Daemon.publish_blocked(mut d: Daemon, id: str, feature: aesy.core.Feature) ne
     })
 }
 
-fn Daemon.publish_packet(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message) needs { World } {
-    let text = message.encode(at.wall).to_str() ?? return
+/// El servidor de notificaciones no tiene dónde escribir: responde la interfaz.
+fn Daemon.publish_reply_wanted(mut d: Daemon, id: str, notice: str) needs { World } {
     d.publish(line { mut w =>
+        w.field_str("event", "reply")
+        w.field_str("id", id)
+        w.field_str("notice", notice)
+    })
+}
+
+fn Daemon.publish_packet(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message) needs { World } {
+    if packet_line(at, id, message) is .Some(bytes) { d.publish(bytes) }
+}
+
+priv fn packet_line(at: aesy.core.Now, id: str, message: aesy.core.Message) -> Option<Vec<u8>> {
+    let text = (try message.encode(at.wall).to_str()).ok()?
+    .Some(line { mut w =>
         w.field_str("event", "packet")
         w.field_str("id", id)
         w.field_raw("packet", text.trim()) ?? ()
@@ -91,15 +104,13 @@ fn Daemon.publish_transfer(mut d: Daemon, i: u64, state: str, why: Option<str>) 
 }
 
 /// Falló antes de empezar.
-fn Daemon.publish_failure(mut d: Daemon, id: str, name: str, incoming: bool, why: Trouble) needs { World } {
-    let no = d.next_transfer()
+fn Daemon.publish_failure(mut d: Daemon, no: u64, id: str, name: str, incoming: bool, why: Trouble) needs { World } {
     d.tell_transfer(id, no, name, incoming, 0, .None, "failed", .Some(why.name()), "")
 }
 
 /// Un archivo vacío: no hizo falta abrir otra conexión.
-fn Daemon.publish_done(mut d: Daemon, id: str, name: str, incoming: bool, size: u64, path: str) needs { World } {
-    let no = d.next_transfer()
-    d.tell_transfer(id, no, name, incoming, size, .Some(size), "done", .None, path)
+fn Daemon.publish_done(mut d: Daemon, no: u64, id: str, name: str, incoming: bool, path: str) needs { World } {
+    d.tell_transfer(id, no, name, incoming, 0, .Some(0), "done", .None, path)
 }
 
 fn Daemon.accept_client(mut d: Daemon) needs { World } {
@@ -149,25 +160,36 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
             d.clients[i].watching = true
             d.answer(i, .None)
             d.tell(i, d.devices_line(at))
+            d.tell(i, d.hosts_line())
+            for (from, message) in d.replay() { if packet_line(at, from, message) is .Some(bytes) { d.tell(i, bytes) } }
             return
         }
         "pair" => no_if(!d.core.pair(at, id, mut queue), "refused"),
         "confirm" => no_if(!d.core.confirm(at, id, aesy.core.text(root, "code") ?? "", mut queue), "refused"),
         "reject" => no_if(!d.core.reject(at, id, mut queue), "refused"),
-        "allow" => d.allow(id, root, mut queue),
+        "allow" => d.allow(at, id, root, mut queue),
+        "hush" => { d.hush(); .None }
         "send" => d.send_raw(at, id, root, mut queue),
-        "file" => d.send_paths(id, aesy.core.strings(root, "paths")),
+        "file" => match d.send_paths(id, aesy.core.strings(root, "paths")) {
+            .Err(e) => .Some(e.clone()),
+            .Ok((first, count)) => {
+                d.tell(i, line { mut w => w.field_bool("ok", true); w.field_u64("first", first); w.field_u64("count", count) })
+                return
+            }
+        },
         "cancel" => no_if(!d.cancel(at, aesy.core.count(root, "transfer"), id), "refused"),
-        "connect" => d.add_host(aesy.core.text(root, "host") ?? ""),
+        "connect" => d.set_host(aesy.core.text(root, "host") ?? "", aesy.core.flag(root, "on") ?? true),
         _ => .Some("bad"),
     }
     d.answer(i, why)
 }
 
-fn Daemon.allow(mut d: Daemon, id: str, root: std.json.Value, mut queue: Vec<aesy.core.Action>) -> Option<str> needs { World } {
+fn Daemon.allow(mut d: Daemon, at: aesy.core.Now, id: str, root: std.json.Value, mut queue: Vec<aesy.core.Action>) -> Option<str> needs { World } {
     let .Some(feature) = aesy.core.Feature.parse(aesy.core.text(root, "feature") ?? "") else { return .Some("bad") }
     let .Some(on) = aesy.core.flag(root, "on") else { return .Some("bad") }
-    no_if(!d.core.allow(id, feature, on, mut queue), "unpaired")
+    if !d.core.allow(id, feature, on, mut queue) { return .Some("unpaired") }
+    if on && d.remote_at(id) is .Some(_) { d.greet(at, id, mut queue) }
+    .None
 }
 
 /// El paquete se interpreta y se vuelve a escribir: lo que sale a la red siempre lo arma `core`.
@@ -183,12 +205,23 @@ fn Daemon.send(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Mes
     .Some(d.core.send(at, id, message, mut queue).err()?.name())
 }
 
-fn Daemon.add_host(mut d: Daemon, host: str) -> Option<str> {
+fn Daemon.set_host(mut d: Daemon, host: str, on: bool) -> Option<str> needs { World } {
     let .Ok(ip) = (try std.sys.Ipv4Addr.parse(host)) else { return .Some("bad") }
-    if !d.hosts.contains(ip) {
+    d.hosts.retain { h => h != ip }
+    if on {
         if d.hosts.len() >= MAX_HOSTS { let _ = d.hosts.remove(0) ?? ip }
         d.hosts.push(ip)
+        d.announce_at = 0
     }
-    d.announce_at = 0
+    if (try save_hosts(d.dir, d.hosts)) is .Err(_) { log("No se pudieron guardar las direcciones.") }
+    d.publish(d.hosts_line())
     .None
+}
+
+fn Daemon.hosts_line(d: Daemon) -> Vec<u8> {
+    let hosts = [ip.text() for ip in d.hosts]
+    line { mut w =>
+        w.field_str("event", "hosts")
+        w.field("hosts", hosts)
+    }
 }

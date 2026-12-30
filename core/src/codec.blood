@@ -30,6 +30,17 @@ priv fn key_of(o: std.json.Value, key: str) -> Option<str> {
     if id.is_empty() || id.len() > MAX_ID { .None } else { .Some(id) }
 }
 
+/// LI-1: se guarda mientras la notificación sigue a la vista, así que un texto larguísimo se recorta.
+priv const MAX_NOTICE: u64 = 4096
+priv const MAX_ACTIONS: u64 = 8
+
+priv fn brief(raw: str, max: u64) -> str {
+    if raw.len() <= max { return raw.clone() }
+    let out = ""
+    for c in raw.chars() { if out.len() + 4 > max { break }; std.text.push_scalar(mut out, c) }
+    out
+}
+
 pub fn strings(o: std.json.Value, key: str) -> Vec<str> {
     let out: Vec<str> = []
     let list = o.get_view(key) ?? return out
@@ -166,9 +177,10 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
             let payload = payload_of(root)
             // AR-3: un tamaño o un puerto inválidos no se toman por un archivo vacío.
             if payload is .None && root.get_view("payloadSize") is .Some(_) && int(root, "payloadSize") != .Some(0) { return .None }
+            let folder = if b.get_view("aesyFolder") is .None { "" } else { text(b, "aesyFolder")? }
             return .Some(.File(File {
                 name: safe_name(raw)?, payload, modified: count(b, "lastModified"), open: yes(b, "open")
-                folder: safe_folder(text(b, "aesyFolder") ?? "")?, sum: yes(b, "aesySum")
+                folder: safe_folder(folder)?, sum: yes(b, "aesySum")
             }))
         }
         if text(b, "url") is .Some(url) { return if is_web(url) { .Some(.Link(url)) } else { .Some(.Text(url)) } }
@@ -188,16 +200,19 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
         let id = key_of(b, "id")?
         if yes(b, "isCancel") { return .Some(.NoticeGone(id)) }
         let body = text(b, "text") ?? ""
+        if body.is_empty() { body = text(b, "ticker") ?? "" }
+        let actions = strings(b, "actions")
+        let _ = actions.truncate(MAX_ACTIONS)
         return .Some(.Notice(Notice {
             id
             app: line(b, "appName")
             title: line(b, "title")
-            text: if body.is_empty() { text(b, "ticker") ?? "" } else { body }
+            text: brief(body, MAX_NOTICE)
             time: std.num.parse_u64(text(b, "time") ?? "0") ?? 0
             clearable: yes(b, "isClearable")
             silent: yes(b, "silent")
             reply_id: key_of(b, "requestReplyId")
-            actions: strings(b, "actions")
+            actions
             icon: payload_of(root)
         }))
     }

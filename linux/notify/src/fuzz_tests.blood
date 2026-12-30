@@ -1,0 +1,61 @@
+namespace aesy.notify
+
+test "fuzz notify feed never panics" (seed: u64, mut t: std.Tape) {
+    let bus = connected_bus()
+    let n = Notify.new()
+    n.start(mut bus)
+    let _ = bus.take()
+    let events: Vec<Event> = []
+    let ops = t.pick(8)
+    for _ in 0..ops {
+        let kind = t.pick(5)
+        let msg = if kind == 0 {
+            aesy.dbus.Message {
+                kind: .Signal,
+                sender: if t.bool() { "org.freedesktop.DBus" } else { ":1.${t.pick(5)}" },
+                path: "/org/freedesktop/DBus",
+                interface: "org.freedesktop.DBus",
+                member: "NameOwnerChanged",
+                body: [
+                    .Str("org.freedesktop.Notifications"),
+                    .Str(":1.${t.pick(5)}"),
+                    if t.bool() { .Str(":1.${t.pick(5)}") } else { .Str("") },
+                ],
+            }
+        } else if kind == 1 {
+            aesy.dbus.Message {
+                kind: .Signal,
+                sender: ":1.${t.pick(5)}",
+                path: "/org/freedesktop/Notifications",
+                interface: "org.freedesktop.Notifications",
+                member: match t.pick(4) {
+                    0 => "ActionInvoked",
+                    1 => "NotificationClosed",
+                    2 => "ActivationToken",
+                    _ => "NotificationReplied",
+                },
+                body: [.U32(t.pick(10).to_u32()), if t.bool() { .Str(t.ascii(20)) } else { .U32(t.pick(5).to_u32()) }],
+            }
+        } else if kind == 2 {
+            aesy.dbus.Message {
+                kind: .Return,
+                reply_to: .Some(t.pick(20).to_u32()),
+                body: [aesy.dbus.array_str([t.ascii(16), "body-markup", "inline-reply"])],
+            }
+        } else if kind == 3 {
+            aesy.dbus.Message {
+                kind: .Return,
+                reply_to: .Some(t.pick(20).to_u32()),
+                body: [.U32(t.pick(10).to_u32())],
+            }
+        } else {
+            aesy.dbus.Message {
+                kind: .Error,
+                reply_to: .Some(t.pick(20).to_u32()),
+                body: [.Str(t.ascii(12))],
+            }
+        }
+        let _ = n.feed(mut bus, msg, mut events)
+        let _ = bus.take()
+    }
+}

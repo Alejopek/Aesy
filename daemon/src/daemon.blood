@@ -3,7 +3,7 @@ namespace aesy.daemon
 // Un solo hilo y un solo `epoll`: red, IPC y archivos se turnan, y no hay nada que sincronizar.
 
 bundle World = {
-    std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, aesy.tls.Sys
+    std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, aesy.tls.Sys, aesy.wayland.Sys, Disk
 }
 
 priv const LISTENER: u64 = 0
@@ -12,6 +12,7 @@ priv const IPC: u64 = 2
 priv const LINK: u64 = 3
 priv const CLIENT: u64 = 4
 priv const DATA: u64 = 5
+priv const SIDE: u64 = 6
 priv const KINDS: u64 = 8
 
 priv const DISCOVERY: u16 = 1716
@@ -39,6 +40,18 @@ linear struct Daemon {
     jobs: Vec<Job> = []
     transfers: Vec<Transfer>
     last_transfer: u64 = 0
+    desk: Desk
+    remotes: Vec<Remote> = []
+    battery: Option<aesy.core.Battery> = .None
+    battery_at: u64 = 0
+    ring_until: Option<u64> = .None
+    /// Lo último que se copió, de este lado o del otro, y cuándo. RE-1: solo en memoria.
+    copied: str = ""
+    copied_at: u64 = 0
+    sinks_told: Vec<aesy.core.Sink> = []
+    shown: Vec<Shown> = []
+    last_note: u64 = 0
+    spanish: bool
     /// Direcciones escritas por la persona, para redes donde el anuncio general no llega.
     hosts: Vec<std.sys.Ipv4Addr> = []
     addresses: Vec<std.sys.Ipv4Addr> = []
@@ -91,10 +104,10 @@ fn Daemon.act(mut d: Daemon, at: aesy.core.Now, move action: aesy.core.Action, m
             d.conns[i].dead = true
         }
         .Save => d.save(),
-        .Changed => { d.recheck_transfers(at); d.publish_devices(at) }
+        .Changed => { d.recheck_transfers(at); d.publish_devices(at); d.notify_pairing(at); d.follow(at, mut queue) }
         .Code { link, seconds, input } => if (try aesy.tls.sha256(input)) is .Ok(digest) { d.core.coded(link, seconds, digest, mut queue) },
         .PairingEnded { id, how } => d.publish_ending(id, how),
-        .Blocked { id, feature } => d.publish_blocked(id, feature),
+        .Blocked { id, feature } => { d.publish_blocked(id, feature); d.notify_blocked(at, id, feature) }
         .Deliver { id, message } => d.deliver(at, id, message, mut queue),
     }
 }
@@ -174,7 +187,7 @@ fn Daemon.link_ready(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.c
 
 fn Daemon.accept(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
     let .Ok(fd) = (try std.sys.Net.accept_nonblocking(d.listener)) else { return }
-    let link: Option<u64> = if (try std.os.peer_addr(fd)) is .Ok(bits) { d.core.accepted(at, std.sys.Ipv4Addr.from_bits(bits).text()) } else { .None }
+    let link: Option<u64> = if (try std.os.peer_addr(fd)) is .Ok(bits) { d.core.accepted(at, std.sys.Ipv4Addr.from_bits(bits).text(), mut queue) } else { .None }
     let .Some(no) = link else { std.sys.Net.close_quiet(move fd); return }
     if (try d.add_conn(no, move fd, false)) is .Err(_) { d.core.closed(no, false, mut queue) }
 }
@@ -186,18 +199,12 @@ fn Daemon.hear(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
     if info.addr is .V4 { ip, .. } { d.core.announced(at, ip.text(), bytes, mut queue) }
 }
 
-fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message, mut _queue: Vec<aesy.core.Action>) needs { World } {
-    if message is .File(f) {
-        if (try d.fetch(at, id, f)) is .Err(why) { d.publish_failure(id, f.name, true, why) }
-        return
-    }
-    d.publish_packet(at, id, message)
-}
-
 fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
     d.core.tick(at, mut queue)
     if d.unsaved { d.save() }
     d.tick_transfers(at, mut queue)
+    d.tick_desk(at)
+    d.tick_remote(at, mut queue)
     if at.mono >= d.addresses_at {
         d.addresses_at = at.mono + ADDRESSES_MS
         if (try std.sys.Net.local_addrs()) is .Ok(found) && found != d.addresses {
@@ -225,6 +232,7 @@ fn Daemon.announce(mut d: Daemon, at: aesy.core.Now) needs { World } {
 
 fn Daemon.wait_ms(d: Daemon, at: aesy.core.Now) -> u64 {
     let next = std.num.min(d.addresses_at, d.announce_at)
+    for i in 0..d.transfers.len_linear() { next = std.num.min(next, d.transfers[i].until) }
     let own = if next > at.mono { next - at.mono } else { 0 }
     std.num.min(own, d.core.next_tick(at) ?? own)
 }
@@ -235,6 +243,7 @@ fn Daemon.ready(mut d: Daemon, event: std.sys.PollEvent, at: aesy.core.Now, mut 
         LISTENER => d.accept(at, mut queue),
         UDP => d.hear(at, mut queue),
         IPC => d.accept_client(),
+        SIDE => d.side_ready(no, event, at, mut queue),
         DATA => if d.transfer_at(no) is .Some(i) { d.data_ready(i, event, at) },
         LINK => if d.conn_at(no) is .Some(i) { d.link_ready(i, event, at, mut queue) },
         _ => for i in 0..d.clients.len_linear() {
@@ -269,11 +278,13 @@ fn Daemon.turn(mut d: Daemon, mut events: Vec<std.sys.PollEvent>) needs { World 
     let queue: Vec<aesy.core.Action> = []
     d.tick(now(), mut queue)
     d.run(now(), mut queue)
+    d.settle()
     d.sweep()
     std.sys.Poll.wait(mut d.poller, mut events, .Some(d.wait_ms(now()) * 1_000_000))?
     for event in events {
         let at = now()
         d.ready(event, at, mut queue)
         d.run(at, mut queue)
+        d.settle()
     }
 }

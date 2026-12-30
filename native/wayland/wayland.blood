@@ -1,0 +1,101 @@
+namespace aesy.wayland
+
+@repr(transparent) @derive(Copy)
+priv struct SeatPtr { priv raw: u64 }
+
+/// El contrato de cada función está en `aesy_wayland.h`.
+pub extern service Sys {
+    priv fn wl_open(mut error: i32) -> Option<SeatPtr> = "aesy_wl_open"
+    priv fn wl_close(s: SeatPtr) = "aesy_wl_close"
+    priv fn wl_features(s: SeatPtr) -> i32 = "aesy_wl_features"
+    priv fn wl_fd(s: SeatPtr) -> i32 = "aesy_wl_fd"
+    priv fn wl_dispatch(s: SeatPtr) -> i32 = "aesy_wl_dispatch"
+    priv fn wl_move(s: SeatPtr, dx: f64, dy: f64) -> i32 = "aesy_wl_move"
+    priv fn wl_scroll(s: SeatPtr, dx: f64, dy: f64) -> i32 = "aesy_wl_scroll"
+    priv fn wl_button(s: SeatPtr, button: u32, pressed: i32) -> i32 = "aesy_wl_button"
+    priv fn wl_key(s: SeatPtr, code: u32, mods: u32) -> i32 = "aesy_wl_key"
+    priv fn wl_type(s: SeatPtr, text: [u8], mods: u32) -> i32 = "aesy_wl_type"
+    priv fn wl_clipboard(s: SeatPtr, mut out: [u8]) -> i64 = "aesy_wl_clipboard"
+    priv fn wl_set_clipboard(s: SeatPtr, text: [u8]) -> i32 = "aesy_wl_set_clipboard"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Failure { Argument, Unsupported, Io, Closed, Space, Busy }
+
+priv fn failure(code: i64) -> Failure {
+    match code { -1 => .Argument, -2 => .Unsupported, -4 => .Closed, -5 => .Space, -6 => .Busy, _ => .Io }
+}
+
+priv fn done(code: i32) fails { Failure } { if code < 0 { fail failure(code.to_i64()) } }
+
+pub const SHIFT: u32 = 1
+pub const CTRL: u32 = 2
+pub const ALT: u32 = 4
+pub const META: u32 = 8
+
+pub const LEFT: u32 = 0x110
+pub const RIGHT: u32 = 0x111
+pub const MIDDLE: u32 = 0x112
+
+pub const MAX_CLIPBOARD: u64 = 1048576
+priv const MAX_TYPE: u64 = 4096
+
+/// Un asiento abierto. Con `Closed` se descarta y se abre otro.
+pub linear struct Seat { priv ptr: SeatPtr }
+
+pub fn Seat.open() -> Seat needs { Sys } fails { Failure } {
+    let error: i32 = 0
+    let .Some(ptr) = Sys.wl_open(mut error) else { fail failure(error.to_i64()) }
+    Seat { ptr }
+}
+
+pub fn Seat.free(move s: Seat) needs { Sys } {
+    let Seat { ptr } = move s
+    Sys.wl_close(ptr)
+}
+
+pub fn Seat.has_pointer(s: Seat) -> bool needs { Sys } { Sys.wl_features(s.ptr) & 1 != 0 }
+pub fn Seat.has_keyboard(s: Seat) -> bool needs { Sys } { Sys.wl_features(s.ptr) & 2 != 0 }
+pub fn Seat.has_clipboard(s: Seat) -> bool needs { Sys } { Sys.wl_features(s.ptr) & 4 != 0 }
+
+/// Es del shim: solo para vigilarlo.
+pub fn Seat.fd(s: Seat) -> i32 needs { Sys } { Sys.wl_fd(s.ptr) }
+
+pub fn Seat.dispatch(mut s: Seat) needs { Sys } fails { Failure } { done(Sys.wl_dispatch(s.ptr))? }
+pub fn Seat.move_by(mut s: Seat, dx: f64, dy: f64) needs { Sys } fails { Failure } { done(Sys.wl_move(s.ptr, dx, dy))? }
+pub fn Seat.scroll(mut s: Seat, dx: f64, dy: f64) needs { Sys } fails { Failure } { done(Sys.wl_scroll(s.ptr, dx, dy))? }
+
+pub fn Seat.button(mut s: Seat, button: u32, pressed: bool) needs { Sys } fails { Failure } {
+    done(Sys.wl_button(s.ptr, button, if pressed { 1 } else { 0 }))?
+}
+
+/// `code` es un código evdev.
+pub fn Seat.key(mut s: Seat, code: u32, mods: u32) needs { Sys } fails { Failure } { done(Sys.wl_key(s.ptr, code, mods))? }
+
+pub fn Seat.write(mut s: Seat, text: str, mods: u32) needs { Sys } fails { Failure } {
+    let from: u64 = 0
+    while from < text.len() {
+        let end = text.floor_char_boundary(std.num.min(text.len(), from + MAX_TYPE))
+        done(Sys.wl_type(s.ptr, std.bytes.of_str(text[from..end]), mods))?
+        from = end
+    }
+}
+
+/// El texto nuevo que copió otra aplicación, o `None`. EN-3: lo marcado como secreto nunca aparece.
+pub fn Seat.copied(mut s: Seat) -> Option<str> needs { Sys } fails { Failure } {
+    let room: u64 = 4096
+    loop {
+        let out = Vec.filled<u8>(room, 0)
+        let n = Sys.wl_clipboard(s.ptr, mut out)
+        if n > 0 {
+            out.truncate(n.to_u64())
+            return (try std.text.from_utf8(out)).ok()
+        }
+        if n == 0 { return .None }
+        if failure(n) != .Space || room == MAX_CLIPBOARD { fail failure(n) }
+        room = MAX_CLIPBOARD
+    }
+}
+
+/// Lo pone en el portapapeles.
+pub fn Seat.offer(mut s: Seat, text: str) needs { Sys } fails { Failure } { done(Sys.wl_set_clipboard(s.ptr, std.bytes.of_str(text)))? }

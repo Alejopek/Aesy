@@ -1,0 +1,326 @@
+namespace aesy.notify
+
+fn decode_outgoing(mut bus: aesy.dbus.Bus) -> Vec<aesy.dbus.Message> {
+    let raw = bus.take()
+    let pos: u64 = 0
+    let begin: [u8; 7] = ['B', 'E', 'G', 'I', 'N', '\r', '\n']
+    if raw.len() >= 7 && raw.view_range(0, 7) == begin[0..7] {
+        pos = 7
+    }
+    let out: Vec<aesy.dbus.Message> = []
+    while pos + 16 <= raw.len() {
+        let total = (try aesy.dbus.peek_frame_len(raw.view_range(pos, pos + 16))).ok() ?? break
+        let .Some(t) = total else { break }
+        if pos + t > raw.len() { break }
+        let msg = aesy.dbus.decode_message(raw.view_range(pos, pos + t)) catch { _ => break }
+        out.push(move msg)
+        pos += t
+    }
+    out
+}
+
+fn connected_bus() -> aesy.dbus.Bus {
+    let bus = aesy.dbus.Bus.new(1000)
+    let _ = bus.take()
+    let incoming: Vec<aesy.dbus.Message> = []
+    bus.feed("OK 0123456789abcdef\r\n", mut incoming) catch { _ => assert false }
+    let sent = decode_outgoing(mut bus)
+    let hello_serial = sent[0].serial
+    let reply = aesy.dbus.Message {
+        kind: .Return,
+        reply_to: .Some(hello_serial),
+        body: [.Str(":1.1")],
+    }
+    let encoded = aesy.dbus.encode_message(reply) catch { _ => std.bytes.Bytes.new() }
+    bus.feed(encoded, mut incoming) catch { _ => assert false }
+    bus
+}
+
+fn find_call(msgs: [aesy.dbus.Message], member: str) -> Option<u32> {
+    for msg in msgs {
+        if msg.kind == .Call && msg.member == member {
+            return .Some(msg.serial)
+        }
+    }
+    .None
+}
+
+fn start_with_caps(mut n: Notify, mut bus: aesy.dbus.Bus, caps: Vec<str>, owner: str) {
+    n.start(mut bus)
+    let init = decode_outgoing(mut bus)
+    let add_match_count: u64 = 0
+    for c in init {
+        if c.member == "AddMatch" { add_match_count += 1 }
+    }
+    assert add_match_count == 5
+    let .Some(owner_s) = find_call(init, "GetNameOwner") else { assert false; return }
+    let .Some(caps_s) = find_call(init, "GetCapabilities") else { assert false; return }
+    let events: Vec<Event> = []
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(owner_s), body: [.Str(owner.clone())],
+    }, mut events)
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(caps_s), body: [aesy.dbus.array_str(caps.clone())],
+    }, mut events)
+}
+
+test "EN-2 escapes markup when body-markup is supported, strips controls and applies limits" {
+    let bus = connected_bus()
+    let n = Notify.new()
+    start_with_caps(mut n, mut bus, ["body-markup", "inline-reply"], ":1.5")
+    assert n.can_reply()
+
+    let long_title = ""
+    for _ in 0..250 { long_title.push("T") }
+    let long_body = ""
+    for _ in 0..2100 { long_body.push("B") }
+    let many_actions: Vec<(str, str)> = []
+    for i in 0..12 { many_actions.push(("a$i", "L$i")) }
+
+    n.show(mut bus, Note {
+        key: "k1",
+        title: "Hi\u{0007} $long_title",
+        body: "<b>a & c</b>\nline2\u{0007} $long_body",
+        app: "Chat",
+        actions: many_actions,
+        open: .Some("Abrir"),
+        reply: .Some("Escribir respuesta"),
+        urgent: true,
+        silent: true,
+        transient: true,
+        progress: .Some(150),
+    })
+
+    let out = decode_outgoing(mut bus)
+    assert out.len() == 1
+    let msg = out[0]
+    assert msg.member == "Notify"
+    assert msg.body[0].as_str() == .Some("Chat")
+    assert msg.body[1] == .U32(0)
+    let summary = msg.body[3].as_str() ?? ""
+    assert summary.len() == MAX_TITLE_CHARS
+    assert summary.byte(0) == 'H' && summary.byte(2) == ' '
+
+    let body = msg.body[4].as_str() ?? ""
+    assert body[0..25] == "&lt;b&gt;a &amp; c&lt;/b&gt;\n"[0..25]
+    assert body.len() > 2000 // por el escape de los caracteres iniciales
+
+    // Actions: default + 8 acciones + inline-reply = 10 pares = 20 elementos.
+    let acts = msg.body[5].items() ?? []
+    assert acts.len() == 20
+    assert acts[0].as_str() == .Some("default")
+    assert acts[1].as_str() == .Some("Abrir")
+    assert acts[18].as_str() == .Some("inline-reply")
+    assert acts[19].as_str() == .Some("Escribir respuesta")
+
+    // Hints.
+    let hints = msg.body[6]
+    assert hints.get("desktop-entry") == .Some(.Str("aesy"))
+    assert hints.get("urgency") == .Some(.Byte(2))
+    assert hints.get("transient") == .Some(.Bool(true))
+    assert hints.get("suppress-sound") == .Some(.Bool(true))
+    assert hints.get("value") == .Some(.I32(100))
+    assert hints.get("x-kde-reply-placeholder-text") == .Some(.Str("Escribir respuesta"))
+    assert msg.body[7] == .I32(-1)
+}
+
+test "EN-2 without body-markup does not escape angle brackets" {
+    let bus = connected_bus()
+    let n = Notify.new()
+    start_with_caps(mut n, mut bus, [], ":1.5")
+    assert !n.can_reply()
+
+    n.show(mut bus, Note {
+        key: "k2",
+        title: "Plain",
+        body: "a < b & c > d",
+        reply: .Some("Ignored"),
+    })
+    let out = decode_outgoing(mut bus)
+    assert out[0].body[4].as_str() == .Some("a < b & c > d")
+    let acts = out[0].body[5].items() ?? []
+    assert acts.is_empty()
+}
+
+test "in-flight show and close coalesce without leaving orphan notification" {
+    let bus = connected_bus()
+    let n = Notify.new()
+    start_with_caps(mut n, mut bus, [], ":1.5")
+
+    n.show(mut bus, Note { key: "k1", title: "v1" })
+    let out1 = decode_outgoing(mut bus)
+    let tag1 = out1[0].serial
+
+    // Antes de la respuesta: reemplazamos con v2 y luego cerramos.
+    n.show(mut bus, Note { key: "k1", title: "v2" })
+    n.close(mut bus, "k1")
+    assert decode_outgoing(mut bus).is_empty()
+
+    // Llega el id 42 de v1: debe mandar CloseNotification(42).
+    let events: Vec<Event> = []
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(tag1), body: [.U32(42)],
+    }, mut events)
+    let out2 = decode_outgoing(mut bus)
+    assert out2.len() == 1
+    assert out2[0].member == "CloseNotification"
+    assert out2[0].body[0] == .U32(42)
+
+    // Ahora show con reemplazo mientras está en vuelo.
+    n.show(mut bus, Note { key: "k2", title: "first" })
+    let tag2 = decode_outgoing(mut bus)[0].serial
+    n.show(mut bus, Note { key: "k2", title: "second" })
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(tag2), body: [.U32(55)],
+    }, mut events)
+    let out3 = decode_outgoing(mut bus)
+    assert out3.len() == 1
+    assert out3[0].member == "Notify"
+    assert out3[0].body[1] == .U32(55)
+    assert out3[0].body[3].as_str() == .Some("second")
+}
+
+test "signals validate owner and id; restart forgets old ids and re-requests caps" {
+    let bus = connected_bus()
+    let n = Notify.new()
+    start_with_caps(mut n, mut bus, ["inline-reply"], ":1.5")
+
+    n.show(mut bus, Note { key: "k1", title: "Hello" })
+    let tag = decode_outgoing(mut bus)[0].serial
+    let events: Vec<Event> = []
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(tag), body: [.U32(10)],
+    }, mut events)
+
+    // Emisor falso: se ignora.
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.999",
+        path: "/org/freedesktop/Notifications",
+        interface: "org.freedesktop.Notifications",
+        member: "ActionInvoked",
+        body: [.U32(10), .Str("default")],
+    }, mut events)
+    assert events.is_empty()
+
+    // Acción "default" se emite como "".
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.5",
+        path: "/org/freedesktop/Notifications",
+        interface: "org.freedesktop.Notifications",
+        member: "ActionInvoked",
+        body: [.U32(10), .Str("default")],
+    }, mut events)
+    assert events[0] == .Acted { key: "k1", action: "" }
+
+    // Respuesta en línea.
+    events.clear()
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.5",
+        path: "/org/freedesktop/Notifications",
+        interface: "org.freedesktop.Notifications",
+        member: "NotificationReplied",
+        body: [.U32(10), .Str("ok\u{0007}!")],
+    }, mut events)
+    assert events[0] == .Replied { key: "k1", text: "ok!" }
+
+    // ActivationToken se consume sin emitir evento.
+    events.clear()
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.5",
+        path: "/org/freedesktop/Notifications",
+        interface: "org.freedesktop.Notifications",
+        member: "ActivationToken",
+        body: [.U32(10), .Str("tok")],
+    }, mut events)
+    assert events.is_empty()
+
+    // NameOwnerChanged falso (sender != org.freedesktop.DBus): no resetea.
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.666",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.freedesktop.Notifications"), .Str(":1.5"), .Str(":1.99")],
+    }, mut events)
+    assert n.can_reply()
+
+    // Reinicio legítimo: olvida números viejos y vuelve a pedir GetCapabilities.
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.freedesktop.Notifications"), .Str(":1.5"), .Str(":1.8")],
+    }, mut events)
+    assert !n.can_reply()
+    let restarted = decode_outgoing(mut bus)
+    assert find_call(restarted, "GetCapabilities") is .Some(_)
+}
+
+test "max 200 notes closes the oldest" {
+    let bus = connected_bus()
+    let n = Notify.new()
+    start_with_caps(mut n, mut bus, [], ":1.5")
+    let events: Vec<Event> = []
+
+    for i in 0..MAX_NOTES {
+        n.show(mut bus, Note { key: "k$i", title: "t$i" })
+        let out = decode_outgoing(mut bus)
+        assert n.feed(mut bus, aesy.dbus.Message {
+            kind: .Return, reply_to: .Some(out[0].serial), body: [.U32((i + 1).to_u32())],
+        }, mut events)
+    }
+    n.show(mut bus, Note { key: "overflow", title: "new" })
+    let out = decode_outgoing(mut bus)
+    assert out.len() == 2
+    assert out[0].member == "CloseNotification"
+    assert out[0].body[0] == .U32(1)
+    assert out[1].member == "Notify"
+}
+
+test "NameOwnerChanged with empty old owner keeps in-flight notify alive" {
+    let bus = connected_bus()
+    let n = Notify.new()
+    n.start(mut bus)
+    let _ = decode_outgoing(mut bus)
+
+    // El servidor aún no estaba corriendo: enviamos Notify antes de conocer su dueño.
+    n.show(mut bus, Note { key: "boot", title: "Arranque" })
+    let tag = decode_outgoing(mut bus)[0].serial
+
+    // El servidor arranca y D-Bus emite NameOwnerChanged con old_owner == "".
+    let events: Vec<Event> = []
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.freedesktop.Notifications"), .Str(""), .Str(":1.7")],
+    }, mut events)
+    let _ = decode_outgoing(mut bus) // GetCapabilities
+
+    // Llega la respuesta de Notify con id 9: no debe cerrarla.
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(tag), body: [.U32(9)],
+    }, mut events)
+    assert decode_outgoing(mut bus).is_empty()
+
+    // Una señal para id 9 sí pertenece a nuestra nota "boot".
+    assert n.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.7",
+        path: "/org/freedesktop/Notifications",
+        interface: "org.freedesktop.Notifications",
+        member: "ActionInvoked",
+        body: [.U32(9), .Str("default")],
+    }, mut events)
+    assert events.len() == 1
+    assert events[0] == (.Acted { key: "boot", action: "" })
+}

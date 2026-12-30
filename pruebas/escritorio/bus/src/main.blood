@@ -1,0 +1,567 @@
+namespace aesy.bench.bus
+
+priv const TOK_MAIN: u64 = 1
+priv const TOK_CTL: u64 = 2
+priv const TOK_CLI: u64 = 3
+priv const TOK_CTL_CLI: u64 = 4
+
+priv fn log_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$s\n")?
+}
+
+priv fn connect_dbus(sock: str, uid: u32) -> (std.os.Fd, aesy.dbus.Bus) needs { std.os.Libc } fails { std.os.Errno, aesy.dbus.Broken } {
+    let fd = std.os.unix_connect(sock)?
+    errdefer { let _ = try std.os.close(move fd) }
+    let bus = aesy.dbus.Bus.new(uid)
+    let out = bus.take()
+    if !out.is_empty() { std.os.send_all(fd, out)? }
+    let rx = std.bytes.Bytes.zeroed(4096)
+    let incoming: Vec<aesy.dbus.Message> = []
+    while bus.name.is_empty() {
+        let n = std.os.recv(fd, mut rx.slice_mut(0, rx.len()))?
+        if n == 0 { break }
+        bus.feed(rx.view_range(0, n), mut incoming)?
+        let to_send = bus.take()
+        if !to_send.is_empty() { std.os.send_all(fd, to_send)? }
+    }
+    (fd, bus)
+}
+
+priv fn flush_dbus(fd: std.os.Fd, mut bus: aesy.dbus.Bus) needs { std.os.Libc } fails { std.os.Errno } {
+    let out = bus.take()
+    if !out.is_empty() { std.os.send_all(fd, out)? }
+}
+
+priv fn fake_root_props() -> aesy.dbus.Value {
+    aesy.dbus.dict_sv([("Identity", .Str("Fake Player"))])
+}
+
+priv fn fake_player_props(status: str, vol: f64) -> aesy.dbus.Value {
+    let meta = aesy.dbus.dict_sv([
+        ("mpris:trackid", .Path("/org/mpris/fake/1")),
+        ("mpris:length", .I64(180000000)),
+        ("xesam:title", .Str("Fake Track")),
+        ("xesam:artist", aesy.dbus.array_str(["Fake Artist"])),
+        ("xesam:album", .Str("Fake Album")),
+    ])
+    aesy.dbus.dict_sv([
+        ("PlaybackStatus", .Str(status.clone())),
+        ("Rate", .F64(1.0)),
+        ("CanControl", .Bool(true)),
+        ("CanPlay", .Bool(true)),
+        ("CanPause", .Bool(true)),
+        ("CanGoNext", .Bool(true)),
+        ("CanGoPrevious", .Bool(true)),
+        ("CanSeek", .Bool(true)),
+        ("Position", .I64(5000000)),
+        ("Volume", .F64(vol)),
+        ("Shuffle", .Bool(false)),
+        ("LoopStatus", .Str("None")),
+        ("Metadata", move meta),
+    ])
+}
+
+priv fn take_line(mut rx: std.bytes.Bytes) -> Option<str> {
+    let end = std.bytes.find_byte(rx, 0, rx.len(), '\n')
+    if end == rx.len() { return .None }
+    let line = (try std.bytes.to_str(rx.view_range(0, end))).ok() ?? ""
+    rx.consume(end + 1)
+    .Some(line)
+}
+
+/// Lo que piden abrir: el segundo texto del portal, o el primero de la lista del gestor de archivos.
+priv fn uri_in(msg: aesy.dbus.Message) -> str {
+    if msg.member == "OpenURI" { return if msg.body.len() > 1 { msg.body[1].as_str() ?? "" } else { "" } }
+    if msg.body.len() > 0 && msg.body[0] is .Array { items, .. } && !items.is_empty() { items[0].as_str() ?? "" } else { "" }
+}
+
+priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Fs } fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    if std.sys.Fs.exists(ctl_sock) ?? false { let _ = try std.sys.Fs.remove(ctl_sock) }
+    let ctl = std.sys.Unix.listen_with_mode(ctl_sock, 4, 0o600)?
+    defer std.sys.Net.close_quiet(move ctl)
+    std.sys.Net.set_nonblocking(ctl, true)?
+
+    let (fd, bus) = connect_dbus(sock, uid)?
+    defer { let _ = try std.os.close(move fd) }
+    std.sys.Net.set_nonblocking(fd, true)?
+
+    for name in ["org.mpris.MediaPlayer2.fake", "org.freedesktop.Notifications", "org.freedesktop.portal.Desktop", "org.freedesktop.FileManager1"] {
+        let req = aesy.dbus.Message {
+            kind: .Call,
+            path: "/org/freedesktop/DBus",
+            interface: "org.freedesktop.DBus",
+            member: "RequestName",
+            destination: "org.freedesktop.DBus",
+            body: [.Str(name.clone()), .U32(0)],
+        }
+        let _ = bus.call(move req)?
+    }
+    flush_dbus(fd, mut bus)?
+
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let interest = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: TOK_MAIN }, interest)?
+    std.sys.Poll.register_fd(mut poller, ctl.borrow(), std.sys.Token { raw: TOK_CTL }, interest)?
+
+    log_line("ready dbus")?
+
+    let status = "Playing"
+    let vol: f64 = 0.8
+    let next_id: u32 = 1
+    let rx = std.bytes.Bytes.zeroed(8192)
+    let incoming: Vec<aesy.dbus.Message> = []
+    let events: Vec<std.sys.PollEvent> = []
+    let ctl_rx = std.bytes.Bytes.new()
+
+    loop {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(200000000))?
+        for ev in events {
+            if ev.token.raw == TOK_CTL {
+                if move (try std.sys.Unix.accept(ctl)) is .Ok(cfd) {
+                    let cbuf = std.bytes.Bytes.zeroed(4096)
+                    let n = (try std.os.recv(cfd, mut cbuf.slice_mut(0, cbuf.len()))).ok() ?? 0
+                    if n > 0 { ctl_rx.push_bytes(cbuf.view_range(0, n)) }
+                    std.sys.Net.close_quiet(move cfd)
+                    while take_line(mut ctl_rx) is .Some(line) {
+                        let parts = std.text.split(line.trim(), " ")
+                        if parts.len() >= 3 && parts[0] == "act" {
+                            let id = (try std.num.parse_u64(parts[1])).ok() ?? 0
+                            bus.signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", [.U32(id.to_u32()), .Str(parts[2].clone())])?
+                        } else if parts.len() >= 3 && parts[0] == "reply" {
+                            let id = (try std.num.parse_u64(parts[1])).ok() ?? 0
+                            bus.signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "NotificationReplied", [.U32(id.to_u32()), .Str(parts[2].clone())])?
+                        } else if parts.len() >= 2 && parts[0] == "close" {
+                            let id = (try std.num.parse_u64(parts[1])).ok() ?? 0
+                            bus.signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "NotificationClosed", [.U32(id.to_u32()), .U32(2)])?
+                        }
+                    }
+                    flush_dbus(fd, mut bus)?
+                }
+            } else if ev.token.raw == TOK_MAIN {
+                let n = (try std.os.recv(fd, mut rx.slice_mut(0, rx.len()))).ok() ?? 0
+                if n == 0 { return }
+                bus.feed(rx.view_range(0, n), mut incoming)?
+                for msg in incoming {
+                    if msg.kind == .Call && msg.interface == "org.freedesktop.DBus.Properties" && msg.member == "GetAll" {
+                        let iface = if msg.body.len() >= 1 { msg.body[0].as_str() ?? "" } else { "" }
+                        if iface == "org.mpris.MediaPlayer2" {
+                            bus.reply(msg, [fake_root_props()])?
+                        } else {
+                            bus.reply(msg, [fake_player_props(status, vol)])?
+                        }
+                    } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && msg.member == "Pause" {
+                        status = "Paused"
+                        log_line("mpris_pause")?
+                        bus.reply(msg, [])?
+                        bus.signal("/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "PropertiesChanged", [
+                            .Str("org.mpris.MediaPlayer2.Player"),
+                            aesy.dbus.dict_sv([("PlaybackStatus", .Str("Paused"))]),
+                            aesy.dbus.array_str([]),
+                        ])?
+                    } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && msg.member == "Play" {
+                        status = "Playing"
+                        log_line("mpris_play")?
+                        bus.reply(msg, [])?
+                    } else if msg.kind == .Call && msg.interface == "org.freedesktop.DBus.Properties" && msg.member == "Set" {
+                        if msg.body.len() >= 3 && msg.body[1].as_str() == .Some("Volume") {
+                            vol = match msg.body[2] {
+                                .Variant(inner) => inner.get().as_f64() ?? vol,
+                                _ => msg.body[2].as_f64() ?? vol,
+                            }
+                            bus.reply(msg, [])?
+                        }
+                    } else if msg.kind == .Call && (msg.member == "OpenURI" || msg.member == "ShowItems") {
+                        log_line("${msg.member} ${uri_in(msg)}")?
+                        bus.reply(msg, [])?
+                    } else if msg.kind == .Call && msg.interface == "org.freedesktop.Notifications" && msg.member == "GetCapabilities" {
+                        bus.reply(msg, [aesy.dbus.array_str(["body-markup", "actions", "inline-reply"])])?
+                    } else if msg.kind == .Call && msg.interface == "org.freedesktop.Notifications" && msg.member == "Notify" {
+                        let id = next_id
+                        next_id += 1
+                        let title = if msg.body.len() >= 4 { msg.body[3].as_str() ?? "" } else { "" }
+                        let body = if msg.body.len() >= 5 { msg.body[4].as_str() ?? "" } else { "" }
+                        log_line("notify $id $title | $body")?
+                        bus.reply(msg, [.U32(id)])?
+                    } else if msg.kind == .Call && msg.interface == "org.freedesktop.Notifications" && msg.member == "CloseNotification" {
+                        let id = if msg.body.len() >= 1 { msg.body[0].as_i64() ?? 0 } else { 0 }
+                        log_line("notify_close $id")?
+                        bus.reply(msg, [])?
+                    }
+                }
+                incoming.clear()
+                flush_dbus(fd, mut bus)?
+            }
+        }
+    }
+}
+
+// --- Servidor falso mínimo de PulseAudio ---
+
+priv struct FakeSink {
+    index: u32
+    name: str
+    label: str
+    vol: u32
+    muted: bool
+}
+
+priv fn pw_u32(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte('L')
+    b.push_u32_be(v)
+}
+
+priv fn pw_u64_tag(mut b: std.bytes.Bytes, tag: u8, v: u64) {
+    b.push_byte(tag)
+    b.push_u64_be(v)
+}
+
+priv fn pw_u8(mut b: std.bytes.Bytes, v: u8) {
+    b.push_byte('B')
+    b.push_byte(v)
+}
+
+priv fn pw_vol(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte('V')
+    b.push_u32_be(v)
+}
+
+priv fn pw_bool(mut b: std.bytes.Bytes, v: bool) {
+    b.push_byte(if v { '1' } else { '0' })
+}
+
+priv fn pw_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte('t')
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+priv fn pw_null(mut b: std.bytes.Bytes) {
+    b.push_byte('N')
+}
+
+priv fn pw_ss(mut b: std.bytes.Bytes) {
+    b.push_byte('a')
+    b.push_byte(3)
+    b.push_byte(2)
+    b.push_u32_be(48000)
+}
+
+priv fn pw_cmap(mut b: std.bytes.Bytes) {
+    b.push_byte('m')
+    b.push_byte(2)
+    b.push_byte(1)
+    b.push_byte(2)
+}
+
+priv fn pw_cvol(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte('v')
+    b.push_byte(2)
+    b.push_u32_be(v)
+    b.push_u32_be(v)
+}
+
+priv fn pw_empty_proplist(mut b: std.bytes.Bytes) {
+    b.push_byte('P')
+    b.push_byte('N')
+}
+
+priv fn pw_frame(body: [u8], mut out: std.bytes.Bytes) {
+    out.push_u32_be(body.len().to_u32())
+    out.push_u32_be(0xffffffff)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    out.push_bytes(body)
+}
+
+priv fn pr_str(mut r: std.bytes.Reader) -> Option<str> {
+    let tag = r.u8()?
+    if tag == 'N' { return .Some("") }
+    if tag != 't' { return .None }
+    let out: Vec<u8> = []
+    loop {
+        let c = r.u8()?
+        if c == 0 { return (try std.bytes.to_str(out)).ok() }
+        out.push(c)
+    }
+}
+
+priv fn pr_u32(mut r: std.bytes.Reader) -> Option<u32> {
+    if r.u8()? != 'L' { return .None }
+    r.u32_be()
+}
+
+priv fn pr_cvol_first(mut r: std.bytes.Reader) -> Option<u32> {
+    if r.u8()? != 'v' { return .None }
+    let n = r.u8()?.to_u64()
+    if n == 0 || n > 32 { return .None }
+    let first = r.u32_be()?
+    for _ in 1..n { let _ = r.u32_be()? }
+    .Some(first)
+}
+
+priv fn emit_sink_event(mut out: std.bytes.Bytes, idx: u32) {
+    let body = std.bytes.Bytes.new()
+    pw_u32(mut body, aesy.pulse.CMD_SUBSCRIBE_EVENT)
+    pw_u32(mut body, 0xffffffff)
+    pw_u32(mut body, 0x0010) // SINK | CHANGE
+    pw_u32(mut body, idx)
+    pw_frame(body, mut out)
+}
+
+priv fn write_sink(mut b: std.bytes.Bytes, s: FakeSink) {
+    pw_u32(mut b, s.index)
+    pw_str(mut b, s.name)
+    pw_str(mut b, s.label)
+    pw_ss(mut b)
+    pw_cmap(mut b)
+    pw_u32(mut b, 0xffffffff)
+    pw_cvol(mut b, s.vol)
+    pw_bool(mut b, s.muted)
+    pw_u32(mut b, 100 + s.index)
+    pw_str(mut b, "${s.name}.monitor")
+    pw_u64_tag(mut b, 'U', 1000)
+    pw_str(mut b, "fake")
+    pw_u32(mut b, 0)
+    // v13
+    pw_empty_proplist(mut b)
+    pw_u64_tag(mut b, 'U', 1000)
+    // v15
+    pw_vol(mut b, 65536)
+    pw_u32(mut b, 0)
+    pw_u32(mut b, 65537)
+    pw_u32(mut b, 0xffffffff)
+    // v16
+    pw_u32(mut b, 0)
+    pw_null(mut b)
+    // v21
+    pw_u8(mut b, 0)
+}
+
+priv fn handle_pulse_frame(
+    payload: [u8],
+    mut sinks: Vec<FakeSink>,
+    mut default_sink: str,
+    mut next_stream: u32,
+    mut out: std.bytes.Bytes,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = std.bytes.Reader.new(payload)
+    let .Some(cmd) = pr_u32(mut r) else { return }
+    let .Some(tag) = pr_u32(mut r) else { return }
+
+    let reply = std.bytes.Bytes.new()
+    if cmd == aesy.pulse.CMD_AUTH {
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_u32(mut reply, 35)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_SET_CLIENT_NAME {
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_u32(mut reply, 1)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_SUBSCRIBE {
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_GET_SERVER_INFO {
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_str(mut reply, "PulseAudio (Fake)")
+        pw_str(mut reply, "15.0.0")
+        pw_str(mut reply, "ale")
+        pw_str(mut reply, "fake")
+        pw_ss(mut reply)
+        pw_str(mut reply, default_sink)
+        pw_null(mut reply)
+        pw_u32(mut reply, 1)
+        pw_cmap(mut reply)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_GET_SINK_INFO_LIST {
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        for s in sinks { write_sink(mut reply, s) }
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_SET_SINK_VOLUME {
+        let _ = pr_u32(mut r)
+        let .Some(name) = pr_str(mut r) else { return }
+        let .Some(vol) = pr_cvol_first(mut r) else { return }
+        for i in 0..sinks.len() {
+            if sinks[i].name == name {
+                sinks[i].vol = vol
+                log_line("volume $name $vol")?
+                emit_sink_event(mut out, sinks[i].index)
+            }
+        }
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_SET_SINK_MUTE {
+        let _ = pr_u32(mut r)
+        let .Some(name) = pr_str(mut r) else { return }
+        let muted = (r.u8() ?? '0') == '1'
+        for i in 0..sinks.len() {
+            if sinks[i].name == name {
+                sinks[i].muted = muted
+                log_line("mute $name ${if muted { 1u64 } else { 0u64 }}")?
+                emit_sink_event(mut out, sinks[i].index)
+            }
+        }
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_SET_DEFAULT_SINK {
+        let .Some(name) = pr_str(mut r) else { return }
+        default_sink = name.clone()
+        log_line("default $name")?
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_CREATE_PLAYBACK_STREAM {
+        let idx = next_stream
+        next_stream += 1
+        log_line("play $idx")?
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_u32(mut reply, idx)
+        pw_u32(mut reply, 100 + idx)
+        pw_u32(mut reply, 0) // no pedimos audio en la prueba
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_DELETE_PLAYBACK_STREAM {
+        let idx = pr_u32(mut r) ?? 0
+        log_line("hush $idx")?
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_frame(reply, mut out)
+    } else if cmd == aesy.pulse.CMD_DRAIN_PLAYBACK_STREAM {
+        pw_u32(mut reply, aesy.pulse.CMD_REPLY)
+        pw_u32(mut reply, tag)
+        pw_frame(reply, mut out)
+    }
+}
+
+priv fn read_some(fd: std.os.Fd) -> std.bytes.Bytes needs { std.os.Libc } {
+    let buf = std.bytes.Bytes.zeroed(8192)
+    let n = (try std.os.recv(fd, mut buf.slice_mut(0, buf.len()))).ok() ?? 0
+    let _ = buf.truncate(n)
+    buf
+}
+
+priv fn run_pulse(sock: str, ctl_sock: str) needs { std.os.Libc, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    if std.sys.Fs.exists(sock) ?? false { let _ = try std.sys.Fs.remove(sock) }
+    if std.sys.Fs.exists(ctl_sock) ?? false { let _ = try std.sys.Fs.remove(ctl_sock) }
+    let listener = std.sys.Unix.listen_with_mode(sock, 4, 0o600)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+
+    let ctl = std.sys.Unix.listen_with_mode(ctl_sock, 4, 0o600)?
+    defer std.sys.Net.close_quiet(move ctl)
+    std.sys.Net.set_nonblocking(ctl, true)?
+
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let interest = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: TOK_MAIN }, interest)?
+    std.sys.Poll.register_fd(mut poller, ctl.borrow(), std.sys.Token { raw: TOK_CTL }, interest)?
+
+    log_line("ready pulse")?
+
+    let sinks: Vec<FakeSink> = [
+        FakeSink { index: 1, name: "speakers", label: "Altavoces", vol: 32768, muted: false },
+    ]
+    let default_sink = "speakers"
+    let next_stream: u32 = 1
+    let cli_fds: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    let cli_rx = std.bytes.Bytes.new()
+    let cli_tx = std.bytes.Bytes.new()
+    let ctl_rx = std.bytes.Bytes.new()
+    let events: Vec<std.sys.PollEvent> = []
+
+    defer cli_fds.drain_with { move f => std.sys.Net.close_quiet(move f) }
+
+    loop {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(200000000))?
+        for ev in events {
+            if ev.token.raw == TOK_MAIN {
+                if move (try std.sys.Unix.accept(listener)) is .Ok(cfd) {
+                    if cli_fds.is_empty_linear() {
+                        std.sys.Net.set_nonblocking(cfd, true) ?? ()
+                        std.sys.Poll.register_fd(mut poller, cfd.borrow(), std.sys.Token { raw: TOK_CLI }, interest) ?? ()
+                        cli_fds.push_linear(move cfd)
+                        cli_rx.clear()
+                    } else {
+                        std.sys.Net.close_quiet(move cfd)
+                    }
+                }
+            } else if ev.token.raw == TOK_CTL {
+                if move (try std.sys.Unix.accept(ctl)) is .Ok(cfd) {
+                    let cbuf = std.bytes.Bytes.zeroed(4096)
+                    let n = (try std.os.recv(cfd, mut cbuf.slice_mut(0, cbuf.len()))).ok() ?? 0
+                    if n > 0 { ctl_rx.push_bytes(cbuf.view_range(0, n)) }
+                    std.sys.Net.close_quiet(move cfd)
+                    while take_line(mut ctl_rx) is .Some(line) {
+                        let parts = std.text.split(line.trim(), " ")
+                        if parts.len() >= 3 && parts[0] == "setvol" {
+                            let val = ((try std.num.parse_u64(parts[2])).ok() ?? 0).to_u32()
+                            for i in 0..sinks.len() {
+                                if sinks[i].name == parts[1] {
+                                    sinks[i].vol = val
+                                    emit_sink_event(mut cli_tx, sinks[i].index)
+                                }
+                            }
+                        }
+                    }
+                    if !cli_tx.is_empty() && !cli_fds.is_empty_linear() {
+                        let _ = try std.os.send_all(cli_fds[0], cli_tx)
+                        cli_tx.clear()
+                    }
+                }
+            } else if ev.token.raw == TOK_CLI {
+                if cli_fds.is_empty_linear() { continue }
+                let got = read_some(cli_fds[0])
+                if got.is_empty() {
+                    let cli = cli_fds.pop_linear() ?? continue
+                    let _ = try std.sys.Poll.deregister_fd(mut poller, cli.borrow())
+                    std.sys.Net.close_quiet(move cli)
+                    continue
+                }
+                cli_rx.push_bytes(got)
+                while cli_rx.len() >= 20 {
+                    let hr = std.bytes.Reader.new(cli_rx.view_range(0, 20))
+                    let len = (hr.u32_be() ?? 0).to_u64()
+                    let ch = hr.u32_be() ?? 0
+                    if len > 1048576 { cli_rx.clear(); break }
+                    if cli_rx.len() < 20 + len { break }
+                    let body = cli_rx.view_range(20, 20 + len).to_vec()
+                    cli_rx.consume(20 + len)
+                    if ch == 0xffffffff {
+                        handle_pulse_frame(body, mut sinks, mut default_sink, mut next_stream, mut cli_tx)?
+                    }
+                }
+                if !cli_tx.is_empty() {
+                    let _ = try std.os.send_all(cli_fds[0], cli_tx)
+                    cli_tx.clear()
+                }
+            }
+        }
+    }
+}
+
+pub fn main() fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 3 {
+            std.sys.Stdio.write_err_bytes("usage: bus dbus <sock> <uid> <ctl> | pulse <sock> <ctl>\n")?
+            return
+        }
+        if args[0] == "dbus" && args.len() >= 4 {
+            let uid = (try std.num.parse_u64(args[2])).ok() ?? 0
+            run_dbus(args[1], uid.to_u32(), args[3])?
+        } else if args[0] == "pulse" {
+            run_pulse(args[1], args[2])?
+        }
+    }
+}

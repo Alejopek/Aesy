@@ -29,8 +29,14 @@ fn Trouble.name(t: Trouble) -> str {
     }
 }
 
+extern service Disk {
+    /// La de la biblioteca estándar escribe bloque por bloque donde el disco no sabe reservar, y frenaría todo.
+    fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32 fails { std.os.Errno } = "fallocate"
+}
+priv const KEEP_SIZE: i32 = 1
+
 /// Un archivo que espera su turno. Va de a uno por equipo, en orden.
-struct Job { device: str, path: str, folder: str, name: str }
+struct Job { no: u64 = 0, device: str, path: str, folder: str, name: str, nested: bool }
 
 linear struct Transfer {
     no: u64
@@ -44,6 +50,8 @@ linear struct Transfer {
     size: Option<u64>
     done: u64 = 0
     modified: Option<u64> = .None
+    /// Al enviar, la fecha del original al empezar.
+    stamp: i64 = 0
     host: str
     cert: Vec<u8>
     file: std.os.Fd
@@ -98,7 +106,7 @@ fn gather(device: str, path: str, folder: str, depth: u64, mut into: Vec<Job>) n
     match std.sys.Fs.lstat(path)?.kind {
         // Un enlace que la persona marcó a mano se manda por lo que tiene detrás.
         .Symlink if depth > 0 => {}
-        .File | .Symlink => into.push(Job { device: device.clone(), path: path.clone(), folder: folder.clone(), name }),
+        .File | .Symlink => into.push(Job { device: device.clone(), path: path.clone(), folder: folder.clone(), name, nested: depth > 0 }),
         .Dir => {
             let inner = if folder.is_empty() { name } else { "$folder/$name" }
             for entry in std.sys.Fs.list(path)? { gather(device, "$path/${entry.name}", inner, depth + 1, mut into)? }
@@ -145,17 +153,21 @@ fn Daemon.recheck_transfers(mut d: Daemon, at: aesy.core.Now) needs { World } {
 // Enviar
 
 /// Empiezan en la vuelta siguiente: quien los pidió recibe la respuesta antes que los avances.
-fn Daemon.send_paths(mut d: Daemon, id: str, paths: Vec<str>) -> Option<str> needs { World } {
+/// Devuelve el número del primero y cuántos son: los demás siguen en orden.
+fn Daemon.send_paths(mut d: Daemon, id: str, paths: Vec<str>) -> Result<(u64, u64), str> needs { World } {
     let found: Vec<Job> = []
     for path in paths {
-        if !path.starts_with("/") { return .Some("bad") }
-        try { gather(id, path, "", 0, mut found)? } catch { _ => return .Some("io") }
+        if !path.starts_with("/") { return .Err("bad") }
+        try { gather(id, path, "", 0, mut found)? } catch { _ => return .Err("io") }
     }
-    if found.is_empty() { return .Some("io") }
-    if d.core.channel(id) is .None { return .Some("offline") }
-    if d.jobs.len() + found.len() > MAX_JOBS { return .Some("busy") }
+    if found.is_empty() { return .Err("io") }
+    if d.core.channel(id) is .None { return .Err("offline") }
+    if d.jobs.len() + found.len() > MAX_JOBS { return .Err("busy") }
+    let first = d.last_transfer + 1
+    for i in 0..found.len() { found[i].no = d.next_transfer() }
+    let count = found.len()
     d.jobs.append_move(move found)
-    .None
+    .Ok((first, count))
 }
 
 fn Daemon.start_jobs(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
@@ -166,7 +178,7 @@ fn Daemon.start_jobs(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.
         for k in 0..d.transfers.len_linear() { if !d.transfers[k].incoming && d.transfers[k].device == device { busy = true } }
         if busy { i += 1; continue }
         let job = d.jobs.remove(i) ?? return
-        if (try d.offer(at, job, mut queue)) is .Err(why) { d.publish_failure(job.device, job.name, false, why) }
+        if (try d.offer(at, job, mut queue)) is .Err(why) { d.publish_failure(job.no, job.device, job.name, false, why) }
     }
 }
 
@@ -180,7 +192,8 @@ priv fn listen_data() -> (std.os.Fd, u16) needs { std.sys.Net } fails { Trouble 
 
 fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.core.Action>) needs { World } fails { Trouble } {
     let .Some((cert, host)) = d.core.channel(job.device) else { fail Trouble.Offline }
-    let .Ok(file) = (try std.sys.Fs.open(job.path, .ReadNonBlock)) else { fail Trouble.Io }
+    let how: std.sys.OpenHow = if job.nested { .ReadNonBlockNoFollow } else { .ReadNonBlock }
+    let .Ok(file) = (try std.sys.Fs.open(job.path, how)) else { fail Trouble.Io }
     errdefer std.sys.Fs.close_quiet(move file)
     let .Ok(st) = (try std.sys.Fs.stat_fd(file)) else { fail Trouble.Io }
     let .Some(name) = aesy.core.safe_name(job.name) else { fail Trouble.Io }
@@ -192,7 +205,7 @@ fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.
     if st.len == 0 {
         d.core.send(at, job.device, .File(message), mut queue).map_err { move e => refused(e) }?
         std.sys.Fs.close_quiet(move file)
-        d.publish_done(job.device, name, false, 0, "")
+        d.publish_done(job.no, job.device, name, false, "")
         return
     }
     let (listener, port) = listen_data()?
@@ -200,7 +213,7 @@ fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.
     message.payload = .Some(aesy.core.Payload { size: .Some(st.len), port })
     let .Ok(digest) = (try aesy.tls.Digest.open()) else { fail Trouble.Io }
     errdefer aesy.tls.Digest.free(move digest)
-    let no = d.next_transfer()
+    let no = job.no
     try {
         std.sys.Net.set_nonblocking(listener, true)?
         std.sys.Poll.register_fd(mut d.poller, listener.borrow(), std.sys.Token { raw: no * KINDS + DATA }, interest(false))?
@@ -209,7 +222,7 @@ fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.
     let listeners = Vec.new_linear<std.os.Fd>()
     listeners.push_linear(move listener)
     d.transfers.push_linear(Transfer {
-        no, device: job.device.clone(), name, incoming: false, path: job.path.clone(), size: .Some(st.len), host, cert
+        no, device: job.device.clone(), name, incoming: false, path: job.path.clone(), size: .Some(st.len), stamp: st.modified.ns, host, cert
         file, sum, digest, tail: std.bytes.Bytes.new(), listener: listeners, wire: Vec.new_linear<Wire>(), until: at.mono + OFFER_MS
     })
     d.publish_transfer(d.transfers.len_linear() - 1, "active", .None)
@@ -228,6 +241,15 @@ priv fn Daemon.call(mut d: Daemon, host: str, port: u16, no: u64) -> Wire needs 
     }
 }
 
+/// ENOSPC, EDQUOT y EFBIG.
+priv fn fits(file: std.os.Fd, size: u64) -> bool needs { Disk } {
+    if size > std.sys.MAX_FILE_LEN { return false }
+    match (try Disk.fallocate(file.borrow().raw_fd(), KEEP_SIZE, 0, size.to_i64())) {
+        .Err(e) => e.code != 28 && e.code != 122 && e.code != 27,
+        .Ok(_) => true,
+    }
+}
+
 fn Daemon.fetch(mut d: Daemon, at: aesy.core.Now, id: str, f: aesy.core.File) needs { World } fails { Trouble } {
     let .Some((cert, host)) = d.core.channel(id) else { fail Trouble.Offline }
     let active: u64 = 0
@@ -237,7 +259,8 @@ fn Daemon.fetch(mut d: Daemon, at: aesy.core.Now, id: str, f: aesy.core.File) ne
     let dir = try { enter_folder(d.downloads, f.folder)? } catch { std.sys.IoError { kind, path } => fail trouble_of(std.sys.IoError { kind, path }), e => fail e }
     let .Some(payload) = f.payload else {
         let path = try { reserve(dir, f.name)? } catch { _ => fail Trouble.Io }
-        d.publish_done(id, f.name, true, 0, path)
+        d.publish_done(d.next_transfer(), id, f.name, true, path)
+        d.notify_file(at, id, f.name, path)
         return
     }
     let .Ok(digest) = (try aesy.tls.Digest.open()) else { fail Trouble.Io }
@@ -247,6 +270,8 @@ fn Daemon.fetch(mut d: Daemon, at: aesy.core.Now, id: str, f: aesy.core.File) ne
     let path = "$dir/.aesy-${std.enc.hex_str(tag)}.part"
     let .Ok(file) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)) else { fail Trouble.Io }
     errdefer { std.sys.Fs.close_quiet(move file); let _ = try std.sys.Fs.remove(path) }
+    // AR-3: si no entra se sabe ahora, sin recibir nada. Donde no se puede reservar, se sabrá al escribir.
+    if payload.size is .Some(size) && !fits(file, size) { fail Trouble.Full }
     let no = d.next_transfer()
     let wire = try { d.call(host, payload.port, no)? } catch { _ => fail Trouble.Closed }
     let wires = Vec.new_linear<Wire>()
@@ -307,6 +332,7 @@ priv fn Transfer.supply(mut t: Transfer, at: aesy.core.Now, ended: bool, closed:
     }
     t.wire[0].more = t.done < size
     if t.wire[0].more { return false }
+    if std.sys.Fs.stat_fd(t.file)?.modified.ns != t.stamp { fail Trouble.Changed }
     if t.sum { t.wire[0].push(t.digest.finish()?)? }
     t.wire[0].tls[0].shutdown()?
     t.wire[0].drain()?
@@ -399,7 +425,7 @@ fn Daemon.data_ready(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.c
 }
 
 /// Recién acá el archivo recibido aparece con su nombre.
-fn Daemon.complete(mut d: Daemon, _at: aesy.core.Now, i: u64) needs { World } {
+fn Daemon.complete(mut d: Daemon, at: aesy.core.Now, i: u64) needs { World } {
     if d.transfers[i].incoming {
         let temp = d.transfers[i].path.clone()
         if d.transfers[i].modified is .Some(ms) && ms < 1 << 43 {
@@ -407,13 +433,20 @@ fn Daemon.complete(mut d: Daemon, _at: aesy.core.Now, i: u64) needs { World } {
         }
         try {
             let path = reserve(d.transfers[i].dir, d.transfers[i].name)?
+            errdefer { let _ = try std.sys.Fs.remove(path) }
             std.sys.Fs.rename(temp, path)?
             d.transfers[i].path = path
-        } catch { _ => { d.give_up(_at, i, .Io); return } }
+        } catch { _ => { d.give_up(at, i, .Io); return } }
     }
     d.transfers[i].wire[0].finish(mut d.poller)
     d.transfers[i].over = true
     d.publish_transfer(i, "done", .None)
+    if d.transfers[i].incoming {
+        let id = d.transfers[i].device.clone()
+        let name = d.transfers[i].name.clone()
+        let path = d.transfers[i].path.clone()
+        d.notify_file(at, id, name, path)
+    }
 }
 
 fn Daemon.give_up(mut d: Daemon, _at: aesy.core.Now, i: u64, why: Trouble) needs { World } {

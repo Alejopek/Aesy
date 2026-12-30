@@ -1,0 +1,223 @@
+namespace aesy.daemon
+
+// Lo que se le muestra a la persona con la interfaz cerrada. EN-1 y EN-2: el texto ajeno va sin interpretar, y nada
+// se abre, se copia ni se permite sin que alguien lo toque.
+
+priv const MAX_SHOWN: u64 = 200
+/// LI-1: lo que se guarda para "Copiar", entre todas.
+priv const MAX_KEPT: u64 = 4 << 20
+/// LI-3: un equipo no puede tapar la pantalla. Lo que no salta igual llega a la interfaz.
+priv const MAX_BURST: u64 = 20
+priv const BURST_MS: u64 = 10000
+
+/// Qué hacer si tocan una notificación.
+@derive(Eq)
+enum Topic {
+    Text(str)
+    Link(str)
+    Files { path: str, count: u64 }
+    Blocked { id: str, feature: aesy.core.Feature }
+    Notice { id: str, notice: aesy.core.Notice }
+    Pairing(str)
+    Ring
+    Plain
+}
+
+priv fn Topic.weight(t: Topic) -> u64 { match t { .Text(s) | .Link(s) => s.len(), _ => 0 } }
+
+struct Shown { key: str, topic: Topic }
+
+priv fn Daemon.may_interrupt(mut d: Daemon, at: aesy.core.Now, id: str) -> bool {
+    // Sin escritorio no salta nada, y no tiene que gastar la cuota de lo que venga después.
+    if d.desk.bus_wire.is_empty_linear() { return false }
+    let i = d.remote_at(id) ?? return false
+    if at.mono >= d.remotes[i].told_at + BURST_MS { d.remotes[i].told_at = at.mono; d.remotes[i].told = 0 }
+    d.remotes[i].told += 1
+    d.remotes[i].told <= MAX_BURST
+}
+
+fn Daemon.say(d: Daemon, es: str, en: str) -> str { if d.spanish { es.clone() } else { en.clone() } }
+
+fn Daemon.name_of(d: Daemon, at: aesy.core.Now, id: str) -> str {
+    for v in d.core.views(at) { if v.id == id { return v.name.clone() } }
+    ""
+}
+
+priv fn Daemon.show(mut d: Daemon, note: aesy.notify.Note, move topic: Topic) {
+    d.shown.retain { s => s.key != note.key }
+    let kept = topic.weight()
+    for s in d.shown { kept += s.topic.weight() }
+    while d.shown.len() >= MAX_SHOWN || (kept > MAX_KEPT && !d.shown.is_empty()) {
+        let old = d.shown.remove(0) ?? break
+        kept -= old.topic.weight()
+    }
+    d.shown.push(Shown { key: note.key.clone(), topic: move topic })
+    d.desk.notes.show(mut d.desk.bus, note)
+}
+
+fn Daemon.unshow(mut d: Daemon, key: str) {
+    d.shown.retain { s => s.key != key }
+    d.desk.notes.close(mut d.desk.bus, key)
+}
+
+priv fn Daemon.fresh_key(mut d: Daemon, what: str) -> str {
+    d.last_note += 1
+    "$what:${d.last_note}"
+}
+
+/// La notificación que corresponde a un paquete, si corresponde alguna.
+fn Daemon.notify_packet(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message) {
+    if message is .NoticeGone(gone) { d.unshow("notice:$id:$gone"); return }
+    if message is .Notice(n) && n.silent { return }
+    let shows = message is .Ping { .. } | .Text(_) | .Link(_) | .Find | .Notice(_)
+    if !shows || !d.may_interrupt(at, id) { return }
+    let app = d.name_of(at, id)
+    match message {
+        .Ping { text } => {
+            let key = d.fresh_key("ping")
+            d.show(aesy.notify.Note { key, title: "Ping", body: if text.is_empty() { d.say("Hola desde $app", "Hello from $app") } else { text.clone() }, app, transient: true }, .Plain)
+        }
+        .Text(text) => {
+            let key = d.fresh_key("text")
+            d.show(aesy.notify.Note { key, title: d.say("Texto recibido", "Text received"), body: text.clone(), app, actions: [("copy", d.say("Copiar", "Copy"))] }, .Text(text.clone()))
+        }
+        .Link(url) => {
+            let key = d.fresh_key("link")
+            let actions: Vec<(str, str)> = [("open", d.say("Abrir", "Open")), ("copy", d.say("Copiar", "Copy"))]
+            d.show(aesy.notify.Note { key, title: d.say("Enlace recibido", "Link received"), body: url.clone(), app, actions }, .Link(url.clone()))
+        }
+        .Find => {
+            let note = aesy.notify.Note { key: "ring", title: d.say("$app busca esta PC", "$app is looking for this PC"), app, urgent: true, actions: [("stop", d.say("Detener", "Stop"))] }
+            d.show(note, .Ring)
+        }
+        .Notice(n) => {
+            let actions: Vec<(str, str)> = [("a$i", n.actions[i].clone()) for i in 0..n.actions.len()]
+            if n.reply_id is .Some(_) && !d.desk.notes.can_reply() { actions.push(("reply", d.say("Responder", "Reply"))) }
+            let reply: Option<str> = if n.reply_id is .Some(_) { .Some(d.say("Responder", "Reply")) } else { .None }
+            let title = if n.title.is_empty() { n.app.clone() } else { n.title.clone() }
+            d.show(aesy.notify.Note { key: "notice:$id:${n.id}", title, body: n.text.clone(), app: "${n.app} · $app", actions, reply }, .Notice { id: id.clone(), notice: n.clone() })
+        }
+        _ => {}
+    }
+}
+
+/// Un aviso cuando empieza a estar baja y otro cuando se llena, no en cada paquete.
+fn Daemon.notify_battery(mut d: Daemon, at: aesy.core.Now, id: str, before: Option<aesy.core.Battery>, b: aesy.core.Battery) {
+    let .Some(percent) = b.percent else { return }
+    let low = b.low || (percent <= LOW && !b.charging)
+    let was_low = before is .Some(old) && (old.low || ((old.percent ?? 100) <= LOW && !old.charging))
+    let was_full = before is .None || (before is .Some(old) && old.percent == .Some(100))
+    let app = d.name_of(at, id)
+    let key = "battery:$id"
+    if low && !was_low {
+        d.show(aesy.notify.Note { key, title: d.say("Batería baja en $app", "Low battery on $app"), body: "$percent %", app, urgent: true, progress: .Some(percent) }, .Plain)
+    } else if percent == 100 && b.charging && !was_full {
+        d.show(aesy.notify.Note { key, title: d.say("$app terminó de cargar", "$app is fully charged"), app }, .Plain)
+    } else if was_low && !low { d.unshow(key) }
+}
+
+/// Una sola por equipo, aunque lleguen cien archivos.
+fn Daemon.notify_file(mut d: Daemon, at: aesy.core.Now, id: str, name: str, path: str) {
+    let app = d.name_of(at, id)
+    let key = "files:$id"
+    let count: u64 = 1
+    for s in d.shown { if s.key == key && s.topic is .Files { count: before, .. } { count = before + 1 } }
+    let body = if count == 1 { name.clone() } else { d.say("$name y ${count - 1} más", "$name and ${count - 1} more") }
+    let note = aesy.notify.Note { key, title: d.say("Archivo recibido", "File received"), body, app, actions: [("show", d.say("Mostrar en la carpeta", "Show in folder"))] }
+    d.show(note, .Files { path: path.clone(), count })
+}
+
+/// PE-1: las funciones que empiezan apagadas se descubren cuando hacen falta.
+fn Daemon.notify_blocked(mut d: Daemon, at: aesy.core.Now, id: str, feature: aesy.core.Feature) {
+    let app = d.name_of(at, id)
+    let body = match feature {
+        .Files => d.say("Quiso mandarte un archivo. Si lo permitís, pedile que lo mande de nuevo.", "It tried to send you a file. If you allow it, ask for it again."),
+        .Input => d.say("Quiso controlar el mouse y el teclado de esta PC.", "It tried to control this PC's mouse and keyboard."),
+        _ => return,
+    }
+    let note = aesy.notify.Note { key: "blocked:$id:${feature.name()}", title: d.say("$app no tiene permiso", "$app is not allowed"), body, app, actions: [("allow", d.say("Permitir", "Allow"))] }
+    d.show(note, .Blocked { id: id.clone(), feature })
+}
+
+/// PA-1: el código a la vista, y una persona que lo compara. PA-4: el nombre, entre comillas y sin las suyas.
+/// Una por vez: cualquiera en la red puede pedir. Los demás pedidos esperan en la interfaz.
+fn Daemon.notify_pairing(mut d: Daemon, at: aesy.core.Now) {
+    let asking: Vec<(str, str, str)> = []
+    for v in d.core.views(at) {
+        if v.asking is .Some(ask) && ask.theirs && !ask.code.is_empty() { asking.push((v.id.clone(), v.name.replace("\"", "'"), ask.code.clone())) }
+    }
+    for old in [s.key.clone() for s in d.shown if s.key.starts_with("pair:")] {
+        if !asking.any({ a => old == "pair:${a.0}" }) { d.unshow(old) }
+    }
+    if asking.is_empty() || d.shown.any({ s => s.key.starts_with("pair:") }) { return }
+    let (id, name, code) = asking[0].clone()
+    let body = d.say("Aceptá solo si el otro equipo muestra este mismo código: $code", "Accept only if the other device shows this same code: $code")
+    let actions: Vec<(str, str)> = [("accept", d.say("Es el mismo", "It matches")), ("reject", d.say("Rechazar", "Reject"))]
+    d.show(aesy.notify.Note { key: "pair:$id", title: d.say("\"$name\" quiere emparejarse", "\"$name\" wants to pair"), body, urgent: true, actions }, .Pairing(id))
+}
+
+fn Daemon.note_event(mut d: Daemon, at: aesy.core.Now, event: aesy.notify.Event, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let key = match event { .Acted { key, .. } => key, .Replied { key, .. } => key, .Closed { key, .. } => key }
+    let place: Option<u64> = .None
+    for i in 0..d.shown.len() { if d.shown[i].key == key { place = .Some(i) } }
+    let .Some(i) = place else { return }
+    // Se saca y se vuelve a poner si la notificación sigue a la vista: casi todas se cierran al tocarlas.
+    let shown = d.shown.remove(i) ?? return
+    match event {
+        .Acted { action, .. } => d.act_note(at, shown.topic, action, mut queue),
+        .Replied { text, .. } => if shown.topic is .Notice { id, notice } && notice.reply_id is .Some(reply) {
+            let _ = d.core.send(at, id, .NoticeReply { id: reply.clone(), text: text.clone() }, mut queue)
+        },
+        .Closed { by_person, .. } => {
+            if shown.topic is .Ring { d.hush() }
+            if by_person && shown.topic is .Notice { id, notice } && notice.clearable { let _ = d.core.send(at, id, .NoticeDismiss(notice.id.clone()), mut queue) }
+            return
+        }
+    }
+    if shown.topic is .Files { .. } || shown.topic is .Notice { .. } || shown.topic is .Text(_) || shown.topic is .Link(_) { d.shown.push(move shown) }
+}
+
+priv fn Daemon.act_note(mut d: Daemon, at: aesy.core.Now, topic: Topic, action: str, mut queue: Vec<aesy.core.Action>) needs { World } {
+    match topic {
+        .Text(text) => d.put_clipboard(at, text),
+        .Link(url) => if action == "copy" { d.put_clipboard(at, url) } else { d.open_link(url) },
+        .Files { path, .. } => d.show_file(path),
+        .Blocked { id, feature } => if action == "allow" && d.core.allow(id, feature, true, mut queue) { d.greet(at, id, mut queue) },
+        .Notice { id, notice } => {
+            if action == "reply" { d.publish_reply_wanted(id, notice.id); return }
+            for i in 0..notice.actions.len() { if action == "a$i" { let _ = d.core.send(at, id, .NoticeAct { id: notice.id.clone(), action: notice.actions[i].clone() }, mut queue) } }
+        }
+        .Pairing(id) => {
+            if action == "reject" { let _ = d.core.reject(at, id, mut queue) }
+            if action == "accept" {
+                for v in d.core.views(at) { if v.id == id && v.asking is .Some(ask) { let _ = d.core.confirm(at, id, ask.code, mut queue) } }
+            }
+        }
+        .Ring => d.hush(),
+        .Plain => {}
+    }
+}
+
+/// EN-1: `core` ya comprobó que es `http` o `https`. Lo abre el portal del escritorio: este proceso no ejecuta nada.
+priv fn Daemon.open_link(mut d: Daemon, url: str) {
+    let _ = try d.desk.bus.call(aesy.dbus.Message {
+        kind: .Call, destination: "org.freedesktop.portal.Desktop", path: "/org/freedesktop/portal/desktop"
+        interface: "org.freedesktop.portal.OpenURI", member: "OpenURI", body: [.Str(""), .Str(url.clone()), aesy.dbus.dict_sv([])]
+    })
+}
+
+priv fn Daemon.show_file(mut d: Daemon, path: str) {
+    let _ = try d.desk.bus.call(aesy.dbus.Message {
+        kind: .Call, destination: "org.freedesktop.FileManager1", path: "/org/freedesktop/FileManager1"
+        interface: "org.freedesktop.FileManager1", member: "ShowItems", body: [aesy.dbus.array_str([file_uri(path)]), .Str("")]
+    })
+}
+
+fn file_uri(path: str) -> str {
+    let out = "file://"
+    for b in std.bytes.of_str(path) {
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain { std.text.push_scalar(mut out, b.to_u32()) } else { out.push("%${std.enc.hex_str([b]).upper()}") }
+    }
+    out
+}

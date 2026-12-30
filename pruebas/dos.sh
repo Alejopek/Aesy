@@ -1,8 +1,9 @@
 # Dos Aesy emparejados en redes aisladas. Para usar con `source` desde un guion de `red.sh`.
+# `entorno_a` y `entorno_b` agregan variables a cada daemon.
 a() { XDG_RUNTIME_DIR=$tmp/a aesy "$@"; }
 b() { XDG_RUNTIME_DIR=$tmp/b aesy "$@"; }
-prender_a() { XDG_RUNTIME_DIR=$tmp/a AESY_STATE=$tmp/a/s AESY_NAME=Uno AESY_DOWNLOADS=$tmp/a/bajadas aesyd 2>>"$tmp/a.log" & pa=$!; }
-prender_b() { XDG_RUNTIME_DIR=$tmp/b AESY_STATE=$tmp/b/s AESY_NAME=Dos AESY_DOWNLOADS=$tmp/b/bajadas en_b "$(command -v aesyd)" 2>>"$tmp/b.log" & pb=$!; }
+prender_a() { env XDG_RUNTIME_DIR=$tmp/a AESY_STATE=$tmp/a/s AESY_NAME=Uno AESY_DOWNLOADS=$tmp/a/bajadas "${entorno_a[@]}" aesyd 2>>"$tmp/a.log" & pa=$!; }
+prender_b() { XDG_RUNTIME_DIR=$tmp/b AESY_STATE=$tmp/b/s AESY_NAME=Dos AESY_DOWNLOADS=$tmp/b/bajadas en_b env "${entorno_b[@]}" "$(command -v aesyd)" 2>>"$tmp/b.log" & pb=$!; }
 # Espera hasta N centésimas a que se cumpla una orden.
 hasta() { local n=$1; shift; for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then return 0; fi; sleep 0.01; done; return 1; }
 ok() { echo "OK    $1"; }
@@ -11,6 +12,8 @@ prueba() { local que=$1; shift; if "$@"; then ok "$que"; else mal "$que"; fi; }
 ve() { "$1" devices | rg -q "\"$2\"  $3"; }
 fallas=0
 mkdir -m 700 "$tmp/a" "$tmp/b"
+[[ -v entorno_a ]] || entorno_a=()
+[[ -v entorno_b ]] || entorno_b=()
 prender_a; prender_b
 hasta 800 ve a Dos 'sin emparejar' && a pair Dos && hasta 300 rg -q 'código' <(b devices) || true
 hasta 300 ve b Uno 'sin emparejar'

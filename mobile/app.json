@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "Aesy",
+    "slug": "aesy",
+    "platforms": ["android"],
+    "android": {
+      "package": "dev.aesy",
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "plugins": ["blood-native", "./modules/aesy/withBackupRules.js"]
+  }
+}

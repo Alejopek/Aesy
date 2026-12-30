@@ -1,0 +1,25 @@
+namespace fill
+
+// `blood check` lo acepta y `blood build` lo rechaza:
+//   [lower] unsupported ownership: BIR ownership rule FillOccupied: storing into an already-initialized owning slot
+// Hace falta el bucle, un elemento prestado de un `Vec` lineal y un `slice_mut` temporal en la misma llamada.
+// Solución temporal: llevar la llamada a una función que reciba `fds[0]`.
+
+fn drain(mut fds: Vec<std.os.Fd>) needs { std.os.Libc, std.sys.Net } {
+    let buf = std.bytes.Bytes.zeroed(8)
+    loop {
+        if fds.is_empty_linear() { return }
+        let n = (try std.os.recv(fds[0], mut buf.slice_mut(0, buf.len()))).ok() ?? 0
+        if n == 0 {
+            return
+        }
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc } {
+        let fds = Vec.new_linear<std.os.Fd>()
+        drain(mut fds)
+        fds.drain_with { move f => std.sys.Net.close_quiet(move f) }
+    }
+}

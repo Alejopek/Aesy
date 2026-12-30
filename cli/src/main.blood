@@ -129,7 +129,7 @@ priv fn Daemon.packet(mut d: Daemon, id: str, kind: str, body: (mut std.json.Wri
     })?
 }
 
-priv fn run() -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn run() -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
     let order = arg(0)?
     let d = Daemon.open()?
     defer d.close()
@@ -176,8 +176,8 @@ priv fn size_text(bytes: u64) -> str {
 }
 
 /// Manda las rutas y espera a que terminen todas. 1 si alguna falló.
-priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio } fails { Stop } {
-    let here = std.sys.Env.var("PWD") ?? "/"
+priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let .Ok(here) = (try std.sys.Fs.read_link("/proc/self/cwd")) else { fail Stop.Usage }
     let paths: Vec<str> = []
     let n: u64 = 2
     while std.sys.Env.arg(n) is .Some(path) {
@@ -187,10 +187,15 @@ priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.E
     if paths.is_empty() { fail Stop.Usage }
     let reply = d.ask("file", { mut o => o.field_str("id", id); o.field("paths", paths) })?
     if !aesy.core.yes(reply, "ok") { return report(reply) }
+    let first = aesy.core.count(reply, "first") ?? 0
+    let left = aesy.core.count(reply, "count") ?? 0
+    let end = first + left
     let failed: u8 = 0
-    loop {
+    while left > 0 {
         let e = d.value()?
-        if aesy.core.text(e, "event") != .Some("transfer") || aesy.core.text(e, "id") != .Some(id.clone()) || aesy.core.yes(e, "incoming") { continue }
+        // Otra terminal puede estar mandando al mismo equipo.
+        let no = aesy.core.count(e, "no") ?? 0
+        if aesy.core.text(e, "event") != .Some("transfer") || no < first || no >= end { continue }
         let name = aesy.core.text(e, "name") ?? ""
         let state = aesy.core.text(e, "state") ?? ""
         let done = aesy.core.count(e, "done") ?? 0
@@ -200,8 +205,9 @@ priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.E
             print("\r$name  no se envió: ${reason(aesy.core.text(e, "why") ?? "")}\n")
             failed = 1
         }
-        if aesy.core.count(e, "left") == .Some(0) { return failed }
+        left -= 1
     }
+    failed
 }
 
 priv fn report(reply: std.json.Value) -> u8 needs { std.sys.Stdio } {

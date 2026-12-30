@@ -1,0 +1,172 @@
+namespace aesy.daemon
+
+// Qué se hace con cada paquete. Cuando llega acá, `core` ya revisó el permiso.
+
+priv const BATTERY_MS: u64 = 30000
+priv const LOW: u64 = 15
+priv const RING_MS: u64 = 30000
+priv const MAX_NOTICES: u64 = 100
+
+/// Lo último que contó cada equipo, para quien abra la interfaz después. Se olvida al desconectarse.
+struct Remote {
+    id: str
+    battery: Option<aesy.core.Battery> = .None
+    notices: Vec<aesy.core.Notice> = []
+    players: Vec<aesy.core.Player> = []
+    /// Cuántas notificaciones saltaron en esta ventana de tiempo.
+    told: u64 = 0
+    told_at: u64 = 0
+}
+
+fn Daemon.remote_at(d: Daemon, id: str) -> Option<u64> {
+    for i in 0..d.remotes.len() { if d.remotes[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A todos los conectados que tengan la función y el permiso. A los demás, `core` no les manda nada.
+fn Daemon.tell_all(mut d: Daemon, at: aesy.core.Now, message: aesy.core.Message, mut queue: Vec<aesy.core.Action>) {
+    for r in d.remotes { let _ = d.core.send(at, r.id, message, mut queue) }
+}
+
+/// Compara quién está conectado con quién estaba.
+fn Daemon.follow(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let online = [v.id.clone() for v in d.core.views(at) if v.paired && v.online]
+    // Sin conexión, sus notificaciones ya no se pueden responder ni descartar.
+    for r in d.remotes {
+        if online.contains(r.id) { continue }
+        for n in r.notices { d.unshow("notice:${r.id}:${n.id}") }
+        d.unshow("battery:${r.id}")
+    }
+    d.remotes.retain { r => online.contains(r.id) }
+    for id in online {
+        if d.remote_at(id) is .None {
+            d.remotes.push(Remote { id: id.clone() })
+            d.greet(at, id, mut queue)
+        }
+    }
+}
+
+/// Lo que cada lado necesita saber al empezar. También después de prender un permiso.
+fn Daemon.greet(mut d: Daemon, at: aesy.core.Now, id: str, mut queue: Vec<aesy.core.Action>) needs { World } {
+    if d.battery is .Some(b) { let _ = d.core.send(at, id, .Battery(b), mut queue) }
+    let _ = d.core.send(at, id, .NoticesAsk, mut queue)
+    let _ = d.core.send(at, id, .PlayersAsk, mut queue)
+    if !d.desk.seat.is_empty_linear() && d.desk.seat[0].has_keyboard() { let _ = d.core.send(at, id, .Keyboard(true), mut queue) }
+    if !d.copied.is_empty() { let _ = d.core.send(at, id, .Clipboard { text: d.copied.clone(), at: d.copied_at }, mut queue) }
+}
+
+fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message, mut queue: Vec<aesy.core.Action>) needs { World } {
+    match message {
+        .File(f) => { if (try d.fetch(at, id, f)) is .Err(why) { d.publish_failure(d.next_transfer(), id, f.name, true, why) }; return }
+        // Sin pasar por la interfaz: ni por velocidad ni por lo que alguien esté escribiendo.
+        .Input(i) => {
+            if d.play_input(i) && i.ack { let _ = d.core.send(at, id, .InputDone(aesy.core.Input { ack: false, ..i.clone() }), mut queue) }
+            return
+        }
+        .Clipboard { text, at: when } => { if when == 0 || when > d.copied_at { d.put_clipboard(at, text) }; return }
+        .PlayersAsk => { let _ = d.core.send(at, id, .Players(d.desk.players.players()), mut queue); return }
+        .PlayerAsk(name) => { if d.desk.players.player(name, at.mono) is .Some(p) { let _ = d.core.send(at, id, .Player(p), mut queue) }; return }
+        .PlayerDo { player, control } => { let _ = d.desk.players.act(mut d.desk.bus, player, control, at.mono); return }
+        .SinksAsk => { let _ = d.core.send(at, id, .Sinks(d.sinks()), mut queue); return }
+        .SinkSet(change) => { d.set_sink(change); return }
+        .Find => d.ring(at),
+        .Battery(b) => if d.remote_at(id) is .Some(i) {
+            let before = d.remotes[i].battery
+            d.remember(i, message)
+            d.notify_battery(at, id, before, b)
+        },
+        _ => if d.remote_at(id) is .Some(i) { d.remember(i, message) },
+    }
+    d.notify_packet(at, id, message)
+    d.publish_packet(at, id, message)
+}
+
+fn Daemon.remember(mut d: Daemon, i: u64, message: aesy.core.Message) {
+    match message {
+        .Battery(b) => d.remotes[i].battery = .Some(b),
+        .Notice(n) => {
+            d.remotes[i].notices.retain { old => old.id != n.id }
+            if d.remotes[i].notices.len() >= MAX_NOTICES { let _ = d.remotes[i].notices.remove(0) ?? n.clone() }
+            d.remotes[i].notices.push(n.clone())
+        }
+        .NoticeGone(id) => d.remotes[i].notices.retain { old => old.id != id },
+        .Players(names) => {
+            d.remotes[i].players.retain { p => names.contains(p.name) }
+            let known = [p.name.clone() for p in d.remotes[i].players]
+            for name in names { if !known.contains(name) { d.remotes[i].players.push(aesy.core.Player { name: name.clone() }) } }
+        }
+        .Player(p) => for k in 0..d.remotes[i].players.len() { if d.remotes[i].players[k].name == p.name { merge(mut d.remotes[i].players[k], p) } },
+        _ => {}
+    }
+}
+
+fn keep<T: std.Clone>(mut into: Option<T>, fresh: Option<T>) { if fresh is .Some(_) { into = fresh.clone() } }
+
+/// Un `Player` ajeno es un cambio parcial.
+fn merge(mut into: aesy.core.Player, p: aesy.core.Player) {
+    keep(mut into.title, p.title)
+    keep(mut into.artist, p.artist)
+    keep(mut into.album, p.album)
+    keep(mut into.playing, p.playing)
+    keep(mut into.can_play, p.can_play)
+    keep(mut into.can_pause, p.can_pause)
+    keep(mut into.can_next, p.can_next)
+    keep(mut into.can_previous, p.can_previous)
+    keep(mut into.can_seek, p.can_seek)
+    keep(mut into.position, p.position)
+    keep(mut into.length, p.length)
+    keep(mut into.volume, p.volume)
+    keep(mut into.shuffle, p.shuffle)
+    keep(mut into.repeat, p.repeat)
+}
+
+/// Todo lo recordado, como si llegara recién.
+fn Daemon.replay(d: Daemon) -> Vec<(str, aesy.core.Message)> {
+    let out: Vec<(str, aesy.core.Message)> = []
+    for r in d.remotes {
+        if r.battery is .Some(b) { out.push((r.id.clone(), .Battery(b))) }
+        for n in r.notices { out.push((r.id.clone(), .Notice(n.clone()))) }
+        if !r.players.is_empty() { out.push((r.id.clone(), .Players([p.name.clone() for p in r.players]))) }
+        for p in r.players { out.push((r.id.clone(), .Player(p.clone()))) }
+    }
+    out
+}
+
+fn Daemon.ring(mut d: Daemon, at: aesy.core.Now) {
+    let _ = d.desk.sound.play("Aesy", aesy.pulse.chime(), true)
+    d.ring_until = .Some(at.mono + RING_MS)
+}
+
+fn Daemon.hush(mut d: Daemon) {
+    d.desk.sound.hush()
+    d.ring_until = .None
+    d.unshow("ring")
+}
+
+priv fn read_line(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read_regular_bounded_nofollow(path, 4096)).ok()?
+    .Some((try bytes.to_str()).ok()?.trim())
+}
+
+/// La primera batería del equipo. Las de un mouse o un teclado se marcan con `scope`.
+fn read_battery(base: str) -> Option<aesy.core.Battery> needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(base) ?? [] {
+        let dir = "$base/${entry.name}"
+        if read_line("$dir/type") != .Some("Battery") || read_line("$dir/scope") == .Some("Device") { continue }
+        let percent = std.num.parse_u64(read_line("$dir/capacity") ?? "") ?? { continue }
+        let charging = read_line("$dir/status") != .Some("Discharging")
+        return .Some(aesy.core.Battery { percent: .Some(std.num.min(percent, 100)), charging, low: percent <= LOW && !charging })
+    }
+    .None
+}
+
+fn Daemon.tick_remote(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    if d.ring_until is .Some(end) && at.mono >= end { d.hush() }
+    if at.mono < d.battery_at { return }
+    d.battery_at = at.mono + BATTERY_MS
+    // `AESY_POWER` es para las pruebas.
+    let fresh = read_battery(std.sys.Env.var("AESY_POWER") ?? "/sys/class/power_supply")
+    if fresh == d.battery { return }
+    d.battery = fresh
+    if fresh is .Some(b) { d.tell_all(at, .Battery(b), mut queue) }
+}

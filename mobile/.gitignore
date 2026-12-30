@@ -1,0 +1,7 @@
+/android/
+/node_modules/
+/workspace.blood
+/*.csv
+/*.log
+/*.png
+modules/aesy/android/src/main/jniLibs/

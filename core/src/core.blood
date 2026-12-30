@@ -19,6 +19,8 @@ pub struct Me {
 @derive(Copy, Eq, Show)
 pub enum Why {
     Timeout
+    /// LI-3: le dejó el lugar a otro.
+    Crowded
     TooLong
     BadIdentity
     /// ID-1: el ID no es el mismo en todos los pasos.
@@ -166,8 +168,9 @@ priv fn Core.paired_at(c: Core, l: Link) -> Option<u64> {
     .Some(i)
 }
 
-/// LI-3: cuenta todo lo que todavía no demostró ser un equipo emparejado.
-priv fn Core.has_room(c: Core, host: str) -> bool {
+/// LI-3: cuenta todo lo que todavía no demostró ser un equipo emparejado. Si no entra uno más, le deja el lugar el
+/// desconocido más viejo que ya saludó y no se está emparejando: quedarse callado no puede dejar afuera a los demás.
+priv fn Core.make_room(mut c: Core, host: str, mut out: Vec<Action>) -> bool {
     let all: u64 = 0
     let same: u64 = 0
     for l in c.links {
@@ -175,7 +178,15 @@ priv fn Core.has_room(c: Core, host: str) -> bool {
         all += 1
         if l.host == host { same += 1 }
     }
-    all < MAX_GUESTS && same < MAX_GUESTS_PER_HOST
+    if all < MAX_GUESTS && same < MAX_GUESTS_PER_HOST { return true }
+    for i in 0..c.links.len() {
+        let l = c.links[i]
+        if l.stage != .Open || l.pairing != .Idle || c.paired_at(l) is .Some(_) { continue }
+        if same >= MAX_GUESTS_PER_HOST && l.host != host { continue }
+        c.drop(i, .Crowded, mut out)
+        return true
+    }
+    false
 }
 
 priv fn Core.add(mut c: Core, now: Now, host: str, stage: Stage, move peer: Peer) -> u64 {
@@ -195,14 +206,14 @@ pub fn Core.announced(mut c: Core, now: Now, host: str, datagram: [u8], mut out:
     let line = if datagram.len > 0 && datagram[datagram.len - 1] == '\n' { datagram[..datagram.len - 1] } else { datagram }
     let .Some(peer) = parse_identity(line) else { return }
     let .Some(port) = peer.port else { return }
-    if peer.id == c.me.id || !c.claimed.admit(peer.id, now) || !c.has_room(host) { return }
+    if peer.id == c.me.id || !c.claimed.admit(peer.id, now) || !c.make_room(host, mut out) { return }
     let link = c.add(now, host, .Dialing, move peer)
     out.push(.Dial { link, host: host.clone(), port })
 }
 
 /// `None` si no se atiende: quien llama cierra el socket sin leer nada.
-pub fn Core.accepted(mut c: Core, now: Now, host: str) -> Option<u64> {
-    if !c.called.admit(host, now) || !c.has_room(host) { return .None }
+pub fn Core.accepted(mut c: Core, now: Now, host: str, mut out: Vec<Action>) -> Option<u64> {
+    if !c.called.admit(host, now) || !c.make_room(host, mut out) { return .None }
     .Some(c.add(now, host, .Hello, Peer { id: "", name: "", kind: "", accepts: [] }))
 }
 

@@ -3,8 +3,17 @@ namespace aesy.daemon
 // Variables que se leen: AESY_STATE (carpeta del estado) y AESY_NAME (nombre visible).
 
 /// Lo que este equipo entiende y lo que manda. Una función aparece acá recién cuando anda.
-priv const ACCEPTS: [str; 6] = [aesy.core.FILES_PLUS, "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request", "aesy.beat"]
-priv const SENDS: [str; 5] = ["kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request", "aesy.beat"]
+priv const ACCEPTS: [str; 13] = [
+    aesy.core.FILES_PLUS, "aesy.beat", "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request"
+    "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.notification", "kdeconnect.mousepad.request", "kdeconnect.mpris"
+    "kdeconnect.mpris.request", "kdeconnect.systemvolume.request"
+]
+priv const SENDS: [str; 16] = [
+    aesy.core.FILES_PLUS, "aesy.beat", "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request"
+    "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.notification.request", "kdeconnect.notification.reply"
+    "kdeconnect.notification.action", "kdeconnect.mousepad.echo", "kdeconnect.mousepad.keyboardstate", "kdeconnect.mpris"
+    "kdeconnect.mpris.request", "kdeconnect.systemvolume"
+]
 
 /// Desde 1716. Si KDE Connect está abierto, conviven: usa el puerto siguiente.
 priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { Setup } {
@@ -44,6 +53,11 @@ priv fn own_uid() -> u32 needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoE
     uid
 }
 
+priv fn in_spanish() -> bool needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] { if std.sys.Env.var(name) is .Some(v) && !v.is_empty() { return v.starts_with("es") } }
+    false
+}
+
 priv fn kind() -> str needs { std.sys.Fs } {
     if std.sys.Fs.exists("/sys/class/power_supply/BAT0") ?? false { "laptop" } else { "desktop" }
 }
@@ -74,19 +88,23 @@ fn start() -> Daemon needs { World } fails { std.sys.IoError, std.Malformed, aes
     let port = std.sys.Net.local_port(listener)?
     let name = std.sys.Env.var("AESY_NAME") ?? std.sys.Env.hostname() ?? "Aesy"
     log("Escucho en el puerto $port.")
+    let accepts: Vec<str> = [x.clone() for x in ACCEPTS]
+    // `AESY_ACCEPTS` es para las pruebas: con más tipos, un daemon hace de teléfono.
+    for x in std.text.split(std.sys.Env.var("AESY_ACCEPTS") ?? "", ",") { if !x.is_empty() { accepts.push(x.clone()) } }
     let me = aesy.core.Me {
         id, name: aesy.core.clean_line(name, 32), kind: kind(), port
         spki: aesy.tls.cert_spki(identity.cert()?)?
-        accepts: [x.clone() for x in ACCEPTS], sends: [x.clone() for x in SENDS]
+        accepts, sends: [x.clone() for x in SENDS]
     }
     Daemon {
         dir, uid, identity, core: aesy.core.Core.new(move me, move devices), poller, listener, udp, ipc
-        conns: Vec.new_linear<Conn>(), clients: Vec.new_linear<Client>(), transfers: Vec.new_linear<Transfer>(), downloads: downloads_dir()?
+        conns: Vec.new_linear<Conn>(), clients: Vec.new_linear<Client>(), transfers: Vec.new_linear<Transfer>(), downloads: downloads_dir()?, desk: Desk.new(uid), hosts: load_hosts(dir), spanish: in_spanish()
     }
 }
 
 fn Daemon.stop(move d: Daemon) needs { World } {
-    let Daemon { identity, poller, listener, udp, ipc, conns, clients, transfers, .. } = move d
+    let Daemon { identity, poller, listener, udp, ipc, conns, clients, transfers, desk, .. } = move d
+    desk.free(mut poller)
     transfers.drain_with { move t => t.free(mut poller) }
     conns.drain_with { move c => { let Conn { wire, .. } = move c; wire.free(mut poller) } }
     clients.drain_with { move c => { let Client { wire, .. } = move c; wire.free(mut poller) } }
@@ -111,7 +129,7 @@ priv fn serve() needs { World } fails { std.sys.IoError, std.Malformed, aesy.tls
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys } {
+    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys, aesy.wayland.Sys, Disk } {
         try { serve()?; 0 } catch {
             Setup.NoHome => stopped("falta la variable HOME"),
             Setup.NoRuntime => stopped("falta XDG_RUNTIME_DIR"),

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aesy_app_name">Aesy</string>
+    <string name="aesy_channel_service">Aesy connection</string>
+    <string name="aesy_channel_ping">Ping</string>
+    <string name="aesy_channel_alarm">Find phone</string>
+    <string name="aesy_channel_share">Shared text and links</string>
+    <string name="aesy_channel_files">File transfers</string>
+    <string name="aesy_status_starting">Starting…</string>
+    <string name="aesy_status_no_devices">No devices connected</string>
+    <string name="aesy_status_connected">Connected to %1$s</string>
+    <string name="aesy_ping_default">Ping received</string>
+    <string name="aesy_alarm_title">Finding this phone</string>
+    <string name="aesy_alarm_text">Tap to stop the alarm</string>
+    <string name="aesy_alarm_stop">Stop</string>
+    <string name="aesy_share_copy">Copy</string>
+    <string name="aesy_share_open">Open</string>
+    <string name="aesy_share_received_text">Text received</string>
+    <string name="aesy_share_received_link">Link received</string>
+    <string name="aesy_share_choose_device">Send to device</string>
+    <string name="aesy_share_no_device">No paired device connected</string>
+    <string name="aesy_share_too_many">Too many items (limit 1000)</string>
+    <string name="aesy_transfer_cancel">Cancel</string>
+    <string name="aesy_transfer_receiving">Receiving %1$s</string>
+    <string name="aesy_transfer_sending">Sending %1$s</string>
+    <string name="aesy_transfer_done">Completed: %1$s</string>
+    <string name="aesy_transfer_failed">Failed: %1$s</string>
+</resources>

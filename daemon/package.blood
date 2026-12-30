@@ -4,9 +4,14 @@ Package {
     name: "aesy.daemon"
     entry: "aesy.daemon.main"
     caps: [.Net, .Fs, .Env, .Stdio, .Clock, .Random, .Process]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["fallocate"] }
     deps: [
         Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }
         Dep { name: "aesy.tls", source: .Path { path: "../native/tls" }, caps: [], allow_ffi: true }
+        Dep { name: "aesy.wayland", source: .Path { path: "../native/wayland" }, caps: [], allow_ffi: true }
+        Dep { name: "aesy.dbus", source: .Path { path: "../linux/dbus" }, caps: [] }
+        Dep { name: "aesy.mpris", source: .Path { path: "../linux/mpris" }, caps: [] }
+        Dep { name: "aesy.notify", source: .Path { path: "../linux/notify" }, caps: [] }
+        Dep { name: "aesy.pulse", source: .Path { path: "../linux/pulse" }, caps: [] }
     ]
 }

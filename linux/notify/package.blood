@@ -1,0 +1,9 @@
+/// Cliente de notificaciones del escritorio (org.freedesktop.Notifications) sobre aesy.dbus, sin E/S.
+Package {
+    name: "aesy.notify"
+    caps: []
+    deps: [
+        Dep { name: "aesy.dbus", source: .Path { path: "../dbus" }, caps: [] },
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

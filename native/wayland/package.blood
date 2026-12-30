@@ -1,0 +1,16 @@
+/// Puntero, teclado y portapapeles de Wayland. Es el único paquete que enlaza `libwayland-client`.
+Package {
+    name: "aesy.wayland"
+    caps: []
+    ffi: Ffi {
+        symbols: ["aesy_wl_*"]
+        linux: Link {
+            c_sources: [
+                "aesy_wayland.c", "keyboard.c", "clipboard.c", "generated/ext-data-control-v1.c", "generated/virtual-keyboard-unstable-v1.c"
+                "generated/wlr-data-control-unstable-v1.c", "generated/wlr-virtual-pointer-unstable-v1.c"
+            ]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"]
+            libs: ["wayland-client", "xkbcommon", "m"]
+        }
+    }
+}

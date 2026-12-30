@@ -1,0 +1,242 @@
+namespace aesy.daemon
+
+// Lo que este lado toca del escritorio: el bus de la sesión, el sonido y el asiento de Wayland. Cada uno puede
+// faltar o cortarse. El daemon sigue sin él y lo vuelve a buscar.
+
+priv const BUS: u64 = 0
+priv const SOUND: u64 = 1
+priv const SEAT: u64 = 2
+priv const RETRY_MS: u64 = 5000
+
+linear struct Desk {
+    /// Vacíos o con uno solo, como `Wire.tls`.
+    bus_wire: Vec<Wire>
+    bus: aesy.dbus.Bus
+    players: aesy.mpris.Mpris
+    notes: aesy.notify.Notify
+    sound_wire: Vec<Wire>
+    sound: aesy.pulse.Pulse
+    seat: Vec<aesy.wayland.Seat>
+    /// Se le pidió algo al asiento en esta vuelta.
+    seat_busy: bool = false
+    retry_at: u64 = 0
+}
+
+fn Desk.new(uid: u32) -> Desk {
+    Desk {
+        bus_wire: Vec.new_linear<Wire>(), bus: aesy.dbus.Bus.new(uid), players: aesy.mpris.Mpris.new(), notes: aesy.notify.Notify.new()
+        sound_wire: Vec.new_linear<Wire>(), sound: aesy.pulse.Pulse.new([], ""), seat: Vec.new_linear<aesy.wayland.Seat>()
+    }
+}
+
+fn Desk.free(move k: Desk, mut poller: std.sys.Poller) needs { World } {
+    let Desk { bus_wire, sound_wire, seat, .. } = move k
+    bus_wire.drain_with { move w => w.free(mut poller) }
+    sound_wire.drain_with { move w => w.free(mut poller) }
+    seat.drain_with { move s => { let _ = try std.sys.Poll.deregister(mut poller, s.fd()); s.free() } }
+}
+
+priv fn runtime(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/$name" }
+
+priv fn bus_path() -> str needs { std.sys.Env } {
+    for address in std.text.split(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", ";") {
+        if !address.starts_with("unix:path=") { continue }
+        return std.text.split(address[10..].clone(), ",")[0].clone()
+    }
+    runtime("bus")
+}
+
+priv fn Daemon.plug(mut d: Daemon, path: str, no: u64) -> Wire needs { World } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    // Si falla, la primera lectura esperaría: mejor quedarse sin esto.
+    if move (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) { std.sys.Net.close_quiet(move fd); fail e }
+    Wire.open(mut d.poller, move fd, no * KINDS + SIDE, false)?
+}
+
+priv fn Daemon.open_seat(mut d: Daemon) needs { World } fails { aesy.wayland.Failure, std.sys.IoError } {
+    let seat = aesy.wayland.Seat.open()?
+    errdefer aesy.wayland.Seat.free(move seat)
+    std.sys.Poll.register(mut d.poller, seat.fd(), std.sys.Token { raw: SEAT * KINDS + SIDE }, interest(false))?
+    d.desk.seat.push_linear(move seat)
+}
+
+fn Daemon.tick_desk(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    if at.mono < d.desk.retry_at { return }
+    d.desk.retry_at = at.mono + RETRY_MS
+    if d.desk.bus_wire.is_empty_linear() && move (try d.plug(bus_path(), BUS)) is .Ok(wire) {
+        d.desk.bus_wire.push_linear(move wire)
+        d.desk.bus = aesy.dbus.Bus.new(d.uid)
+        d.desk.players = aesy.mpris.Mpris.new()
+        d.desk.players.start(mut d.desk.bus)
+        d.desk.notes = aesy.notify.Notify.new()
+        d.desk.notes.start(mut d.desk.bus)
+        // Lo mostrado por la conexión anterior ya no responde. Un pedido de emparejar no puede perderse.
+        d.shown.clear()
+        d.notify_pairing(at)
+    }
+    if d.desk.sound_wire.is_empty_linear() && move (try d.plug(runtime("pulse/native"), SOUND)) is .Ok(wire) {
+        d.desk.sound_wire.push_linear(move wire)
+        let home = std.sys.Env.var("HOME") ?? ""
+        let cookie = std.sys.Fs.read_regular_bounded_nofollow("${std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"}/pulse/cookie", 256) ?? std.bytes.Bytes.zeroed(256)
+        d.desk.sound = aesy.pulse.Pulse.new(cookie, "Aesy")
+    }
+    if d.desk.seat.is_empty_linear() && std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_) { try { d.open_seat()? } catch { _ => {} } }
+}
+
+fn Daemon.drop_seat(mut d: Daemon) needs { World } {
+    let seat = d.desk.seat.pop_linear() ?? return
+    let _ = try std.sys.Poll.deregister(mut d.poller, seat.fd())
+    seat.free()
+}
+
+fn Daemon.drop_bus(mut d: Daemon) needs { World } {
+    let wire = d.desk.bus_wire.pop_linear() ?? return
+    wire.free(mut d.poller)
+}
+
+fn Daemon.drop_sound(mut d: Daemon) needs { World } {
+    let wire = d.desk.sound_wire.pop_linear() ?? return
+    wire.free(mut d.poller)
+}
+
+/// Una vez por vuelta sale todo lo que se fue pidiendo.
+fn Daemon.settle(mut d: Daemon) needs { World } {
+    if !d.desk.bus_wire.is_empty_linear() {
+        let out = d.desk.bus.take()
+        try {
+            if !out.is_empty() { d.desk.bus_wire[0].push(out)? }
+            d.desk.bus_wire[0].flush(mut d.poller)?
+        } catch { _ => d.drop_bus() }
+    }
+    if !d.desk.sound_wire.is_empty_linear() {
+        let out = d.desk.sound.take()
+        try {
+            if !out.is_empty() { d.desk.sound_wire[0].push(out)? }
+            d.desk.sound_wire[0].flush(mut d.poller)?
+        } catch { _ => d.drop_sound() }
+    }
+    if d.desk.seat_busy {
+        d.desk.seat_busy = false
+        if !d.desk.seat.is_empty_linear() && (try d.desk.seat[0].dispatch()) is .Err(_) { d.drop_seat() }
+    }
+}
+
+fn Daemon.side_ready(mut d: Daemon, no: u64, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    match no {
+        BUS => if !d.desk.bus_wire.is_empty_linear() { d.bus_ready(event, at, mut queue) },
+        SOUND => if !d.desk.sound_wire.is_empty_linear() { d.sound_ready(event, at, mut queue) },
+        _ => if !d.desk.seat.is_empty_linear() { d.seat_ready(at, mut queue) },
+    }
+}
+
+priv fn Daemon.bus_ready(mut d: Daemon, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let inbox: Vec<aesy.dbus.Message> = []
+    try {
+        let fresh = std.bytes.Bytes.new()
+        if event.writable { d.desk.bus_wire[0].flush(mut d.poller)? }
+        if event.readable { d.desk.bus_wire[0].receive(mut fresh)? }
+        d.desk.bus.feed(fresh, mut inbox)?
+    } catch { _ => { d.drop_bus(); return } }
+    let changes: Vec<aesy.mpris.Event> = []
+    let touched: Vec<aesy.notify.Event> = []
+    for m in inbox {
+        // Las dos bibliotecas miran `NameOwnerChanged`: ninguna se lo saca a la otra.
+        let _ = d.desk.players.feed(mut d.desk.bus, m, at.mono, mut changes)
+        let _ = d.desk.notes.feed(mut d.desk.bus, m, mut touched)
+    }
+    for event in touched { d.note_event(at, event, mut queue) }
+    for change in changes {
+        match change {
+            .Players(names) => d.tell_all(at, .Players(names.clone()), mut queue),
+            // Va el estado entero: con cambios sueltos, el teléfono no sabría a qué momento corresponde la posición.
+            .Changed(p) => if d.desk.players.player(p.name, at.mono) is .Some(whole) { d.tell_all(at, .Player(whole), mut queue) },
+        }
+    }
+}
+
+priv fn Daemon.sound_ready(mut d: Daemon, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let events: Vec<aesy.pulse.Event> = []
+    try {
+        let fresh = std.bytes.Bytes.new()
+        if event.writable { d.desk.sound_wire[0].flush(mut d.poller)? }
+        if event.readable { d.desk.sound_wire[0].receive(mut fresh)? }
+        d.desk.sound.feed(fresh, mut events)?
+    } catch { _ => { d.drop_sound(); return } }
+    if !events.is_empty() { d.share_volume(at, mut queue) }
+}
+
+fn Daemon.sinks(d: Daemon) -> Vec<aesy.core.Sink> {
+    [aesy.core.Sink { name: s.name.clone(), label: s.label.clone(), volume: s.volume, max: 65536, muted: s.muted, active: s.is_default } for s in d.desk.sound.sinks()]
+}
+
+/// Si las salidas son las mismas, solo lo que cambió: reemplazar la lista le mueve la barra a quien la está arrastrando.
+priv fn Daemon.share_volume(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let fresh = d.sinks()
+    let same = fresh.len() == d.sinks_told.len() && [s.name.clone() for s in fresh] == [s.name.clone() for s in d.sinks_told]
+    if !same { d.tell_all(at, .Sinks(fresh.clone()), mut queue) } else {
+        for i in 0..fresh.len() {
+            if fresh[i] == d.sinks_told[i] { continue }
+            let change = aesy.core.SinkChange { name: fresh[i].name.clone(), volume: .Some(fresh[i].volume), muted: .Some(fresh[i].muted), active: fresh[i].active }
+            d.tell_all(at, .Sink(change), mut queue)
+        }
+    }
+    d.sinks_told = fresh
+}
+
+fn Daemon.set_sink(mut d: Daemon, change: aesy.core.SinkChange) {
+    if change.volume is .Some(v) { let _ = d.desk.sound.set_volume(change.name, std.num.min(v, 98304)) }
+    if change.muted is .Some(on) { let _ = d.desk.sound.set_muted(change.name, on) }
+    if change.active { let _ = d.desk.sound.set_default(change.name) }
+}
+
+priv fn Daemon.seat_ready(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    if (try d.desk.seat[0].dispatch()) is .Err(_) { d.drop_seat(); return }
+    let .Ok(.Some(text)) = (try d.desk.seat[0].copied()) else { return }
+    if text == d.copied { return }
+    d.copied = text
+    d.copied_at = at.wall
+    d.tell_all(at, .Clipboard { text: d.copied.clone(), at: 0 }, mut queue)
+}
+
+fn Daemon.put_clipboard(mut d: Daemon, at: aesy.core.Now, text: str) needs { World } {
+    if d.desk.seat.is_empty_linear() || text == d.copied { return }
+    if (try d.desk.seat[0].offer(text)) is .Ok(_) { d.copied = text.clone(); d.copied_at = at.wall; d.desk.seat_busy = true }
+}
+
+/// La tabla de `specialKey`, en códigos evdev. El 3 no se usa.
+priv const SPECIAL: [u32; 33] = [
+    0, 14, 15, 0, 105, 103, 106, 108, 104, 109, 102, 107, 28, 111, 1, 99, 70, 29, 56, 42, 125
+    59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88
+]
+
+/// `false` si el escritorio no lo aceptó.
+fn Daemon.play_input(mut d: Daemon, input: aesy.core.Input) -> bool needs { World } {
+    if d.desk.seat.is_empty_linear() { return false }
+    d.desk.seat_busy = true
+    let mods = (if input.shift { aesy.wayland.SHIFT } else { 0 }) | (if input.ctrl { aesy.wayland.CTRL } else { 0 })
+        | (if input.alt { aesy.wayland.ALT } else { 0 }) | (if input.meta { aesy.wayland.META } else { 0 })
+    let done = try {
+        match input.gesture {
+            .Move { dx, dy } => d.desk.seat[0].move_by(dx, dy)?,
+            // En KDE Connect, positivo es hacia arriba. En Wayland, hacia abajo.
+            .Scroll { dx, dy } => d.desk.seat[0].scroll(dx, -dy)?,
+            .Click(.Left) => d.press(aesy.wayland.LEFT, 1)?,
+            .Click(.Double) => d.press(aesy.wayland.LEFT, 2)?,
+            .Click(.Middle) => d.press(aesy.wayland.MIDDLE, 1)?,
+            .Click(.Right) => d.press(aesy.wayland.RIGHT, 1)?,
+            .Click(.Hold) => d.desk.seat[0].button(aesy.wayland.LEFT, true)?,
+            .Click(.Release) => d.desk.seat[0].button(aesy.wayland.LEFT, false)?,
+            .Text(text) => d.desk.seat[0].write(text, mods)?,
+            .Special(n) => if SPECIAL[n] != 0 { d.desk.seat[0].key(SPECIAL[n], mods)? },
+        }
+    }
+    if done is .Err(.Closed) { d.drop_seat() }
+    done is .Ok(_)
+}
+
+priv fn Daemon.press(mut d: Daemon, button: u32, times: u64) needs { aesy.wayland.Sys } fails { aesy.wayland.Failure } {
+    for _ in 0..times {
+        d.desk.seat[0].button(button, true)?
+        d.desk.seat[0].button(button, false)?
+    }
+}
