@@ -1,11 +1,19 @@
 # Changelog
 
-## Unreleased · *Sin publicar*
+## 0.1.1 · 2026-12-30
 
-- Two PCs with the published packages pair but do not find each other again after disconnecting, on systems with OpenSSL 3.2 or
-  later. *Dos PCs con los paquetes publicados se emparejan pero no vuelven a unirse.*
+Two network fixes in the PC program. The phone app is the same. *Dos arreglos de red en el programa de la PC. La app del
+teléfono es la misma.*
+
+- With the 0.1.0 packages on OpenSSL 3.2 or later, two PCs paired but could not send files or connect again. Files did not
+  reach KDE Connect on another PC either. *Con los paquetes de la 0.1.0, dos PCs se emparejaban pero no podían mandarse archivos
+  ni volver a unirse. Al KDE Connect de otra PC tampoco le llegaban.*
 - With Tailscale on both and another paired device missing, the connection moved between the two networks every 30 seconds. Now it
   stays on the local one. *Con Tailscale y otro equipo emparejado ausente, la conexión saltaba de una red a otra.*
+
+Known limit: if Aesy and KDE Connect on another PC call each other at the same moment the first time, both connections close.
+Search again and they meet. *Límite conocido: si Aesy y el KDE Connect de otra PC se llaman a la vez la primera vez, se cortan las
+dos conexiones. Buscando de nuevo se encuentran.*
 
 ## 0.1.0 · 2026-12-30
 

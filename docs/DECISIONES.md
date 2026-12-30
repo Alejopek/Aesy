@@ -377,7 +377,8 @@ técnica sigue en español.
 
 ## 2026-12-30 · Dos fallas de la 0.1.0
 
-**El certificado comprimido.** Dos PCs con el paquete publicado se emparejaban y después no volvían a unirse. El shim apagaba la
+**El certificado comprimido.** Dos PCs con el paquete publicado se emparejaban y después no volvían a unirse ni se pasaban
+archivos, y al KDE Connect de otra PC tampoco le llegaban. El shim apagaba la
 compresión de certificados con un `#ifdef`: en el Ubuntu donde se compila, con OpenSSL 3.0, la opción no existe y se salteaba sin
 decir nada; en una PC con 3.2 o más, el certificado viaja comprimido, `check_wire` no lo ve y se corta como si fuera otro. Con el
 teléfono no pasa. Falló cerrado: rechazaba al bueno. Ahora los dos valores se definen si faltan. Se escapó porque las pruebas de

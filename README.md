@@ -56,12 +56,12 @@ Install it on both sides. Every file is on the [releases page](https://github.co
 
 | System | |
 |---|---|
-| **Android 9 or later** (arm64) | `Aesy-0.1.0-arm64.apk` |
+| **Android 9 or later** (arm64) | `Aesy-0.1.1-arm64.apk` |
 | **Arch Linux** | `yay -S aesy-bin` |
-| **Debian 13, Ubuntu 24.04** or later | `sudo apt install ./aesy_0.1.0_amd64.deb` |
-| **Fedora 40** or later | `sudo dnf install ./aesy-0.1.0-1.x86_64.rpm` |
-| **Any other** with systemd, glibc 2.39 and OpenSSL 3 | `Aesy-0.1.0-x86_64.AppImage` |
-| **Just the binaries**, for any folder | `aesy-0.1.0-linux-x86_64.tar.gz` |
+| **Debian 13, Ubuntu 24.04** or later | `sudo apt install ./aesy_0.1.1_amd64.deb` |
+| **Fedora 40** or later | `sudo dnf install ./aesy-0.1.1-1.x86_64.rpm` |
+| **Any other** with systemd, glibc 2.39 and OpenSSL 3 | `Aesy-0.1.1-x86_64.AppImage` |
+| **Just the binaries**, for any folder | `aesy-0.1.1-linux-x86_64.tar.gz` |
 
 You need Wayland and a graphics card with Vulkan or OpenGL. The touchpad, the keyboard and the clipboard ask the
 compositor for protocols that Hyprland, Sway, niri and others have, and GNOME does not. So far it has only been used on Hyprland.
