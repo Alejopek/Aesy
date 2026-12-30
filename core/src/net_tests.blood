@@ -77,7 +77,7 @@ fn Net.run(mut n: Net, who: u64, move actions: Vec<Action>) {
                 n.run(who, move more)
             }
             .Save => n.saved[who] = n.nodes[who].save(),
-            .Changed | .PairingEnded { .. } | .Deliver { .. } => {}
+            .Changed | .PairingEnded { .. } | .Blocked { .. } | .Deliver { .. } => {}
         }
     }
 }

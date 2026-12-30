@@ -1,0 +1,118 @@
+namespace aesy.dbus
+
+fn gen_scalar(mut t: std.Tape) -> Value {
+    match t.pick(10) {
+        0 => .Byte(t.uint_span(0, 255).to_u8()),
+        1 => .Bool(t.bool()),
+        2 => .I16(t.uint_span(0, 65535).to_i16()),
+        3 => .U16(t.uint_span(0, 65535).to_u16()),
+        4 => .I32(t.uint_span(0, 4294967295).to_i32()),
+        5 => .U32(t.uint_span(0, 4294967295).to_u32()),
+        6 => .I64(t.draw<i64>()),
+        7 => .U64(t.draw<u64>()),
+        8 => .Str(t.ascii(20)),
+        _ => .Path("/a/${t.pick(1000)}"),
+    }
+}
+
+fn gen_value(mut t: std.Tape, depth: u64) -> Value {
+    if depth >= 4 { return gen_scalar(mut t) }
+    match t.pick(14) {
+        0 => gen_scalar(mut t),
+        1 => {
+            let n = t.pick(4)
+            let items: Vec<Value> = []
+            for _ in 0..n { items.push(.U32(t.uint_span(0, 100000).to_u32())) }
+            .Array { of: "u", items }
+        },
+        2 => {
+            let n = t.pick(4)
+            let items: Vec<Value> = []
+            for _ in 0..n { items.push(.Str(t.ascii(10))) }
+            .Array { of: "s", items }
+        },
+        3 => {
+            let n = t.pick(3)
+            let entries: Vec<(str, Value)> = []
+            for i in 0..n {
+                entries.push(("k$i", gen_value(mut t, depth + 1)))
+            }
+            dict_sv(move entries)
+        },
+        4 => {
+            .Struct([gen_scalar(mut t), gen_value(mut t, depth + 1)])
+        },
+        5 => {
+            variant(gen_value(mut t, depth + 1))
+        },
+        6 => {
+            let n = t.pick(3)
+            let items: Vec<Value> = []
+            for _ in 0..n { items.push(.Struct([.I32(t.pick(100).to_i32()), .Byte(t.pick(255).to_u8())])) }
+            .Array { of: "(iy)", items }
+        },
+        _ => gen_scalar(mut t),
+    }
+}
+
+test "ida y vuelta con valores al azar" {
+    verify.property(seed: 1337, trials: 300) { mut t =>
+        let body: Vec<Value> = []
+        let count = t.pick(6)
+        for _ in 0..count {
+            body.push(gen_value(mut t, 0))
+        }
+        let kind = match t.pick(4) {
+            0 => Kind.Call,
+            1 => Kind.Return,
+            2 => Kind.Error,
+            _ => Kind.Signal,
+        }
+        let msg = Message {
+            kind,
+            no_reply: t.bool(),
+            serial: t.uint_span(1, 100000).to_u32(),
+            reply_to: match kind {
+                .Return | .Error => .Some(t.uint_span(1, 100000).to_u32()),
+                _ => .None,
+            },
+            path: if kind is .Call | .Signal { "/org/aesy/Obj${t.pick(50)}" } else { "" },
+            interface: if kind is .Signal { "org.aesy.Iface" } else { "" },
+            member: if kind is .Call | .Signal { "M${t.pick(50)}" } else { "" },
+            error: if kind is .Error { "org.aesy.Err" } else { "" },
+            body,
+        }
+        let raw = encode_message(msg) catch { _ => return false }
+        let got = decode_message(raw.view_of()) catch { _ => return false }
+        got == msg
+    }
+}
+
+test "fuzz lector dbus" (seed: u64, mut t: std.Tape) {
+    let raw = if t.bool() {
+        t.bytes(256)
+    } else {
+        let m = Message {
+            kind: .Signal,
+            serial: 1,
+            path: "/a",
+            interface: "org.aesy.T",
+            member: "F",
+            body: [gen_value(mut t, 0)],
+        }
+        let enc = encode_message(m) catch { _ => return }
+        let buf = enc.into_vec()
+        let ops = t.pick(6)
+        for _ in 0..ops {
+            if buf.is_empty() { break }
+            let idx = t.pick(buf.len())
+            match t.pick(3) {
+                0 => buf[idx] = t.uint_span(0, 255).to_u8(),
+                1 => buf.truncate(idx),
+                _ => buf[idx] = 0,
+            }
+        }
+        buf
+    }
+    let _ = try decode_message(raw.view_of())
+}

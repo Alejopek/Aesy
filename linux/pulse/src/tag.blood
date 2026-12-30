@@ -1,0 +1,511 @@
+namespace aesy.pulse
+
+// Límites aplicados antes de reservar memoria o avanzar cursores.
+pub const MAX_PACKET: u64 = 1048576
+pub const MAX_SINKS: u64 = 256
+pub const MAX_CHANNELS: u64 = 32
+pub const MAX_STRING: u64 = 4096
+pub const MAX_PROPS: u64 = 1024
+pub const MAX_PORTS: u64 = 256
+pub const MAX_FORMATS: u64 = 256
+
+pub const COOKIE_LEN: u64 = 256
+pub const FRAME_HEADER_LEN: u64 = 20
+pub const CHANNEL_COMMAND: u32 = 0xffffffff
+pub const INVALID_INDEX: u32 = 0xffffffff
+
+// Versión del protocolo anunciada en PA_COMMAND_AUTH sin flags de SHM (0x80000000)
+// ni memfd (0x40000000). Fuente: /usr/include/pulse/version.h (PA_PROTOCOL_VERSION = 35).
+pub const PROTOCOL_VERSION: u32 = 35
+pub const MIN_PROTOCOL_VERSION: u32 = 8
+pub const VERSION_MASK: u32 = 0x0000ffff
+
+// Volumen de referencia de PulseAudio. Fuente: /usr/include/pulse/volume.h.
+pub const VOLUME_NORM: u64 = 65536
+pub const VOLUME_MAX: u64 = 98304 // 65536 * 3 / 2 (150 %)
+
+// Comandos del protocolo nativo. Fuente: src/pulsecore/native-common.h.
+pub const CMD_ERROR: u32 = 0
+pub const CMD_REPLY: u32 = 2
+pub const CMD_CREATE_PLAYBACK_STREAM: u32 = 3
+pub const CMD_DELETE_PLAYBACK_STREAM: u32 = 4
+pub const CMD_AUTH: u32 = 8
+pub const CMD_SET_CLIENT_NAME: u32 = 9
+pub const CMD_DRAIN_PLAYBACK_STREAM: u32 = 12
+pub const CMD_GET_SERVER_INFO: u32 = 20
+pub const CMD_GET_SINK_INFO_LIST: u32 = 22
+pub const CMD_SUBSCRIBE: u32 = 35
+pub const CMD_SET_SINK_VOLUME: u32 = 36
+pub const CMD_SET_SINK_MUTE: u32 = 39
+pub const CMD_SET_DEFAULT_SINK: u32 = 44
+pub const CMD_REQUEST: u32 = 61
+pub const CMD_PLAYBACK_STREAM_KILLED: u32 = 64
+pub const CMD_SUBSCRIBE_EVENT: u32 = 66
+
+// Parámetros de audio para reproducción corta. Fuente: /usr/include/pulse/sample.h y channelmap.h.
+pub const SAMPLE_S16LE: u8 = 3
+pub const CHANNEL_POS_MONO: u8 = 0
+pub const SAMPLE_RATE_HZ: u32 = 48000
+pub const MAX_PLAY_SAMPLES: u64 = 480000 // 10 s a 48000 Hz
+pub const MAX_REQUEST_PENDING: u64 = 262144 // 256 KiB pendientes como tope
+pub const AUDIO_CHUNK_BYTES: u64 = 16384
+
+// Máscaras y tipos de suscripción. Fuente: /usr/include/pulse/def.h.
+pub const SUB_MASK_SINK: u32 = 0x0001
+pub const SUB_MASK_SERVER: u32 = 0x0080
+pub const SUB_FACILITY_MASK: u32 = 0x000f
+pub const SUB_FACILITY_SINK: u32 = 0x0000
+pub const SUB_FACILITY_SERVER: u32 = 0x0007
+
+// Etiquetas de tagstruct. Fuente: src/pulsecore/tagstruct.h.
+pub const TAG_STRING: u8 = 't'
+pub const TAG_STRING_NULL: u8 = 'N'
+pub const TAG_U32: u8 = 'L'
+pub const TAG_U8: u8 = 'B'
+pub const TAG_U64: u8 = 'R'
+pub const TAG_S64: u8 = 'r'
+pub const TAG_SAMPLE_SPEC: u8 = 'a'
+pub const TAG_ARBITRARY: u8 = 'x'
+pub const TAG_BOOLEAN_TRUE: u8 = '1'
+pub const TAG_BOOLEAN_FALSE: u8 = '0'
+pub const TAG_TIMEVAL: u8 = 'T'
+pub const TAG_USEC: u8 = 'U'
+pub const TAG_CHANNEL_MAP: u8 = 'm'
+pub const TAG_CVOLUME: u8 = 'v'
+pub const TAG_PROPLIST: u8 = 'P'
+pub const TAG_VOLUME: u8 = 'V'
+pub const TAG_FORMAT_INFO: u8 = 'f'
+
+// Códigos de error habituales de PulseAudio.
+pub const PA_ERR_NOENTITY: u32 = 5
+
+@derive(Copy, Eq, Show)
+pub enum Broken {
+    FrameTooLarge { len: u64 }
+    BadChannel { channel: u32 }
+    UnexpectedTag { expected: u8, got: u8 }
+    Truncated
+    TooMany { limit: u64 }
+    InvalidUtf8
+    InvalidValue
+    MissingNull
+    UnsupportedVersion { version: u32 }
+    ServerError { code: u32 }
+    BadState
+    TrailingData
+}
+
+@derive(Copy, Eq, Show)
+struct SampleSpec {
+    format: u8
+    channels: u8
+    rate: u32
+}
+
+@derive(Copy, Eq, Show)
+struct Timeval {
+    sec: u32
+    usec: u32
+}
+
+@derive(Eq, Show)
+struct Prop {
+    key: str
+    value: Vec<u8>
+}
+
+struct TagWriter {
+    buf: Vec<u8>
+}
+
+fn TagWriter.new() -> TagWriter {
+    TagWriter { buf: [] }
+}
+
+fn TagWriter.with_capacity(cap: u64) -> TagWriter {
+    TagWriter { buf: Vec.with_capacity<u8>(cap) }
+}
+
+fn TagWriter.put_u8(mut w: TagWriter, v: u8) {
+    w.buf.push(TAG_U8)
+    w.buf.push(v)
+}
+
+fn TagWriter.put_u32(mut w: TagWriter, v: u32) {
+    w.buf.push(TAG_U32)
+    w.buf.push_u32_be(v)
+}
+
+fn TagWriter.put_u64(mut w: TagWriter, v: u64) {
+    w.buf.push(TAG_U64)
+    w.buf.push_u64_be(v)
+}
+
+fn TagWriter.put_s64(mut w: TagWriter, v: i64) {
+    w.buf.push(TAG_S64)
+    w.buf.push_u64_be(v.to_u64())
+}
+
+fn TagWriter.put_usec(mut w: TagWriter, v: u64) {
+    w.buf.push(TAG_USEC)
+    w.buf.push_u64_be(v)
+}
+
+fn TagWriter.put_volume(mut w: TagWriter, v: u32) {
+    w.buf.push(TAG_VOLUME)
+    w.buf.push_u32_be(v)
+}
+
+fn TagWriter.put_bool(mut w: TagWriter, v: bool) {
+    w.buf.push(if v { TAG_BOOLEAN_TRUE } else { TAG_BOOLEAN_FALSE })
+}
+
+fn TagWriter.put_str(mut w: TagWriter, s: str) {
+    w.buf.push(TAG_STRING)
+    w.buf.push_bytes(s)
+    w.buf.push(0)
+}
+
+fn TagWriter.put_str_opt(mut w: TagWriter, s: Option<str>) {
+    match s {
+        .Some(v) => w.put_str(v),
+        .None => w.buf.push(TAG_STRING_NULL),
+    }
+}
+
+fn TagWriter.put_arbitrary(mut w: TagWriter, data: [u8]) {
+    w.buf.push(TAG_ARBITRARY)
+    w.buf.push_u32_be(data.len().to_u32())
+    w.buf.push_bytes(data)
+}
+
+fn TagWriter.put_sample_spec(mut w: TagWriter, ss: SampleSpec) {
+    w.buf.push(TAG_SAMPLE_SPEC)
+    w.buf.push(ss.format)
+    w.buf.push(ss.channels)
+    w.buf.push_u32_be(ss.rate)
+}
+
+fn TagWriter.put_channel_map(mut w: TagWriter, map: [u8]) {
+    w.buf.push(TAG_CHANNEL_MAP)
+    w.buf.push(map.len().to_u8())
+    w.buf.push_bytes(map)
+}
+
+fn TagWriter.put_cvolume(mut w: TagWriter, vols: [u32]) {
+    w.buf.push(TAG_CVOLUME)
+    w.buf.push(vols.len().to_u8())
+    for v in vols {
+        w.buf.push_u32_be(v)
+    }
+}
+
+fn TagWriter.put_timeval(mut w: TagWriter, tv: Timeval) {
+    w.buf.push(TAG_TIMEVAL)
+    w.buf.push_u32_be(tv.sec)
+    w.buf.push_u32_be(tv.usec)
+}
+
+fn TagWriter.put_proplist(mut w: TagWriter, props: [Prop]) {
+    w.buf.push(TAG_PROPLIST)
+    for p in props {
+        w.put_str(p.key)
+        w.put_u32(p.value.len().to_u32())
+        w.put_arbitrary(p.value)
+    }
+    w.buf.push(TAG_STRING_NULL)
+}
+
+fn TagWriter.put_format_info(mut w: TagWriter, encoding: u8, props: [Prop]) {
+    w.buf.push(TAG_FORMAT_INFO)
+    w.put_u8(encoding)
+    w.put_proplist(props)
+}
+
+fn TagWriter.finish_frame(move w: TagWriter, mut out: std.bytes.Bytes) {
+    out.push_u32_be(w.buf.len().to_u32())
+    out.push_u32_be(CHANNEL_COMMAND)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    out.push_bytes(w.buf)
+}
+
+struct TagReader {
+    data: std.bytes.Reader
+}
+
+fn TagReader.new(bytes: [u8]) -> TagReader {
+    TagReader { data: std.bytes.Reader.new(bytes) }
+}
+
+fn TagReader.eof(r: TagReader) -> bool {
+    r.data.remaining() == 0
+}
+
+fn TagReader.remaining(r: TagReader) -> u64 {
+    r.data.remaining()
+}
+
+fn TagReader.expect_tag(mut r: TagReader, expected: u8) fails { Broken } {
+    let .Some(got) = r.data.u8() else { fail Broken.Truncated }
+    if got != expected {
+        fail Broken.UnexpectedTag { expected, got }
+    }
+}
+
+fn TagReader.get_u8(mut r: TagReader) -> u8 fails { Broken } {
+    r.expect_tag(TAG_U8)?
+    r.data.u8() ?? fail Broken.Truncated
+}
+
+fn TagReader.get_u32(mut r: TagReader) -> u32 fails { Broken } {
+    r.expect_tag(TAG_U32)?
+    r.data.u32_be() ?? fail Broken.Truncated
+}
+
+fn TagReader.get_u64(mut r: TagReader) -> u64 fails { Broken } {
+    r.expect_tag(TAG_U64)?
+    r.data.u64_be() ?? fail Broken.Truncated
+}
+
+fn TagReader.get_s64(mut r: TagReader) -> i64 fails { Broken } {
+    r.expect_tag(TAG_S64)?
+    let raw = r.data.u64_be() ?? fail Broken.Truncated
+    raw.to_i64()
+}
+
+fn TagReader.get_usec(mut r: TagReader) -> u64 fails { Broken } {
+    r.expect_tag(TAG_USEC)?
+    r.data.u64_be() ?? fail Broken.Truncated
+}
+
+fn TagReader.get_volume(mut r: TagReader) -> u32 fails { Broken } {
+    r.expect_tag(TAG_VOLUME)?
+    r.data.u32_be() ?? fail Broken.Truncated
+}
+
+fn TagReader.get_bool(mut r: TagReader) -> bool fails { Broken } {
+    let .Some(b) = r.data.u8() else { fail Broken.Truncated }
+    if b == TAG_BOOLEAN_TRUE { true }
+    else if b == TAG_BOOLEAN_FALSE { false }
+    else { fail Broken.UnexpectedTag { expected: TAG_BOOLEAN_TRUE, got: b } }
+}
+
+fn TagReader.get_str_raw(mut r: TagReader) -> Option<Vec<u8>> fails { Broken } {
+    let .Some(tag) = r.data.u8() else { fail Broken.Truncated }
+    if tag == TAG_STRING_NULL {
+        return .None
+    }
+    if tag != TAG_STRING {
+        fail Broken.UnexpectedTag { expected: TAG_STRING, got: tag }
+    }
+    // Leemos como máximo MAX_STRING + 1 (incluyendo el byte NUL).
+    let avail = r.data.remaining()
+    let cap = if avail < MAX_STRING + 1 { avail } else { MAX_STRING + 1 }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    loop {
+        if i >= cap {
+            if avail > MAX_STRING { fail Broken.TooMany { limit: MAX_STRING } }
+            fail Broken.MissingNull
+        }
+        let .Some(c) = r.data.u8() else { fail Broken.Truncated }
+        if c == 0 {
+            return .Some(move out)
+        }
+        out.push(c)
+        i += 1
+    }
+}
+
+fn TagReader.get_str_opt(mut r: TagReader) -> Option<str> fails { Broken } {
+    let .Some(bytes) = r.get_str_raw()? else { return .None }
+    let s = std.bytes.to_str(bytes) catch { _ => fail Broken.InvalidUtf8 }
+    .Some(move s)
+}
+
+fn TagReader.get_str(mut r: TagReader) -> str fails { Broken } {
+    let .Some(s) = r.get_str_opt()? else {
+        fail Broken.UnexpectedTag { expected: TAG_STRING, got: TAG_STRING_NULL }
+    }
+    s
+}
+
+fn TagReader.skip_str_opt(mut r: TagReader) fails { Broken } {
+    let .Some(tag) = r.data.u8() else { fail Broken.Truncated }
+    if tag == TAG_STRING_NULL { return }
+    if tag != TAG_STRING {
+        fail Broken.UnexpectedTag { expected: TAG_STRING, got: tag }
+    }
+    let avail = r.data.remaining()
+    let cap = if avail < MAX_STRING + 1 { avail } else { MAX_STRING + 1 }
+    let i: u64 = 0
+    loop {
+        if i >= cap {
+            if avail > MAX_STRING { fail Broken.TooMany { limit: MAX_STRING } }
+            fail Broken.MissingNull
+        }
+        let .Some(c) = r.data.u8() else { fail Broken.Truncated }
+        if c == 0 { return }
+        i += 1
+    }
+}
+
+fn TagReader.get_arbitrary(mut r: TagReader, expected_len: u64) -> Vec<u8> fails { Broken } {
+    r.expect_tag(TAG_ARBITRARY)?
+    let len = (r.data.u32_be() ?? fail Broken.Truncated).to_u64()
+    if len != expected_len || len > MAX_PACKET {
+        fail Broken.InvalidValue
+    }
+    let .Some(slice) = r.data.take(len) else { fail Broken.Truncated }
+    slice.to_vec()
+}
+
+fn TagReader.get_arbitrary_any(mut r: TagReader, max_len: u64) -> Vec<u8> fails { Broken } {
+    r.expect_tag(TAG_ARBITRARY)?
+    let len = (r.data.u32_be() ?? fail Broken.Truncated).to_u64()
+    if len > max_len {
+        fail Broken.TooMany { limit: max_len }
+    }
+    let .Some(slice) = r.data.take(len) else { fail Broken.Truncated }
+    slice.to_vec()
+}
+
+fn TagReader.skip_arbitrary(mut r: TagReader, max_len: u64) fails { Broken } {
+    r.expect_tag(TAG_ARBITRARY)?
+    let len = (r.data.u32_be() ?? fail Broken.Truncated).to_u64()
+    if len > max_len {
+        fail Broken.TooMany { limit: max_len }
+    }
+    let _ = r.data.skip(len) ?? fail Broken.Truncated
+}
+
+fn TagReader.get_sample_spec(mut r: TagReader) -> SampleSpec fails { Broken } {
+    r.expect_tag(TAG_SAMPLE_SPEC)?
+    let format = r.data.u8() ?? fail Broken.Truncated
+    let channels = r.data.u8() ?? fail Broken.Truncated
+    let rate = r.data.u32_be() ?? fail Broken.Truncated
+    SampleSpec { format, channels, rate }
+}
+
+fn TagReader.get_channel_map(mut r: TagReader) -> Vec<u8> fails { Broken } {
+    r.expect_tag(TAG_CHANNEL_MAP)?
+    let count = (r.data.u8() ?? fail Broken.Truncated).to_u64()
+    if count > MAX_CHANNELS {
+        fail Broken.TooMany { limit: MAX_CHANNELS }
+    }
+    let .Some(slice) = r.data.take(count) else { fail Broken.Truncated }
+    slice.to_vec()
+}
+
+fn TagReader.get_cvolume(mut r: TagReader) -> Vec<u32> fails { Broken } {
+    r.expect_tag(TAG_CVOLUME)?
+    let count = (r.data.u8() ?? fail Broken.Truncated).to_u64()
+    if count > MAX_CHANNELS {
+        fail Broken.TooMany { limit: MAX_CHANNELS }
+    }
+    if r.data.remaining() < count * 4 {
+        fail Broken.Truncated
+    }
+    let out: Vec<u32> = Vec.with_capacity<u32>(count)
+    for _ in 0..count {
+        let v = r.data.u32_be() ?? fail Broken.Truncated
+        out.push(v)
+    }
+    out
+}
+
+fn TagReader.get_timeval(mut r: TagReader) -> Timeval fails { Broken } {
+    r.expect_tag(TAG_TIMEVAL)?
+    let sec = r.data.u32_be() ?? fail Broken.Truncated
+    let usec = r.data.u32_be() ?? fail Broken.Truncated
+    Timeval { sec, usec }
+}
+
+fn TagReader.get_proplist(mut r: TagReader) -> Vec<Prop> fails { Broken } {
+    r.expect_tag(TAG_PROPLIST)?
+    let out: Vec<Prop> = []
+    loop {
+        let .Some(key) = r.get_str_opt()? else { return out }
+        if out.len() >= MAX_PROPS {
+            fail Broken.TooMany { limit: MAX_PROPS }
+        }
+        let len = r.get_u32()?.to_u64()
+        let value = r.get_arbitrary(len)?
+        out.push(Prop { key, value })
+    }
+}
+
+fn TagReader.skip_proplist(mut r: TagReader) fails { Broken } {
+    r.expect_tag(TAG_PROPLIST)?
+    let count: u64 = 0
+    loop {
+        let .Some(tag) = r.data.u8() else { fail Broken.Truncated }
+        if tag == TAG_STRING_NULL { return }
+        if tag != TAG_STRING {
+            fail Broken.UnexpectedTag { expected: TAG_STRING, got: tag }
+        }
+        if count >= MAX_PROPS {
+            fail Broken.TooMany { limit: MAX_PROPS }
+        }
+        // Saltamos la clave hasta NUL con tope MAX_STRING.
+        let avail = r.data.remaining()
+        let cap = if avail < MAX_STRING + 1 { avail } else { MAX_STRING + 1 }
+        let i: u64 = 0
+        let found = false
+        while i < cap {
+            let .Some(c) = r.data.u8() else { fail Broken.Truncated }
+            if c == 0 {
+                found = true
+                break
+            }
+            i += 1
+        }
+        if !found {
+            if avail > MAX_STRING { fail Broken.TooMany { limit: MAX_STRING } }
+            fail Broken.MissingNull
+        }
+        let len = r.get_u32()?.to_u64()
+        if len > MAX_PACKET {
+            fail Broken.TooMany { limit: MAX_PACKET }
+        }
+        r.expect_tag(TAG_ARBITRARY)?
+        let arb_len = (r.data.u32_be() ?? fail Broken.Truncated).to_u64()
+        if arb_len != len {
+            fail Broken.InvalidValue
+        }
+        let _ = r.data.skip(arb_len) ?? fail Broken.Truncated
+        count += 1
+    }
+}
+
+fn TagReader.skip_format_info(mut r: TagReader) fails { Broken } {
+    r.expect_tag(TAG_FORMAT_INFO)?
+    let _ = r.get_u8()?
+    r.skip_proplist()?
+}
+
+/// Extrae el primer paquete completo de `rx` si ya llegó entero.
+/// Comprueba el límite de 1 MiB antes de reservar memoria.
+fn take_frame(mut rx: std.bytes.Bytes) -> Option<Vec<u8>> fails { Broken } {
+    if rx.len() < FRAME_HEADER_LEN {
+        return .None
+    }
+    let hr = std.bytes.Reader.new(rx.view_range(0, FRAME_HEADER_LEN))
+    let len = (hr.u32_be() ?? fail Broken.Truncated).to_u64()
+    let channel = hr.u32_be() ?? fail Broken.Truncated
+    if channel != CHANNEL_COMMAND {
+        fail Broken.BadChannel { channel }
+    }
+    if len > MAX_PACKET {
+        fail Broken.FrameTooLarge { len }
+    }
+    let total = FRAME_HEADER_LEN + len
+    if rx.len() < total {
+        return .None
+    }
+    let payload = rx.view_range(FRAME_HEADER_LEN, total).to_vec()
+    rx.consume(total)
+    .Some(move payload)
+}

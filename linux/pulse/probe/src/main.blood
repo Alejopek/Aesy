@@ -1,0 +1,75 @@
+namespace aesy.pulse.probe
+
+priv fn socket_path() -> Option<str> needs { std.sys.Env } {
+    let dir = (try std.os.env("XDG_RUNTIME_DIR")).ok()?
+    .Some("${dir}/pulse/native")
+}
+
+priv fn read_cookie(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.new()
+    let _ = (try std.sys.Fs.read_into(path, mut buf)).ok()
+    if buf.len() >= 256 {
+        buf.view_range(0, 256).to_vec()
+    } else {
+        buf.into_vec()
+    }
+}
+
+priv fn run_probe() -> () needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, aesy.pulse.Broken } {
+    let .Some(sock) = socket_path() else {
+        std.sys.Stdio.write_err_bytes("missing XDG_RUNTIME_DIR\n")?
+        return
+    }
+    let cookie_path = match (try std.os.env("XDG_CONFIG_HOME")).ok() {
+        .Some(cfg) => "${cfg}/pulse/cookie",
+        .None => match (try std.os.env("HOME")).ok() {
+            .Some(home) => "${home}/.config/pulse/cookie",
+            .None => "",
+        },
+    }
+    let cookie: Vec<u8> = if cookie_path.is_empty() { [] } else { read_cookie(cookie_path) }
+
+    let fd = std.os.unix_connect(sock)?
+    defer { let _ = try std.os.close(move fd) }
+
+    let p = aesy.pulse.Pulse.new(cookie, "aesy-probe")
+    let events: Vec<aesy.pulse.Event> = []
+    let buf = std.bytes.Bytes.zeroed(4096)
+
+    let ready = false
+    let rounds: u64 = 0
+    while !ready && rounds < 200 {
+        let out = p.take()
+        if !out.is_empty() {
+            std.os.send_all(fd, out)?
+        }
+        let n = std.os.recv(fd, mut buf.slice_mut(0, buf.len()))?
+        if n == 0 {
+            std.sys.Stdio.write_err_bytes("pulse socket closed\n")?
+            return
+        }
+        p.feed(buf.view_range(0, n), mut events)?
+        for ev in events {
+            if ev is .Ready { ready = true }
+        }
+        events.clear()
+        rounds += 1
+    }
+
+    if !ready {
+        std.sys.Stdio.write_err_bytes("pulse ready timeout\n")?
+        return
+    }
+
+    // Imprime una línea JSON simple por salida, sin tocar nada en el servidor.
+    for s in p.sinks() {
+        let line = "{\"index\":${s.index},\"name\":\"${s.name}\",\"volume\":${s.volume},\"muted\":${s.muted},\"is_default\":${s.is_default}}\n"
+        std.sys.Stdio.write_out(line)?
+    }
+}
+
+pub fn main() fails { std.os.Errno, std.sys.IoError, aesy.pulse.Broken } {
+    provide { std.sys.Host, std.os.Libc } {
+        run_probe()?
+    }
+}

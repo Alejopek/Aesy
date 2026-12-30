@@ -271,7 +271,10 @@ test "PE-1 PE-2: lo apagado no entra ni sale" {
     c.received(at(10), link, say("kdeconnect.mousepad.request", "{\"dx\":5}"), mut out)
     c.received(at(10), link, say("kdeconnect.share.request", "{\"filename\":\"a\"}"), mut out)
     c.received(at(10), link, say("kdeconnect.clipboard", "{\"content\":\"a\"}"), mut out)
-    assert out.is_empty()
+    c.received(at(10), link, say("kdeconnect.mousepad.request", "{\"dx\":6}"), mut out)
+    // Un aviso por función, sin el contenido. Nada más.
+    assert out == [.Blocked { id: PHONE, feature: .Input }, .Blocked { id: PHONE, feature: .Files }, .Blocked { id: PHONE, feature: .Clipboard }]
+    out.clear()
     assert c.send(at(10), PHONE, file, mut out) == .Err(.Denied)
     c.received(at(10), link, say("kdeconnect.ping", "{}"), mut out)
     assert delivered(out) == 1

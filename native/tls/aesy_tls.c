@@ -39,6 +39,30 @@ int32_t aesy_sha256(const uint8_t *in, size_t len, uint8_t *out, size_t out_len)
     return EVP_Digest(in, len, out, NULL, EVP_sha256(), NULL) == 1 ? AESY_OK : AESY_E_CRYPTO;
 }
 
+aesy_digest *aesy_digest_new(void) {
+    EVP_MD_CTX *digest = EVP_MD_CTX_new();
+    if (digest && EVP_DigestInit_ex(digest, EVP_sha256(), NULL) == 1)
+        return digest;
+    EVP_MD_CTX_free(digest);
+    return NULL;
+}
+
+void aesy_digest_free(aesy_digest *digest) { EVP_MD_CTX_free(digest); }
+
+int32_t aesy_digest_add(aesy_digest *digest, const uint8_t *in, size_t len) {
+    if (!digest || (!in && len))
+        return AESY_E_ARG;
+    return EVP_DigestUpdate(digest, in, len) == 1 ? AESY_OK : AESY_E_CRYPTO;
+}
+
+int32_t aesy_digest_finish(aesy_digest *digest, uint8_t *out, size_t out_len) {
+    if (!digest || !out || out_len != 32)
+        return AESY_E_ARG;
+    bool ok = EVP_DigestFinal_ex(digest, out, NULL) == 1 &&
+              EVP_DigestInit_ex(digest, EVP_sha256(), NULL) == 1;
+    return ok ? AESY_OK : AESY_E_CRYPTO;
+}
+
 int32_t aesy_random(uint8_t *out, size_t len) {
     if ((!out && len) || len > INT_MAX)
         return AESY_E_ARG;

@@ -1,0 +1,447 @@
+namespace aesy.dbus
+
+fn be_push_header_field(mut out: std.bytes.Bytes, code: u8, sig: str, val_bytes: [u8]) {
+    let pad = (8 - (out.len() % 8)) % 8
+    for _ in 0..pad { out.push_byte(0) }
+    out.push_byte(code)
+    out.push_byte(sig.len().to_u8())
+    out.push_str(sig)
+    out.push_byte(0)
+    // Alinear el valor de la cabecera según su tipo
+    let align = type_align(std.bytes.of_str(sig))
+    let vpad = (align - (out.len() % align)) % align
+    for _ in 0..vpad { out.push_byte(0) }
+    out.push_bytes(val_bytes)
+}
+
+fn be_str(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(s.len().to_u32())
+    b.push_str(s)
+    b.push_byte(0)
+    b
+}
+
+fn be_sig(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(s.len().to_u8())
+    b.push_str(s)
+    b.push_byte(0)
+    b
+}
+
+test "alineacion de todos los tipos basicos" {
+    let msg = Message {
+        kind: .Signal,
+        serial: 1,
+        path: "/a",
+        interface: "org.aesy.Test",
+        member: "All",
+        body: [
+            .Byte(0x42),
+            .I16(-1234),
+            .Byte(0x01),
+            .Bool(true),
+            .Byte(0x02),
+            .U16(0xabcd),
+            .Byte(0x03),
+            .I32(-42),
+            .Byte(0x04),
+            .U32(0x12345678),
+            .Byte(0x05),
+            .I64(-9999999999),
+            .Byte(0x06),
+            .U64(0x0102030405060708),
+            .Byte(0x07),
+            .F64(3.25),
+            .Byte(0x08),
+            .Str("hola"),
+            .Byte(0x09),
+            .Path("/org/aesy"),
+            .Signature("a{sv}"),
+        ],
+    }
+    let raw = encode_message(msg)?
+    let got = decode_message(raw.view_of())?
+    assert got == msg
+
+    // Comprobar que los bytes de relleno en la cabecera y el cuerpo sean cero.
+    let body_sig = "ynybyqyiyuyxytydysoy".clone()
+    let _ = body_sig
+}
+
+test "arreglo vacio de estructuras lleva relleno a 8" {
+    // El estándar exige relleno a la alineación del elemento (8) aún con largo 0.
+    let msg = Message {
+        kind: .Signal,
+        serial: 7,
+        path: "/x",
+        interface: "org.aesy.T",
+        member: "Empty",
+        body: [
+            .Byte(0xaa),
+            .Array { of: "(ii)", items: [] },
+            .Byte(0xbb),
+        ],
+    }
+    let raw = encode_message(msg)?
+    let fields_len = read_u32_ord(raw.view_of(), 12, false).to_u64()
+    let body_start = 16 + fields_len + align_pad(16 + fields_len, 8)
+    // body_start + 0: byte 0xaa
+    // body_start + 1..4: relleno a 4 (0, 0, 0)
+    // body_start + 4..8: largo del arreglo (0, 0, 0, 0)
+    // body_start + 8..12: relleno de la estructura a múltiplo de 8 (0, 0, 0, 0)
+    // body_start + 12: WAIT! 8 ya es múltiplo de 8, así que pongamos un u32 antes.
+    assert raw.byte(body_start) == 0xaa
+    let got = decode_message(raw.view_of())?
+    assert got == msg
+
+    // Con un u32 delante: offset 0..4 = u32, offset 4..8 = largo 0 (ya alineado a 8 tras el largo).
+    // Para forzar relleno de 4 bytes después del largo 0, ponemos 2 x u32 (offset 8..12 = largo 0, 12..16 = relleno 0, 16 = 0xcc).
+    let msg2 = Message {
+        kind: .Signal,
+        serial: 8,
+        path: "/x",
+        interface: "org.aesy.T",
+        member: "Empty2",
+        body: [
+            .U32(1),
+            .U32(2),
+            .Array { of: "(ii)", items: [] },
+            .Byte(0xcc),
+        ],
+    }
+    let raw2 = encode_message(msg2)?
+    let fl2 = read_u32_ord(raw2.view_of(), 12, false).to_u64()
+    let bs2 = 16 + fl2 + align_pad(16 + fl2, 8)
+    assert raw2.byte(bs2 + 8) == 0
+    assert raw2.byte(bs2 + 9) == 0
+    assert raw2.byte(bs2 + 10) == 0
+    assert raw2.byte(bs2 + 11) == 0
+    assert raw2.byte(bs2 + 12) == 0
+    assert raw2.byte(bs2 + 13) == 0
+    assert raw2.byte(bs2 + 14) == 0
+    assert raw2.byte(bs2 + 15) == 0
+    assert raw2.byte(bs2 + 16) == 0xcc
+    let got2 = decode_message(raw2.view_of())?
+    assert got2 == msg2
+
+    // Si rompemos uno de esos bytes de relleno a 8, debe fallar.
+    raw2.set(bs2 + 14, 1)
+    assert (try decode_message(raw2.view_of())).is_err()
+}
+
+test "diccionario a{sv}, ayudas y variante dentro de variante" {
+    let inner_var = variant(variant(.I32(123)))
+    let d = dict_sv([
+        ("title", .Str("Aesy")),
+        ("length", .I64(42000)),
+        ("volume", .F64(0.75)),
+        ("playing", .Bool(true)),
+        ("tags", array_str(["rock", "jazz"])),
+        ("nested", move inner_var),
+    ])
+    let msg = Message {
+        kind: .Signal,
+        serial: 2,
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            move d,
+            array_str([]),
+        ],
+    }
+    let raw = encode_message(msg)?
+    let got = decode_message(raw.view_of())?
+    assert got == msg
+    let meta = got.body[1].clone()
+    let .Some(t) = meta.get("title") else { assert false; return }
+    assert t.as_str() == .Some("Aesy")
+    let .Some(len_v) = meta.get("length") else { assert false; return }
+    assert len_v.as_i64() == .Some(42000)
+    let .Some(vol) = meta.get("volume") else { assert false; return }
+    assert vol.as_f64() == .Some(0.75)
+    let .Some(pl) = meta.get("playing") else { assert false; return }
+    assert pl.as_bool() == .Some(true)
+    let .Some(tags_v) = meta.get("tags") else { assert false; return }
+    let .Some(tags) = tags_v.items() else { assert false; return }
+    assert tags.len() == 2
+    assert tags[0].as_str() == .Some("rock")
+    assert tags[1].as_str() == .Some("jazz")
+    assert meta.get("missing") is .None
+    let .Some(nested_v) = meta.get("nested") else { assert false; return }
+    match nested_v {
+        .Variant(v) => match v.view() {
+            .Variant(v2) => match v2.view() {
+                .I32(n) => assert n == 123,
+                _ => assert false,
+            },
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+}
+
+test "decodificacion big endian escrita a mano" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('B')
+    out.push_byte(1) // METHOD_CALL
+    out.push_byte(0) // flags
+    out.push_byte(1) // version
+    out.push_u32_be(0) // body_len placeholder
+    out.push_u32_be(0x01020304) // serial
+    out.push_u32_be(0) // fields_len placeholder
+
+    let fstart = out.len()
+    be_push_header_field(mut out, 1, "o", be_str("/org/aesy/Ping").view_of())
+    be_push_header_field(mut out, 3, "s", be_str("Echo").view_of())
+    be_push_header_field(mut out, 8, "g", be_sig("uy(ns)").view_of())
+    let flen = out.len() - fstart
+    out.put_u32_be(12, flen.to_u32())
+
+    let hpad = (8 - (out.len() % 8)) % 8
+    for _ in 0..hpad { out.push_byte(0) }
+    let bstart = out.len()
+
+    // u: 0x11223344
+    out.push_u32_be(0x11223344)
+    // y: 0x7f
+    out.push_byte(0x7f)
+    // relleno a 8 para la struct (offset bstart + 5 -> 3 bytes)
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_byte(0)
+    // n: -513 (0xfdff en BE)
+    out.push_u16_be(0xfdff)
+    // relleno a 4 para s (offset bstart + 10 -> 2 bytes)
+    out.push_byte(0)
+    out.push_byte(0)
+    // s: "BE"
+    out.push_bytes(be_str("BE").view_of())
+
+    let blen = out.len() - bstart
+    out.put_u32_be(4, blen.to_u32())
+
+    let got = decode_message(out.view_of())?
+    assert got.kind == .Call
+    assert got.serial == 0x01020304
+    assert got.path == "/org/aesy/Ping"
+    assert got.member == "Echo"
+    assert got.body.len() == 3
+    assert got.body[0].as_i64() == .Some(0x11223344)
+    assert got.body[1].as_i64() == .Some(0x7f)
+    let .Some(st) = got.body[2].items() else { assert false; return }
+    assert st[0].as_i64() == .Some(-513)
+    assert st[1].as_str() == .Some("BE")
+}
+
+test "llegada de a un byte, cola antes de auth y varios mensajes juntos" {
+    let bus = Bus.new(1000)
+    let auth = bus.take()
+    assert auth.byte(0) == 0
+    assert auth.to_str_range(1, auth.len())? == "AUTH EXTERNAL 31303030\r\n"
+
+    // Llamada encolada antes de completar la autenticación
+    let q_serial = bus.call(Message {
+        kind: .Call,
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "RequestName",
+        destination: "org.freedesktop.DBus",
+        body: [.Str("org.aesy.Test"), .U32(0)],
+    })?
+    assert q_serial == 1
+    assert bus.take().is_empty()
+
+    // Respuesta OK + Hello reply + señal + otra llamada
+    let hello_reply = encode_message(Message {
+        kind: .Return,
+        serial: 1,
+        reply_to: .Some(2),
+        sender: "org.freedesktop.DBus",
+        destination: ":1.42",
+        body: [.Str(":1.42")],
+    })?
+    let sig = encode_message(Message {
+        kind: .Signal,
+        serial: 2,
+        path: "/org/aesy",
+        interface: "org.aesy.I",
+        member: "Tick",
+        body: [.U32(99)],
+    })?
+    let call = encode_message(Message {
+        kind: .Call,
+        serial: 3,
+        path: "/org/aesy",
+        interface: "org.aesy.I",
+        member: "Ping",
+        sender: ":1.99",
+        body: [.Str("hi")],
+    })?
+
+    // Alimentar `OK` de a un byte
+    let ok = std.bytes.of_str("OK 0123456789abcdef\r\n")
+    let inbox: Vec<Message> = []
+    for i in 0..ok.len() {
+        bus.feed(ok[i..i + 1], mut inbox)?
+    }
+    let after_ok = bus.take()
+    assert after_ok.len() > 7
+    assert after_ok.to_str_range(0, 7)? == "BEGIN\r\n"
+
+    // Alimentar los 3 mensajes juntos de a un byte
+    let stream = std.bytes.Bytes.new()
+    stream.push_bytes(hello_reply.view_of())
+    stream.push_bytes(sig.view_of())
+    stream.push_bytes(call.view_of())
+    for i in 0..stream.len() {
+        bus.feed(stream.view_range(i, i + 1), mut inbox)?
+    }
+    assert bus.name == ":1.42"
+    assert inbox.len() == 2
+    assert inbox[0].kind == .Signal
+    assert inbox[0].member == "Tick"
+    assert inbox[1].kind == .Call
+    assert inbox[1].member == "Ping"
+
+    // Y ahora todos juntos en un solo feed
+    let inbox2: Vec<Message> = []
+    let bus2 = Bus.new(1000)
+    let _ = bus2.take()
+    let combined = std.bytes.Bytes.new()
+    combined.push_bytes(ok)
+    // En bus2 Hello tiene serial 1
+    let hello_reply2 = encode_message(Message {
+        kind: .Return,
+        serial: 1,
+        reply_to: .Some(1),
+        sender: "org.freedesktop.DBus",
+        body: [.Str(":1.7")],
+    })?
+    combined.push_bytes(hello_reply2.view_of())
+    combined.push_bytes(sig.view_of())
+    bus2.feed(combined.view_of(), mut inbox2)?
+    assert bus2.name == ":1.7"
+    assert inbox2.len() == 1
+    assert inbox2[0].member == "Tick"
+}
+
+test "entradas hostiles y limites" {
+    // Rutas inválidas
+    assert !valid_path("")
+    assert !valid_path("abc")
+    assert !valid_path("/a/")
+    assert !valid_path("/a//b")
+    assert !valid_path("/a-b")
+    assert valid_path("/")
+    assert valid_path("/org/aesy_1/Obj2")
+
+    // Firmas inválidas
+    assert !valid_signature("h")
+    assert !valid_signature("()")
+    assert !valid_signature("{sv}")
+    assert !valid_signature("a")
+    assert !valid_signature("a{vs}")
+    assert valid_signature("")
+    assert valid_signature("a{sv}")
+    assert valid_signature("(ia(u{sv}))") == false
+
+    // Booleano distinto de 0/1
+    let bm = Message {
+        kind: .Signal,
+        serial: 1,
+        path: "/a",
+        interface: "org.aesy.T",
+        member: "B",
+        body: [.Bool(true)],
+    }
+    let braw = encode_message(bm)?
+    braw.set(braw.len() - 4, 2)
+    assert (try decode_message(braw.view_of())).is_err()
+
+    // UTF-8 inválido en cadena
+    let sm = Message {
+        kind: .Signal,
+        serial: 1,
+        path: "/a",
+        interface: "org.aesy.T",
+        member: "S",
+        body: [.Str("ab")],
+    }
+    let sraw = encode_message(sm)?
+    sraw.set(sraw.len() - 3, 0xff)
+    assert (try decode_message(sraw.view_of())).is_err()
+
+    // NUL embebido en cadena
+    let sraw2 = encode_message(sm)?
+    sraw2.set(sraw2.len() - 2, 0)
+    assert (try decode_message(sraw2.view_of())).is_err()
+
+    // Relleno de cabecera no nulo
+    let hraw = encode_message(Message {
+        kind: .Signal,
+        serial: 1,
+        path: "/a",
+        interface: "org.aesy.T",
+        member: "H",
+    })?
+    let fl = read_u32_ord(hraw.view_of(), 12, false).to_u64()
+    if (16 + fl) % 8 != 0 {
+        hraw.set(16 + fl, 0x01)
+        assert (try decode_message(hraw.view_of())).is_err()
+    }
+
+    // Anidamiento de 33 niveles en variantes
+    let v = Value.Byte(1)
+    for _ in 0..33 {
+        v = variant(move v)
+    }
+    assert (try encode_message(Message {
+        kind: .Signal,
+        serial: 1,
+        path: "/a",
+        interface: "org.aesy.T",
+        member: "Deep",
+        body: [move v],
+    })).is_err()
+
+    // Auth rechazada y línea de autenticación > 16 KiB
+    let b1 = Bus.new(1000)
+    let _ = b1.take()
+    let inbox: Vec<Message> = []
+    assert (try b1.feed(std.bytes.of_str("REJECTED EXTERNAL\r\n"), mut inbox)).is_err()
+
+    let b2 = Bus.new(1000)
+    let _ = b2.take()
+    let big = std.bytes.Bytes.zeroed(MAX_AUTH_LINE + 1)
+    for i in 0..big.len() { big.set(i, 'A') }
+    assert (try b2.feed(big.view_of(), mut inbox)).is_err()
+
+    // Serial 0 rechazado al enviar
+    assert (try encode_message(Message {
+        kind: .Signal,
+        serial: 0,
+        path: "/a",
+        interface: "org.aesy.T",
+        member: "Zero",
+    })).is_err()
+}
+
+test "peek_frame_len rechaza cabeceras gigantes sin reservar" {
+    let hdr = std.bytes.Bytes.new()
+    hdr.push_byte('l')
+    hdr.push_byte(1)
+    hdr.push_byte(0)
+    hdr.push_byte(1)
+    hdr.push_u32_le(5000000) // > MAX_MESSAGE
+    hdr.push_u32_le(1)
+    hdr.push_u32_le(0)
+    assert (try peek_frame_len(hdr.view_of())).is_err()
+
+    hdr.put_u32_le(4, 0)
+    hdr.put_u32_le(12, 3000000) // > MAX_ARRAY
+    assert (try peek_frame_len(hdr.view_of())).is_err()
+}

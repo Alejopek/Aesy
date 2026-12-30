@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["core", "theme", "native/tls", "spikes/a-tls"]
+    members: ["core", "theme", "daemon", "cli", "mobile/bridge", "linux/dbus", "linux/dbus/probe", "linux/mpris", "linux/mpris/probe", "linux/pulse", "linux/pulse/probe", "native/tls", "spikes/a-tls"]
 }

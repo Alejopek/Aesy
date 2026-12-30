@@ -1,0 +1,279 @@
+namespace aesy.daemon
+
+// Un solo hilo y un solo `epoll`: red, IPC y archivos se turnan, y no hay nada que sincronizar.
+
+bundle World = {
+    std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, aesy.tls.Sys
+}
+
+priv const LISTENER: u64 = 0
+priv const UDP: u64 = 1
+priv const IPC: u64 = 2
+priv const LINK: u64 = 3
+priv const CLIENT: u64 = 4
+priv const DATA: u64 = 5
+priv const KINDS: u64 = 8
+
+priv const DISCOVERY: u16 = 1716
+priv const ADDRESSES_MS: u64 = 2000
+priv const SEEK_FAST_MS: u64 = 5000
+priv const SEEK_SLOW_MS: u64 = 30000
+priv const MAX_HOSTS: u64 = 16
+priv const NEVER: u64 = 1 << 60
+
+linear struct Conn { link: u64, wire: Wire, dead: bool = false }
+
+linear struct Daemon {
+    dir: str
+    identity: aesy.tls.Identity
+    core: aesy.core.Core
+    poller: std.sys.Poller
+    listener: std.os.Fd
+    udp: std.os.Fd
+    ipc: std.os.Fd
+    uid: u32
+    conns: Vec<Conn>
+    clients: Vec<Client>
+    next_client: u64 = 1
+    downloads: str
+    jobs: Vec<Job> = []
+    transfers: Vec<Transfer>
+    last_transfer: u64 = 0
+    /// Direcciones escritas por la persona, para redes donde el anuncio general no llega.
+    hosts: Vec<std.sys.Ipv4Addr> = []
+    addresses: Vec<std.sys.Ipv4Addr> = []
+    addresses_at: u64 = 0
+    announce_at: u64 = 0
+    /// Desde cuándo falta algún equipo emparejado.
+    missing_since: Option<u64> = .None
+    /// No se pudo guardar: se reintenta.
+    unsaved: bool = false
+}
+
+priv fn now() -> aesy.core.Now needs { std.sys.Clock } {
+    .{ mono: std.sys.Clock.now() / 1_000_000, wall: (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+}
+
+fn Daemon.conn_at(d: Daemon, link: u64) -> Option<u64> {
+    for i in 0..d.conns.len_linear() { if d.conns[i].link == link && !d.conns[i].dead { return .Some(i) } }
+    .None
+}
+
+/// Una acción puede pedir otras: quedan para la vuelta siguiente, en orden.
+fn Daemon.run(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    while !queue.is_empty() {
+        for action in move std.mem.take(mut queue) { d.act(at, move action, mut queue) }
+    }
+}
+
+fn Daemon.act(mut d: Daemon, at: aesy.core.Now, move action: aesy.core.Action, mut queue: Vec<aesy.core.Action>) needs { World } {
+    match move action {
+        .Dial { link, host, port } => d.dial(at, link, host, port, mut queue),
+        .Write { link, bytes } => {
+            let .Some(i) = d.conn_at(link) else { return }
+            try {
+                d.conns[i].wire.push(bytes)?
+                d.conns[i].wire.flush(mut d.poller)?
+            } catch { _ => d.lost(i, false, mut queue) }
+        }
+        .Secure { link, server, pinned, rest } => {
+            let .Some(i) = d.conn_at(link) else { return }
+            try {
+                d.conns[i].wire.tls.push_linear(aesy.tls.Session.open(d.identity, if server { .Server } else { .Client }, pinned)?)
+                d.conns[i].wire.tls[0].feed(rest)?
+            } catch { _ => { d.lost(i, false, mut queue); return } }
+            d.pump(i, at, mut queue)
+        }
+        .Close { link, why } => {
+            let .Some(i) = d.conn_at(link) else { return }
+            log("Conexión $link cerrada: $why.")
+            d.conns[i].wire.finish(mut d.poller)
+            d.conns[i].dead = true
+        }
+        .Save => d.save(),
+        .Changed => { d.recheck_transfers(at); d.publish_devices(at) }
+        .Code { link, seconds, input } => if (try aesy.tls.sha256(input)) is .Ok(digest) { d.core.coded(link, seconds, digest, mut queue) },
+        .PairingEnded { id, how } => d.publish_ending(id, how),
+        .Blocked { id, feature } => d.publish_blocked(id, feature),
+        .Deliver { id, message } => d.deliver(at, id, message, mut queue),
+    }
+}
+
+/// RE-1: nunca lleva contenido.
+priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+fn Daemon.save(mut d: Daemon) needs { World } {
+    d.unsaved = (try save_devices(d.dir, d.core.save())) is .Err(_)
+    if d.unsaved { log("No se pudo guardar la lista de equipos. Se reintenta.") }
+}
+
+fn Daemon.add_conn(mut d: Daemon, link: u64, move fd: std.os.Fd, dialing: bool) needs { World } fails { std.sys.IoError } {
+    d.conns.push_linear(Conn { link, wire: Wire.open(mut d.poller, move fd, link * KINDS + LINK, dialing)? })
+}
+
+fn Daemon.dial(mut d: Daemon, at: aesy.core.Now, link: u64, host: str, port: u16, mut queue: Vec<aesy.core.Action>) needs { World } {
+    try {
+        match move std.sys.Net.connect_start(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(host)?, port))? {
+            .Connected { fd } => { d.add_conn(link, move fd, false)?; d.core.dialed(at, link, mut queue) }
+            .InProgress { fd } => d.add_conn(link, move fd, true)?,
+        }
+    } catch { _ => d.core.closed(link, false, mut queue) }
+}
+
+/// Se cortó sin que `core` lo pidiera.
+fn Daemon.lost(mut d: Daemon, i: u64, pin: bool, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let link = d.conns[i].link
+    log("Conexión $link perdida${if pin { ": el certificado no es el guardado" } else { "" }}.")
+    // Si TLS falló, el otro lado recibe la alerta con el motivo.
+    d.conns[i].wire.finish(mut d.poller)
+    d.conns[i].dead = true
+    d.core.closed(link, pin, mut queue)
+}
+
+/// Avanza el saludo y entrega a `core` lo que ya se pueda leer.
+fn Daemon.pump(mut d: Daemon, i: u64, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let link = d.conns[i].link
+    let plain = std.bytes.Bytes.new()
+    let ended = (try d.advance(i, at, link, mut plain, mut queue)).err()
+    if !plain.is_empty() { d.core.received(at, link, plain, mut queue) }
+    if ended is .Some(e) { d.lost(i, e == .Pin, mut queue) }
+}
+
+fn Daemon.advance(mut d: Daemon, i: u64, at: aesy.core.Now, link: u64, mut plain: std.bytes.Bytes, mut queue: Vec<aesy.core.Action>)
+    needs { World } fails { aesy.tls.Failure }
+{
+    if !d.conns[i].wire.up {
+        d.conns[i].wire.up = d.conns[i].wire.tls[0].handshake()?
+        d.conns[i].wire.drain()?
+        if (try d.conns[i].wire.flush(mut d.poller)) is .Err(_) { fail aesy.tls.Failure.Closed }
+        if !d.conns[i].wire.up { return }
+        let cert = d.conns[i].wire.tls[0].peer_cert()?
+        d.core.secured(at, link, cert, aesy.tls.cert_cn(cert)?, aesy.tls.cert_spki(cert)?, mut queue)
+    }
+    while d.conns[i].wire.tls[0].read(mut plain)? > 0 {}
+}
+
+fn Daemon.link_ready(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let link = d.conns[i].link
+    let fresh = std.bytes.Bytes.new()
+    try {
+        if d.conns[i].wire.dialing {
+            if !event.writable { return }
+            std.sys.Net.connect_finish(d.conns[i].wire.fd)?
+            d.conns[i].wire.dialing = false
+            d.core.dialed(at, link, mut queue)
+            return
+        }
+        if event.writable { d.conns[i].wire.flush(mut d.poller)? }
+        if !event.readable { return }
+        d.conns[i].wire.receive(mut fresh)?
+        if !d.conns[i].wire.tls.is_empty_linear() { d.conns[i].wire.tls[0].feed(fresh)? }
+    } catch { _ => { d.lost(i, false, mut queue); return } }
+    if d.conns[i].wire.tls.is_empty_linear() { d.core.received(at, link, fresh, mut queue) } else { d.pump(i, at, mut queue) }
+}
+
+fn Daemon.accept(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let .Ok(fd) = (try std.sys.Net.accept_nonblocking(d.listener)) else { return }
+    let link: Option<u64> = if (try std.os.peer_addr(fd)) is .Ok(bits) { d.core.accepted(at, std.sys.Ipv4Addr.from_bits(bits).text()) } else { .None }
+    let .Some(no) = link else { std.sys.Net.close_quiet(move fd); return }
+    if (try d.add_conn(no, move fd, false)) is .Err(_) { d.core.closed(no, false, mut queue) }
+}
+
+/// NA-2: el anuncio no se responde por UDP ni cambia nada guardado. Se llama a quien lo mandó.
+fn Daemon.hear(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let bytes = std.bytes.Bytes.new()
+    let .Ok(info) = (try std.sys.Net.recv_from(d.udp, mut bytes, aesy.core.MAX_IDENTITY)) else { return }
+    if info.addr is .V4 { ip, .. } { d.core.announced(at, ip.text(), bytes, mut queue) }
+}
+
+fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message, mut _queue: Vec<aesy.core.Action>) needs { World } {
+    if message is .File(f) {
+        if (try d.fetch(at, id, f)) is .Err(why) { d.publish_failure(id, f.name, true, why) }
+        return
+    }
+    d.publish_packet(at, id, message)
+}
+
+fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    d.core.tick(at, mut queue)
+    if d.unsaved { d.save() }
+    d.tick_transfers(at, mut queue)
+    if at.mono >= d.addresses_at {
+        d.addresses_at = at.mono + ADDRESSES_MS
+        if (try std.sys.Net.local_addrs()) is .Ok(found) && found != d.addresses {
+            d.addresses = found
+            d.announce_at = 0
+        }
+    }
+    let missing = d.core.views(at).any { v => v.paired && !v.online }
+    if !missing { d.missing_since = .None }
+    else if d.missing_since is .None { d.missing_since = .Some(at.mono); d.announce_at = 0 }
+    if at.mono < d.announce_at { return }
+    d.announce(at)
+    d.announce_at = match d.missing_since {
+        .None => NEVER,
+        .Some(since) => at.mono + if at.mono - since < SEEK_SLOW_MS { SEEK_FAST_MS } else { SEEK_SLOW_MS },
+    }
+}
+
+fn Daemon.announce(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    let packet = d.core.announcement(at)
+    // Sin red falla, y se repite cuando cambien las direcciones.
+    let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), DISCOVERY), packet)
+    for ip in d.hosts { let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(ip, DISCOVERY), packet) }
+}
+
+fn Daemon.wait_ms(d: Daemon, at: aesy.core.Now) -> u64 {
+    let next = std.num.min(d.addresses_at, d.announce_at)
+    let own = if next > at.mono { next - at.mono } else { 0 }
+    std.num.min(own, d.core.next_tick(at) ?? own)
+}
+
+fn Daemon.ready(mut d: Daemon, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let no = event.token.raw / KINDS
+    match event.token.raw % KINDS {
+        LISTENER => d.accept(at, mut queue),
+        UDP => d.hear(at, mut queue),
+        IPC => d.accept_client(),
+        DATA => if d.transfer_at(no) is .Some(i) { d.data_ready(i, event, at) },
+        LINK => if d.conn_at(no) is .Some(i) { d.link_ready(i, event, at, mut queue) },
+        _ => for i in 0..d.clients.len_linear() {
+            if d.clients[i].no == no && !d.clients[i].dead { d.client_ready(i, event, at, mut queue) }
+        }
+    }
+}
+
+/// Se cierra al final de cada vuelta: así ningún índice cambia mientras se usa.
+fn Daemon.sweep(mut d: Daemon) needs { World } {
+    let i: u64 = 0
+    while i < d.conns.len_linear() {
+        if !d.conns[i].dead { i += 1; continue }
+        let Conn { wire, .. } = d.conns.swap_remove(i) ?? return
+        wire.free(mut d.poller)
+    }
+    i = 0
+    while i < d.transfers.len_linear() {
+        if !d.transfers[i].over { i += 1; continue }
+        let t = d.transfers.swap_remove(i) ?? return
+        t.free(mut d.poller)
+    }
+    i = 0
+    while i < d.clients.len_linear() {
+        if !d.clients[i].dead { i += 1; continue }
+        let Client { wire, .. } = d.clients.swap_remove(i) ?? return
+        wire.free(mut d.poller)
+    }
+}
+
+fn Daemon.turn(mut d: Daemon, mut events: Vec<std.sys.PollEvent>) needs { World } fails { std.sys.IoError } {
+    let queue: Vec<aesy.core.Action> = []
+    d.tick(now(), mut queue)
+    d.run(now(), mut queue)
+    d.sweep()
+    std.sys.Poll.wait(mut d.poller, mut events, .Some(d.wait_ms(now()) * 1_000_000))?
+    for event in events {
+        let at = now()
+        d.ready(event, at, mut queue)
+        d.run(at, mut queue)
+    }
+}

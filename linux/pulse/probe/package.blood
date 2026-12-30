@@ -1,0 +1,8 @@
+/// Sonda de solo lectura contra el socket nativo real de PulseAudio/PipeWire.
+Package {
+    name: "aesy.pulse.probe"
+    entry: "aesy.pulse.probe.main"
+    caps: [.Net, .Env, .Stdio, .Fs]
+    ffi: Ffi {}
+    deps: [Dep { name: "aesy.pulse", source: .Path { path: ".." }, caps: [] }]
+}

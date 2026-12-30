@@ -1,0 +1,7 @@
+/// `core` para Android: entra un pedido en JSON y sale lo que hay que hacer, también en JSON.
+Package {
+    name: "aesy.bridge"
+    caps: []
+    ffi: Ffi { symbols: ["Java_dev_aesy_Core_*", "@indirect"] }
+    deps: [Dep { name: "aesy.core", source: .Path { path: "../../core" }, caps: [] }]
+}

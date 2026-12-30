@@ -1,0 +1,83 @@
+namespace aesy.mpris
+
+fn fuzz_val(mut t: std.Tape) -> aesy.dbus.Value {
+    let k = t.pick(8)
+    if k == 0 { .Str(t.ascii(24)) }
+    else if k == 1 { .I64(t.uint_span(0, 100000000).to_i64()) }
+    else if k == 2 { .U64(t.uint_span(0, 100000000)) }
+    else if k == 3 { .I32(t.uint_span(0, 10000).to_i32()) }
+    else if k == 4 { .F64(t.uint_span(0, 500).to_f64() / 100.0) }
+    else if k == 5 { .Bool(t.bool()) }
+    else if k == 6 { .Path("/org/mpris/track/${t.pick(5)}") }
+    else { aesy.dbus.array_str([t.ascii(12), t.ascii(12)]) }
+}
+
+test "fuzz mpris feed never panics" (seed: u64, mut t: std.Tape) {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    let events: Vec<Event> = []
+    let ops = t.pick(8)
+    for _ in 0..ops {
+        let kind = t.pick(4)
+        let msg = if kind == 0 {
+            aesy.dbus.Message {
+                kind: .Signal,
+                sender: if t.bool() { "org.freedesktop.DBus" } else { ":1.${t.pick(10)}" },
+                path: "/org/freedesktop/DBus",
+                interface: "org.freedesktop.DBus",
+                member: "NameOwnerChanged",
+                body: [
+                    .Str("org.mpris.MediaPlayer2.${t.ascii(8)}"),
+                    .Str(":1.${t.pick(10)}"),
+                    if t.bool() { .Str(":1.${t.pick(10)}") } else { .Str("") },
+                ],
+            }
+        } else if kind == 1 {
+            aesy.dbus.Message {
+                kind: .Signal,
+                sender: ":1.${t.pick(10)}",
+                path: "/org/mpris/MediaPlayer2",
+                interface: "org.freedesktop.DBus.Properties",
+                member: "PropertiesChanged",
+                body: [
+                    .Str(if t.bool() { "org.mpris.MediaPlayer2.Player" } else { "org.mpris.MediaPlayer2" }),
+                    aesy.dbus.dict_sv([
+                        ("PlaybackStatus", fuzz_val(mut t)),
+                        ("Volume", fuzz_val(mut t)),
+                        ("Shuffle", fuzz_val(mut t)),
+                        ("LoopStatus", fuzz_val(mut t)),
+                        ("Rate", fuzz_val(mut t)),
+                        ("Position", fuzz_val(mut t)),
+                        ("CanControl", fuzz_val(mut t)),
+                        ("Identity", fuzz_val(mut t)),
+                        ("Metadata", aesy.dbus.dict_sv([
+                            ("xesam:title", fuzz_val(mut t)),
+                            ("xesam:artist", fuzz_val(mut t)),
+                            ("xesam:album", fuzz_val(mut t)),
+                            ("mpris:length", fuzz_val(mut t)),
+                            ("mpris:trackid", fuzz_val(mut t)),
+                        ])),
+                    ]),
+                    aesy.dbus.array_str([if t.bool() { "Metadata" } else { "Identity" }]),
+                ],
+            }
+        } else if kind == 2 {
+            aesy.dbus.Message {
+                kind: .Signal,
+                sender: ":1.${t.pick(10)}",
+                path: "/org/mpris/MediaPlayer2",
+                interface: "org.mpris.MediaPlayer2.Player",
+                member: "Seeked",
+                body: [fuzz_val(mut t)],
+            }
+        } else {
+            aesy.dbus.Message {
+                kind: if t.bool() { .Return } else { .Error },
+                reply_to: .Some(t.pick(20).to_u32()),
+                body: [fuzz_val(mut t)],
+            }
+        }
+        let _ = m.feed(mut bus, msg, t.uint_span(0, 1000000), mut events)
+        let _ = bus.take()
+    }
+}

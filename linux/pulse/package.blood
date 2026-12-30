@@ -1,0 +1,6 @@
+/// Cliente del protocolo nativo de PulseAudio/PipeWire, sin sockets ni E/S.
+Package {
+    name: "aesy.pulse"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

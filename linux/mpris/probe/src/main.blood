@@ -1,0 +1,215 @@
+namespace aesy.mpris.probe
+
+priv fn connect_bus(sock: str, uid: u32) -> (std.os.Fd, aesy.dbus.Bus) needs { std.os.Libc } fails { std.os.Errno, aesy.dbus.Broken } {
+    let fd = std.os.unix_connect(sock)?
+    errdefer { let _ = try std.os.close(move fd) }
+    let bus = aesy.dbus.Bus.new(uid)
+    let out = bus.take()
+    if !out.is_empty() {
+        std.os.send_all(fd, out)?
+    }
+    let rx = std.bytes.Bytes.zeroed(4096)
+    let incoming: Vec<aesy.dbus.Message> = []
+    while bus.name.is_empty() {
+        let n = std.os.recv(fd, mut rx.slice_mut(0, rx.len()))?
+        if n == 0 { break }
+        bus.feed(rx.view_range(0, n), mut incoming)?
+        let to_send = bus.take()
+        if !to_send.is_empty() {
+            std.os.send_all(fd, to_send)?
+        }
+    }
+    (fd, bus)
+}
+
+priv fn flush_bus(fd: std.os.Fd, mut bus: aesy.dbus.Bus) needs { std.os.Libc } fails { std.os.Errno } {
+    let out = bus.take()
+    if !out.is_empty() {
+        std.os.send_all(fd, out)?
+    }
+}
+
+priv fn fake_root_props() -> aesy.dbus.Value {
+    aesy.dbus.dict_sv([
+        ("Identity", .Str("Fake Player")),
+        ("CanQuit", .Bool(false)),
+        ("CanRaise", .Bool(false)),
+    ])
+}
+
+priv fn fake_player_props(status: str, vol: f64, pos_us: i64) -> aesy.dbus.Value {
+    let meta = aesy.dbus.dict_sv([
+        ("mpris:trackid", .Path("/org/mpris/fake/1")),
+        ("mpris:length", .I64(180000000)),
+        ("xesam:title", .Str("Fake Track")),
+        ("xesam:artist", aesy.dbus.array_str(["Fake Artist"])),
+        ("xesam:album", .Str("Fake Album")),
+    ])
+    aesy.dbus.dict_sv([
+        ("PlaybackStatus", .Str(status.clone())),
+        ("Rate", .F64(1.0)),
+        ("CanControl", .Bool(true)),
+        ("CanPlay", .Bool(true)),
+        ("CanPause", .Bool(true)),
+        ("CanGoNext", .Bool(true)),
+        ("CanGoPrevious", .Bool(true)),
+        ("CanSeek", .Bool(true)),
+        ("Position", .I64(pos_us)),
+        ("Volume", .F64(vol)),
+        ("Shuffle", .Bool(false)),
+        ("LoopStatus", .Str("None")),
+        ("Metadata", move meta),
+    ])
+}
+
+priv fn run_fake_player(sock: str, uid: u32) needs { std.os.Libc, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    let (fd, bus) = connect_bus(sock, uid)?
+    defer { let _ = try std.os.close(move fd) }
+
+    let req = aesy.dbus.Message {
+        kind: .Call,
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "RequestName",
+        destination: "org.freedesktop.DBus",
+        body: [.Str("org.mpris.MediaPlayer2.fake"), .U32(0)],
+    }
+    let _ = bus.call(move req)?
+    flush_bus(fd, mut bus)?
+    std.sys.Stdio.write_err_bytes("fake: ready\n")?
+
+    let status = "Playing"
+    let vol: f64 = 0.8
+    let pos_us: i64 = 5000000
+    let rx = std.bytes.Bytes.zeroed(8192)
+    let incoming: Vec<aesy.dbus.Message> = []
+    let saw_pause = false
+    let saw_vol = false
+
+    let rounds: u64 = 0
+    while rounds < 200 {
+        let n = std.os.recv(fd, mut rx.slice_mut(0, rx.len()))?
+        if n == 0 { break }
+        bus.feed(rx.view_range(0, n), mut incoming)?
+        for msg in incoming {
+            if msg.kind == .Call && msg.interface == "org.freedesktop.DBus.Properties" && msg.member == "GetAll" {
+                let iface = if msg.body.len() >= 1 { msg.body[0].as_str() ?? "" } else { "" }
+                if iface == "org.mpris.MediaPlayer2" {
+                    bus.reply(msg, [fake_root_props()])?
+                } else {
+                    bus.reply(msg, [fake_player_props(status, vol, pos_us)])?
+                }
+            } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && msg.member == "Pause" {
+                status = "Paused"
+                saw_pause = true
+                bus.reply(msg, [])?
+                bus.signal(
+                    "/org/mpris/MediaPlayer2",
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                    [
+                        .Str("org.mpris.MediaPlayer2.Player"),
+                        aesy.dbus.dict_sv([("PlaybackStatus", .Str("Paused"))]),
+                        aesy.dbus.array_str([]),
+                    ],
+                )?
+            } else if msg.kind == .Call && msg.interface == "org.freedesktop.DBus.Properties" && msg.member == "Set" {
+                if msg.body.len() >= 3 && msg.body[1].as_str() == .Some("Volume") {
+                    vol = match msg.body[2] {
+                        .Variant(inner) => inner.get().as_f64() ?? vol,
+                        _ => msg.body[2].as_f64() ?? vol,
+                    }
+                    saw_vol = true
+                    bus.reply(msg, [])?
+                    bus.signal(
+                        "/org/mpris/MediaPlayer2",
+                        "org.freedesktop.DBus.Properties",
+                        "PropertiesChanged",
+                        [
+                            .Str("org.mpris.MediaPlayer2.Player"),
+                            aesy.dbus.dict_sv([("Volume", .F64(vol))]),
+                            aesy.dbus.array_str([]),
+                        ],
+                    )?
+                }
+            }
+        }
+        incoming.clear()
+        flush_bus(fd, mut bus)?
+        if saw_pause && saw_vol {
+            std.sys.Stdio.write_out("FAKE_OK\n")?
+            break
+        }
+        rounds += 1
+    }
+}
+
+priv fn run_client(sock: str, uid: u32) needs { std.os.Libc, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    let (fd, bus) = connect_bus(sock, uid)?
+    defer { let _ = try std.os.close(move fd) }
+
+    let m = aesy.mpris.Mpris.new()
+    m.start(mut bus)
+    flush_bus(fd, mut bus)?
+
+    let rx = std.bytes.Bytes.zeroed(8192)
+    let incoming: Vec<aesy.dbus.Message> = []
+    let events: Vec<aesy.mpris.Event> = []
+    let sent_actions = false
+    let got_paused = false
+    let got_vol = false
+
+    let rounds: u64 = 0
+    while rounds < 200 {
+        let n = std.os.recv(fd, mut rx.slice_mut(0, rx.len()))?
+        if n == 0 { break }
+        bus.feed(rx.view_range(0, n), mut incoming)?
+        for msg in incoming {
+            let _ = m.feed(mut bus, msg, 1000, mut events)
+        }
+        incoming.clear()
+        events.clear()
+
+        if !sent_actions {
+            if m.player("Fake Player", 1000) is .Some(st) {
+                std.sys.Stdio.write_err_bytes("client: saw player playing=${st.playing} title=${st.title} artist=${st.artist}\n")?
+                if st.title == .Some("Fake Track") && st.artist == .Some("Fake Artist") && st.playing == .Some(true) {
+                    assert m.act(mut bus, "Fake Player", .Pause, 1000)
+                    assert m.act(mut bus, "Fake Player", .Volume(42), 1000)
+                    sent_actions = true
+                    std.sys.Stdio.write_err_bytes("client: sent actions\n")?
+                }
+            }
+        } else {
+            if m.player("Fake Player", 1000) is .Some(st) {
+                if st.playing == .Some(false) { got_paused = true }
+                if st.volume == .Some(42) { got_vol = true }
+            }
+        }
+        flush_bus(fd, mut bus)?
+        if got_paused && got_vol {
+            std.sys.Stdio.write_out("CLIENT_OK\n")?
+            return
+        }
+        rounds += 1
+    }
+    std.sys.Stdio.write_err_bytes("CLIENT_TIMEOUT\n")?
+}
+
+pub fn main() fails { std.os.Errno, std.sys.IoError, aesy.dbus.Broken } {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 3 {
+            std.sys.Stdio.write_err_bytes("usage: probe fake-player|client <sock> <uid>\n")?
+            return
+        }
+        let mode = args[0]
+        let sock = args[1]
+        let uid = (try std.num.parse_u64(args[2])).ok() ?? 0
+        if mode == "fake-player" {
+            run_fake_player(sock, uid.to_u32())?
+        } else {
+            run_client(sock, uid.to_u32())?
+        }
+    }
+}

@@ -1,0 +1,12 @@
+/// Prueba de integración de aesy.mpris contra un dbus-daemon privado con un reproductor falso.
+Package {
+    name: "aesy.mpris.probe"
+    entry: "aesy.mpris.probe.main"
+    caps: [.Net, .Stdio, .Env, .Fs, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "aesy.mpris", source: .Path { path: ".." }, caps: [] },
+        Dep { name: "aesy.dbus", source: .Path { path: "../../dbus" }, caps: [] },
+        Dep { name: "aesy.core", source: .Path { path: "../../../core" }, caps: [] },
+    ]
+}

@@ -1,0 +1,66 @@
+namespace aesy.bridge
+
+const PC: str = "0123456789abcdef0123456789abcdef"
+const PHONE: str = "ffffffffffffffffffffffffffffffff"
+
+fn session(id: str, state: str = "") -> Option<Session> {
+    let kinds = "[\"kdeconnect.ping\",\"aesy.beat\"]"
+    let line = "{\"id\":\"$id\",\"name\":\"n\",\"kind\":\"phone\",\"port\":1716,\"spki\":\"AQI=\",\"accepts\":$kinds,\"sends\":$kinds,\"state\":\"$state\"}"
+    start(aesy.core.parse_json(std.bytes.of_str(line), 65536)?)
+}
+
+/// `fields` sin llaves. Devuelve la respuesta ya leída.
+fn ask(mut s: Session, fields: str) -> std.json.Value {
+    let reply = s.step(std.bytes.of_str("{\"mono\":1000,\"wall\":1700000000000,$fields}"))
+    aesy.core.parse_json(reply, 4194304) ?? .Null
+}
+
+fn action(reply: std.json.Value, name: str) -> Option<std.json.Value> {
+    let list = reply.get_view("actions")?
+    for i in 0..list.len() { if list.at_view(i) is .Some(a) && aesy.core.text(a, "act") == .Some(name.clone()) { return .Some(a.to_owned()) } }
+    .None
+}
+
+fn field(o: Option<std.json.Value>, key: str) -> str { if o is .Some(v) { aesy.core.text(v, key) ?? "?" } else { "?" } }
+
+test "dos puentes se conectan, comparan el código, se emparejan y se hablan" {
+    let .Some(pc) = session(PC) else { assert false; return }
+    let .Some(phone) = session(PHONE) else { assert false; return }
+    let hello = field(.Some(ask(mut pc, "\"do\":\"announcement\"")), "data")
+    let dial = action(ask(mut phone, "\"do\":\"announced\",\"host\":\"10.0.0.2\",\"data\":\"$hello\""), "dial")
+    assert field(dial, "host") == "10.0.0.2"
+    assert aesy.core.count(ask(mut pc, "\"do\":\"accepted\",\"host\":\"10.0.0.3\""), "link") == .Some(1)
+    let up = ask(mut phone, "\"do\":\"dialed\",\"link\":1")
+    let secure = action(ask(mut pc, "\"do\":\"received\",\"link\":1,\"data\":\"${field(action(up, "write"), "data")}\""), "secure")
+    assert secure is .Some(s) && !aesy.core.yes(s, "server") && field(secure, "pinned") == ""
+    // Cada uno presenta su certificado y manda su identidad cifrada.
+    let a = ask(mut pc, "\"do\":\"secured\",\"link\":1,\"cert\":\"Ag==\",\"cn\":\"$PHONE\",\"spki\":\"AgI=\"")
+    let b = ask(mut phone, "\"do\":\"secured\",\"link\":1,\"cert\":\"AQ==\",\"cn\":\"$PC\",\"spki\":\"AQE=\"")
+    let _ = ask(mut pc, "\"do\":\"received\",\"link\":1,\"data\":\"${field(action(b, "write"), "data")}\"")
+    let seen = ask(mut phone, "\"do\":\"received\",\"link\":1,\"data\":\"${field(action(a, "write"), "data")}\"")
+    assert action(seen, "devices") is .Some(_)
+    let asked = ask(mut phone, "\"do\":\"pair\",\"id\":\"$PC\"")
+    let got = ask(mut pc, "\"do\":\"received\",\"link\":1,\"data\":\"${field(action(asked, "write"), "data")}\"")
+    let zeros = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    let .Some(code) = action(got, "code") else { assert false; return }
+    let _ = ask(mut pc, "\"do\":\"coded\",\"link\":1,\"seconds\":${aesy.core.count(code, "seconds") ?? 0},\"digest\":\"$zeros\"")
+    assert field(.Some(ask(mut pc, "\"do\":\"confirm\",\"id\":\"$PHONE\",\"code\":\"11111111\"")), "why") == "refused"
+    let sure = ask(mut pc, "\"do\":\"confirm\",\"id\":\"$PHONE\",\"code\":\"00000000\"")
+    let state = field(action(sure, "save"), "state")
+    assert field(action(sure, "pairing"), "how") == "paired"
+    // Lo guardado sirve para arrancar de nuevo.
+    assert session(PC, state.replace("\"", "\\\"")) is .Some(_)
+    let ping = "\"packet\":{\"type\":\"kdeconnect.ping\",\"body\":{\"message\":\"ñ\"}}"
+    assert aesy.core.yes(ask(mut pc, "\"do\":\"send\",\"id\":\"$PHONE\",$ping"), "ok")
+    assert field(.Some(ask(mut phone, "\"do\":\"send\",\"id\":\"$PC\",$ping")), "why") == "unpaired"
+    assert field(.Some(ask(mut pc, "\"do\":\"channel\",\"id\":\"$PHONE\"")), "host") == "10.0.0.3"
+}
+
+test "un pedido roto se rechaza y una lista rota no arranca" {
+    let .Some(s) = session(PC) else { assert false; return }
+    for bad in ["", "[]", "{}", "{\"do\":\"received\",\"link\":1,\"data\":\"%\"}", "{\"do\":\"nada\"}", "{\"do\":\"allow\",\"feature\":\"root\",\"on\":true}"] {
+        let reply = aesy.core.parse_json(s.step(std.bytes.of_str(bad)), 65536) ?? .Null
+        assert !aesy.core.yes(reply, "ok") && aesy.core.text(reply, "why") == .Some("bad")
+    }
+    assert session(PC, "roto") is .None && session("corto") is .None
+}

@@ -1,0 +1,71 @@
+namespace aesy.pulse
+
+test "fuzz tag reader and frame decoder never panic" (seed: u64, mut t: std.Tape) {
+    let data = t.bytes(256)
+    let rx = std.bytes.Bytes.from_vec(data.clone())
+    let _ = (try take_frame(mut rx)).ok()
+
+    let r = TagReader.new(data)
+    let ops = t.pick(8)
+    for _ in 0..ops {
+        let kind = t.pick(12)
+        if kind == 0 { let _ = (try r.get_u8()).ok() }
+        else if kind == 1 { let _ = (try r.get_u32()).ok() }
+        else if kind == 2 { let _ = (try r.get_u64()).ok() }
+        else if kind == 3 { let _ = (try r.get_s64()).ok() }
+        else if kind == 4 { let _ = (try r.get_usec()).ok() }
+        else if kind == 5 { let _ = (try r.get_volume()).ok() }
+        else if kind == 6 { let _ = (try r.get_bool()).ok() }
+        else if kind == 7 { let _ = (try r.get_str_opt()).ok() }
+        else if kind == 8 { let _ = (try r.get_sample_spec()).ok() }
+        else if kind == 9 { let _ = (try r.get_channel_map()).ok() }
+        else if kind == 10 { let _ = (try r.get_cvolume()).ok() }
+        else { let _ = (try r.skip_proplist()).ok() }
+    }
+}
+
+test "fuzz pulse feed never panics" (seed: u64, mut t: std.Tape) {
+    let cookie: Vec<u8> = []
+    let p = Pulse.new(cookie, "fuzz")
+    let _ = p.take()
+    let events: Vec<Event> = []
+    let mode = t.pick(4)
+    if mode == 0 {
+        let raw = t.bytes(300)
+        let _ = (try p.feed(raw, mut events)).ok()
+    } else if mode == 1 {
+        // Cabecera válida con cuerpo aleatorio.
+        let body = t.bytes(160)
+        let frame = std.bytes.Bytes.new()
+        frame.push_u32_be(body.len().to_u32())
+        frame.push_u32_be(CHANNEL_COMMAND)
+        frame.push_u32_be(0)
+        frame.push_u32_be(0)
+        frame.push_u32_be(0)
+        frame.push_bytes(body)
+        let _ = (try p.feed(frame, mut events)).ok()
+    } else if mode == 2 {
+        // Respuesta AUTH seguida de paquetes aleatorios.
+        let w = TagWriter.new()
+        w.put_u32(CMD_REPLY)
+        w.put_u32(1)
+        w.put_u32(t.pick(50).to_u32())
+        let out = std.bytes.Bytes.new()
+        w.finish_frame(mut out)
+        out.push_bytes(t.bytes(160))
+        let _ = (try p.feed(out, mut events)).ok()
+    } else {
+        // Avisos de reproducción (REQUEST / PLAYBACK_STREAM_KILLED) con valores arbitrarios.
+        let w = TagWriter.new()
+        let cmd = if t.pick(2) == 0 { CMD_REQUEST } else { CMD_PLAYBACK_STREAM_KILLED }
+        w.put_u32(cmd)
+        w.put_u32(INVALID_INDEX)
+        w.put_u32(t.pick(16).to_u32())
+        if cmd == CMD_REQUEST {
+            w.put_u32(t.uint_span(0, 0xffffffff).to_u32())
+        }
+        let out = std.bytes.Bytes.new()
+        w.finish_frame(mut out)
+        let _ = (try p.feed(out, mut events)).ok()
+    }
+}

@@ -1,0 +1,12 @@
+/// El proceso que mantiene las conexiones y hace el trabajo en la PC. La interfaz y la terminal le hablan
+/// por un socket local.
+Package {
+    name: "aesy.daemon"
+    entry: "aesy.daemon.main"
+    caps: [.Net, .Fs, .Env, .Stdio, .Clock, .Random, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "aesy.tls", source: .Path { path: "../native/tls" }, caps: [], allow_ffi: true }
+    ]
+}

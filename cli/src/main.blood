@@ -1,0 +1,243 @@
+namespace aesy.cli
+
+priv const USAGE: str = "Uso: aesy ORDEN [EQUIPO] [DATOS]
+
+  devices                       equipos conocidos y cercanos
+  connect IP                    busca un equipo por su dirección
+  pair EQUIPO                   pide emparejar
+  confirm EQUIPO CODIGO         acepta, después de comparar el código con el otro equipo
+  reject EQUIPO                 rechaza, cancela o desempareja
+  allow EQUIPO FUNCION on|off   cambia un permiso
+  ping EQUIPO [TEXTO]
+  ring EQUIPO                   lo hace sonar
+  text EQUIPO TEXTO             manda un texto o un enlace
+  send EQUIPO RUTA...           manda archivos o carpetas y muestra el avance
+  cancel EQUIPO                 corta las transferencias con ese equipo
+  watch                         muestra las novedades en JSON
+
+EQUIPO es el nombre, el ID o el comienzo del ID."
+
+@derive(Copy, Eq, Show)
+priv enum Stop { Usage, NoDaemon, Closed, NoDevice, Ambiguous }
+
+priv linear struct Daemon { fd: std.os.Fd, rx: std.bytes.Bytes }
+
+priv fn Daemon.open() -> Daemon needs { std.sys.Unix, std.sys.Env } fails { Stop } {
+    let path = std.sys.Env.var("AESY_SOCKET") ?? "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/aesy.sock"
+    let .Ok(fd) = (try std.sys.Unix.connect(path)) else { fail Stop.NoDaemon }
+    Daemon { fd, rx: std.bytes.Bytes.new() }
+}
+
+priv fn Daemon.close(move d: Daemon) needs { std.sys.Net } {
+    let Daemon { fd, .. } = move d
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Daemon.line(mut d: Daemon) -> Vec<u8> needs { std.sys.Net } fails { Stop } {
+    loop {
+        match aesy.core.take_line(mut d.rx, aesy.core.MAX_PACKET * 2) {
+            .Ok(.Some(found)) => return found,
+            .Ok(.None) => {}
+            .Err(_) => fail Stop.Closed,
+        }
+        if (std.sys.Net.recv_upto(d.fd, mut d.rx, 65536) ?? 0) == 0 { fail Stop.Closed }
+    }
+}
+
+priv fn Daemon.ask(mut d: Daemon, order: str, body: (mut std.json.Writer) -> ()) -> std.json.Value needs { std.sys.Net } fails { Stop } {
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        o.field_str("do", order)
+        body(mut o)
+    }
+    w.newline()
+    if (try std.sys.Net.send(d.fd, w.finish_bytes())) is .Err(_) { fail Stop.Closed }
+    // Las novedades siguen llegando: la respuesta es la primera línea con `ok`.
+    loop {
+        let reply = d.value()?
+        if aesy.core.flag(reply, "ok") is .Some(_) { return reply }
+    }
+}
+
+priv fn Daemon.value(mut d: Daemon) -> std.json.Value needs { std.sys.Net } fails { Stop } {
+    let .Some(root) = aesy.core.parse_json(d.line()?, aesy.core.MAX_PACKET * 2) else { fail Stop.Closed }
+    root
+}
+
+/// La respuesta a `watch` y, enseguida, la lista de equipos.
+priv fn Daemon.devices(mut d: Daemon) -> std.json.Value needs { std.sys.Net } fails { Stop } {
+    let _ = d.ask("watch", { mut _o => })?
+    let event = d.value()?
+    event.get("devices") ?? .Null
+}
+
+priv fn find(devices: std.json.Value, wanted: str) -> str fails { Stop } {
+    let found = ""
+    for i in 0..devices.len() {
+        let .Some(o) = devices.at_view(i) else { continue }
+        let id = aesy.core.text(o, "id") ?? ""
+        if id == wanted { return id }
+        if id.starts_with(wanted) || aesy.core.text(o, "name") == .Some(wanted.clone()) {
+            if !found.is_empty() { fail Stop.Ambiguous }
+            found = id
+        }
+    }
+    if found.is_empty() { fail Stop.NoDevice }
+    found
+}
+
+priv fn show(devices: std.json.Value) -> str {
+    let out = ""
+    for i in 0..devices.len() {
+        let .Some(o) = devices.at_view(i) else { continue }
+        let id = aesy.core.text(o, "id") ?? ""
+        let state = if aesy.core.yes(o, "paired") { if aesy.core.yes(o, "online") { "conectado" } else { "sin conexión" } } else { "sin emparejar" }
+        out.push("${id[..std.num.min(id.len(), 8)]}  \"${aesy.core.text(o, "name") ?? ""}\"  $state")
+        if aesy.core.yes(o, "impostor") { out.push("  ATENCIÓN: otro equipo usó este ID con un certificado distinto") }
+        let allowed = aesy.core.strings(o, "allowed")
+        if !allowed.is_empty() { out.push("\n          permitido: ${std.text.join(allowed, ", ")}") }
+        if o.get_view("asking") is .Some(ask) {
+            out.push("\n          ${if aesy.core.yes(ask, "theirs") { "pide emparejar" } else { "esperando" }}, código ${aesy.core.text(ask, "code") ?? ""}")
+        }
+        out.push("\n")
+    }
+    if out.is_empty() { "No hay equipos. Abrí Aesy o KDE Connect en el otro, en la misma red.\n" } else { out }
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text)) }
+
+priv fn arg(n: u64) -> str needs { std.sys.Env } fails { Stop } {
+    let .Some(found) = std.sys.Env.arg(n) else { fail Stop.Usage }
+    found
+}
+
+priv fn rest(first: u64) -> str needs { std.sys.Env } {
+    let words: Vec<str> = []
+    let n = first
+    while std.sys.Env.arg(n) is .Some(word) { words.push(word); n += 1 }
+    std.text.join(words, " ")
+}
+
+/// `send` con un paquete de KDE Connect: el daemon lo interpreta y lo vuelve a armar.
+priv fn Daemon.packet(mut d: Daemon, id: str, kind: str, body: (mut std.json.Writer) -> ()) -> std.json.Value needs { std.sys.Net } fails { Stop } {
+    d.ask("send", { mut o =>
+        o.field_str("id", id)
+        o.field_object("packet") { mut p =>
+            p.field_str("type", kind)
+            p.field_object("body", body)
+        }
+    })?
+}
+
+priv fn run() -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let order = arg(0)?
+    let d = Daemon.open()?
+    defer d.close()
+    if order == "connect" {
+        let host = arg(1)?
+        return report(d.ask("connect", { mut o => o.field_str("host", host) })?)
+    }
+    let devices = d.devices()?
+    if order == "devices" { print(show(devices)); return 0 }
+    if order == "watch" {
+        while true { print(d.line()?.to_str() ?? ""); print("\n") }
+    }
+    let id = find(devices, arg(1)?)?
+    if order == "send" { return d.send(id)? }
+    let reply = match order {
+        "pair" | "reject" | "cancel" => d.ask(order, { mut o => o.field_str("id", id) })?,
+        "confirm" => {
+            let code = arg(2)?.upper()
+            d.ask(order, { mut o => o.field_str("id", id); o.field_str("code", code) })?
+        }
+        "allow" => {
+            let feature = arg(2)?
+            let on = match arg(3)? { "on" => true, "off" => false, _ => fail Stop.Usage }
+            d.ask(order, { mut o => o.field_str("id", id); o.field_str("feature", feature); o.field_bool("on", on) })?
+        }
+        "ping" => {
+            let text = rest(2)
+            d.packet(id, "kdeconnect.ping", { mut b => if !text.is_empty() { b.field_str("message", text) } })?
+        }
+        "ring" => d.packet(id, "kdeconnect.findmyphone.request", { mut _b => })?,
+        "text" => {
+            let text = rest(2)
+            if text.is_empty() { fail Stop.Usage }
+            d.packet(id, "kdeconnect.share.request", { mut b => b.field_str(if aesy.core.is_web(text) { "url" } else { "text" }, text) })?
+        }
+        _ => fail Stop.Usage,
+    }
+    report(reply)
+}
+
+priv fn size_text(bytes: u64) -> str {
+    if bytes < 1024 { "$bytes B" } else if bytes < 1 << 20 { "${bytes >> 10} KiB" } else if bytes < 1 << 30 { "${bytes >> 20} MiB" }
+    else { "${bytes >> 30},${(bytes >> 20) % 1024 * 10 / 1024} GiB" }
+}
+
+/// Manda las rutas y espera a que terminen todas. 1 si alguna falló.
+priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let here = std.sys.Env.var("PWD") ?? "/"
+    let paths: Vec<str> = []
+    let n: u64 = 2
+    while std.sys.Env.arg(n) is .Some(path) {
+        paths.push(std.path.normalize(if path.starts_with("/") { path } else { "$here/$path" }))
+        n += 1
+    }
+    if paths.is_empty() { fail Stop.Usage }
+    let reply = d.ask("file", { mut o => o.field_str("id", id); o.field("paths", paths) })?
+    if !aesy.core.yes(reply, "ok") { return report(reply) }
+    let failed: u8 = 0
+    loop {
+        let e = d.value()?
+        if aesy.core.text(e, "event") != .Some("transfer") || aesy.core.text(e, "id") != .Some(id.clone()) || aesy.core.yes(e, "incoming") { continue }
+        let name = aesy.core.text(e, "name") ?? ""
+        let state = aesy.core.text(e, "state") ?? ""
+        let done = aesy.core.count(e, "done") ?? 0
+        let total = std.num.max(aesy.core.count(e, "total") ?? done, 1)
+        if state == "active" { print("\r$name  ${done * 100 / total} %  "); continue }
+        if state == "done" { print("\r$name  ${size_text(done)}, listo\n") } else {
+            print("\r$name  no se envió: ${reason(aesy.core.text(e, "why") ?? "")}\n")
+            failed = 1
+        }
+        if aesy.core.count(e, "left") == .Some(0) { return failed }
+    }
+}
+
+priv fn report(reply: std.json.Value) -> u8 needs { std.sys.Stdio } {
+    if aesy.core.yes(reply, "ok") { return 0 }
+    std.sys.Stdio.eprintln(reason(aesy.core.text(reply, "why") ?? ""))
+    1
+}
+
+priv fn reason(why: str) -> str {
+    match why {
+        "offline" => "El equipo no está conectado.",
+        "unpaired" => "El equipo no está emparejado.",
+        "denied" => "Esa función está apagada para este equipo.",
+        "unsupported" => "El otro equipo no tiene esa función.",
+        "big" => "Es demasiado grande.",
+        "refused" => "Ahora no se puede: revisá el estado y el código.",
+        "io" => "No se pudo leer o escribir el archivo.",
+        "full" => "No queda lugar, o son demasiados archivos.",
+        "busy" => "Hay demasiadas transferencias en curso.",
+        "cancelled" => "Se canceló.",
+        "closed" => "El otro equipo cortó.",
+        "integrity" => "Lo recibido no coincide con lo enviado.",
+        "changed" => "El archivo cambió mientras se enviaba.",
+        "timeout" => "El otro equipo no respondió a tiempo.",
+        _ => "Datos inválidos.",
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run()? } catch {
+            Stop.Usage => { std.sys.Stdio.eprintln(USAGE); 2 }
+            Stop.NoDaemon => { std.sys.Stdio.eprintln("El daemon no está corriendo."); 1 }
+            Stop.Closed => { std.sys.Stdio.eprintln("El daemon cerró la conexión."); 1 }
+            Stop.NoDevice => { std.sys.Stdio.eprintln("No hay un equipo con ese nombre o ID."); 1 }
+            Stop.Ambiguous => { std.sys.Stdio.eprintln("Hay más de un equipo así: usá el ID completo."); 1 }
+        }
+    }
+}

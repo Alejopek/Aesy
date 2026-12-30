@@ -24,7 +24,14 @@ pub extern service Sys {
     priv fn cert_spki_raw(der: [u8], mut out: [u8]) -> i64 = "aesy_cert_spki"
     priv fn sha256_raw(bytes: [u8], mut out: [u8]) -> i32 = "aesy_sha256"
     priv fn random_raw(mut out: [u8]) -> i32 = "aesy_random"
+    priv fn digest_new() -> Option<DigestPtr> = "aesy_digest_new"
+    priv fn digest_free(d: DigestPtr) = "aesy_digest_free"
+    priv fn digest_add(d: DigestPtr, bytes: [u8]) -> i32 = "aesy_digest_add"
+    priv fn digest_finish(d: DigestPtr, mut out: [u8]) -> i32 = "aesy_digest_finish"
 }
+
+@repr(transparent) @derive(Copy)
+priv struct DigestPtr { priv raw: u64 }
 
 @derive(Copy, Eq, Show)
 pub enum Failure { Argument, Io, Crypto, Protocol, Pin, Closed, Space, State }
@@ -153,5 +160,29 @@ pub fn sha256(bytes: [u8]) -> [u8; 32] needs { Sys } fails { Failure } {
 pub fn random(count: u64) -> Vec<u8> needs { Sys } fails { Failure } {
     let out = Vec.filled<u8>(count, 0)
     let _ = sized(Sys.random_raw(mut out).to_i64())?
+    out
+}
+
+/// SHA-256 por partes.
+pub linear struct Digest { priv ptr: DigestPtr }
+
+pub fn Digest.open() -> Digest needs { Sys } fails { Failure } {
+    let .Some(ptr) = Sys.digest_new() else { fail Failure.Crypto }
+    Digest { ptr }
+}
+
+pub fn Digest.free(move d: Digest) needs { Sys } {
+    let Digest { ptr } = move d
+    Sys.digest_free(ptr)
+}
+
+pub fn Digest.add(mut d: Digest, bytes: [u8]) needs { Sys } fails { Failure } {
+    let _ = sized(Sys.digest_add(d.ptr, bytes).to_i64())?
+}
+
+/// Después queda lista para otro resumen.
+pub fn Digest.finish(mut d: Digest) -> [u8; 32] needs { Sys } fails { Failure } {
+    let out: [u8; 32] = [0; 32]
+    let _ = sized(Sys.digest_finish(d.ptr, mut out).to_i64())?
     out
 }

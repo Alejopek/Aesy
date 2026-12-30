@@ -162,6 +162,18 @@ static void hashes(void) {
     uint8_t buf[32];
     assert(aesy_sha256((const uint8_t *)"abc", 3, buf, sizeof(buf)) == AESY_OK);
     assert(memcmp(buf, digest, sizeof(buf)) == 0);
+    uint8_t parts[32];
+    aesy_digest *running = aesy_digest_new();
+    for (int i = 0; i < 2; i++) {
+        assert(aesy_digest_add(running, (const uint8_t *)"ab", 2) == AESY_OK);
+        assert(aesy_digest_add(running, NULL, 0) == AESY_OK);
+        assert(aesy_digest_add(running, (const uint8_t *)"c", 1) == AESY_OK);
+        assert(aesy_digest_finish(running, parts, 32) == AESY_OK && !memcmp(parts, buf, 32));
+    }
+    assert(aesy_digest_add(running, NULL, 1) == AESY_E_ARG && aesy_digest_add(NULL, parts, 1) == AESY_E_ARG);
+    assert(aesy_digest_finish(running, parts, 31) == AESY_E_ARG && aesy_digest_finish(NULL, parts, 32) == AESY_E_ARG);
+    aesy_digest_free(running);
+    aesy_digest_free(NULL);
     assert(aesy_sha256(NULL, 0, buf, 31) == AESY_E_ARG);
     assert(aesy_sha256(NULL, 0, buf, 32) == AESY_OK);
     assert(aesy_sha256(alice, SIZE_MAX, buf, 32) == AESY_E_ARG);

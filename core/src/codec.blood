@@ -66,6 +66,17 @@ pub fn safe_name(raw: str) -> Option<str> {
 }
 
 priv const MAX_NAME: u64 = 200
+priv const MAX_FOLDERS: u64 = 16
+
+/// AR-1: cada parte cumple lo mismo que un nombre. Si una no cumple, no se adivina: se rechaza todo.
+pub fn safe_folder(raw: str) -> Option<str> {
+    if raw.is_empty() { return .Some("") }
+    if raw.len() > MAX_FOLDERS * (MAX_NAME + 1) { return .None }
+    let parts = raw.split("/")
+    if parts.len() > MAX_FOLDERS { return .None }
+    for part in parts { if safe_name(part) != .Some(part.clone()) { return .None } }
+    .Some(raw.clone())
+}
 
 /// EN-1: solo la web. `file:`, `intent:` o `javascript:` quedan como texto.
 pub fn is_web(url: str) -> bool {
@@ -152,7 +163,13 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
     if kind == "kdeconnect.findmyphone.request" { return .Some(.Find) }
     if kind == "kdeconnect.share.request" {
         if text(b, "filename") is .Some(raw) {
-            return .Some(.File(File { name: safe_name(raw)?, payload: payload_of(root), modified: count(b, "lastModified"), open: yes(b, "open") }))
+            let payload = payload_of(root)
+            // AR-3: un tamaño o un puerto inválidos no se toman por un archivo vacío.
+            if payload is .None && root.get_view("payloadSize") is .Some(_) && int(root, "payloadSize") != .Some(0) { return .None }
+            return .Some(.File(File {
+                name: safe_name(raw)?, payload, modified: count(b, "lastModified"), open: yes(b, "open")
+                folder: safe_folder(text(b, "aesyFolder") ?? "")?, sum: yes(b, "aesySum")
+            }))
         }
         if text(b, "url") is .Some(url) { return if is_web(url) { .Some(.Link(url)) } else { .Some(.Text(url)) } }
         return .Some(.Text(text(b, "text")?))
@@ -290,6 +307,8 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_str("filename", f.name)
             w.field_opt("lastModified", f.modified)
             if f.open { w.field_bool("open", true) }
+            if !f.folder.is_empty() { w.field_str("aesyFolder", f.folder) }
+            if f.sum { w.field_bool("aesySum", true) }
         }
         .Batch { files, bytes } => { w.field_u64("numberOfFiles", files); w.field_u64("totalPayloadSize", bytes) }
         .Clipboard { text, at } => {

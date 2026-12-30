@@ -1,0 +1,257 @@
+namespace aesy.dbus
+
+@derive(Copy, Eq, Show)
+priv enum Phase {
+    Auth,
+    HelloSent,
+    Connected,
+    Failed,
+}
+
+pub struct Bus {
+    pub name: str
+    phase: Phase
+    next_serial: u32
+    hello_serial: u32
+    rx: std.bytes.Bytes
+    out: std.bytes.Bytes
+    pending: Vec<Message>
+}
+
+fn hex_uid(uid: u32) -> str {
+    let dec = "$uid"
+    let out = std.bytes.Bytes.new()
+    for i in 0..dec.len() {
+        out.push_hex(dec.byte(i).to_u64(), 2, .Lower)
+    }
+    out.into_str() catch { _ => "" }
+}
+
+fn is_ascii_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+fn alloc_serial(mut b: Bus) -> u32 fails { Broken } {
+    if b.next_serial == 0 { fail .BadHeader }
+    let s = b.next_serial
+    b.next_serial = if s == 4294967295u32 { 0 } else { s + 1 }
+    s
+}
+
+pub fn Bus.new(uid: u32) -> Bus {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0)
+    out.push_str("AUTH EXTERNAL ")
+    out.push_str(hex_uid(uid))
+    out.push_str("\r\n")
+    Bus {
+        name: "",
+        phase: .Auth,
+        next_serial: 1,
+        hello_serial: 0,
+        rx: std.bytes.Bytes.new(),
+        out,
+        pending: [],
+    }
+}
+
+pub fn Bus.take(mut b: Bus) -> std.bytes.Bytes {
+    std.mem.take(mut b.out)
+}
+
+fn Bus.send_raw(mut b: Bus, m: Message) fails { Broken } {
+    let encoded = encode_message(m)?
+    b.out.push_bytes(encoded)
+}
+
+pub fn Bus.call(mut b: Bus, move m: Message) -> u32 fails { Broken } {
+    if b.phase == .Failed { fail .InvalidAuth }
+    let serial = alloc_serial(mut b)?
+    let msg = Message {
+        kind: .Call,
+        no_reply: m.no_reply,
+        serial,
+        reply_to: .None,
+        path: m.path,
+        interface: m.interface,
+        member: m.member,
+        error: "",
+        destination: m.destination,
+        sender: "",
+        body: m.body,
+    }
+    validate_message_fields(msg)?
+    let _ = body_signature(msg.body)?
+    if b.phase == .Auth {
+        // Verificar también la codificación antes de encolar, para no fallar más tarde.
+        let _ = encode_message(msg)?
+        b.pending.push(move msg)
+    } else {
+        b.send_raw(msg)?
+    }
+    serial
+}
+
+pub fn Bus.reply(mut b: Bus, to: Message, move body: Vec<Value>) fails { Broken } {
+    if b.phase == .Failed { fail .InvalidAuth }
+    let serial = alloc_serial(mut b)?
+    let msg = Message {
+        kind: .Return,
+        no_reply: true,
+        serial,
+        reply_to: .Some(to.serial),
+        destination: to.sender.clone(),
+        body,
+    }
+    b.send_raw(msg)?
+}
+
+pub fn Bus.refuse(mut b: Bus, to: Message, name: str, text: str) fails { Broken } {
+    if b.phase == .Failed { fail .InvalidAuth }
+    let serial = alloc_serial(mut b)?
+    let msg = Message {
+        kind: .Error,
+        no_reply: true,
+        serial,
+        reply_to: .Some(to.serial),
+        error: name.clone(),
+        destination: to.sender.clone(),
+        body: [.Str(text.clone())],
+    }
+    b.send_raw(msg)?
+}
+
+pub fn Bus.signal(mut b: Bus, path: str, interface: str, member: str, move body: Vec<Value>) fails { Broken } {
+    if b.phase == .Failed { fail .InvalidAuth }
+    let serial = alloc_serial(mut b)?
+    let msg = Message {
+        kind: .Signal,
+        no_reply: true,
+        serial,
+        path: path.clone(),
+        interface: interface.clone(),
+        member: member.clone(),
+        body,
+    }
+    b.send_raw(msg)?
+}
+
+fn find_crlf(buf: [u8]) -> Option<u64> {
+    if buf.len() < 2 { return .None }
+    for i in 0..(buf.len() - 1) {
+        if buf[i] == '\r' && buf[i + 1] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Bus.feed(mut b: Bus, bytes: [u8], mut into: Vec<Message>) fails { Broken } {
+    if b.phase == .Failed { fail .InvalidAuth }
+    // Acotar el buffer de entrada antes de copiar bytes hostiles.
+    if b.phase == .Auth {
+        if b.rx.len() > MAX_AUTH_LINE + MAX_MESSAGE || bytes.len() > MAX_MESSAGE {
+            b.phase = .Failed
+            fail .TooLarge
+        }
+    } else if b.rx.len() > MAX_MESSAGE * 2 || bytes.len() > MAX_MESSAGE {
+        b.phase = .Failed
+        fail .TooLarge
+    }
+    b.rx.push_bytes(bytes)
+
+    loop {
+        if b.phase == .Auth {
+            let line_end = match find_crlf(b.rx.view_of()) {
+                .Some(idx) => idx,
+                .None => {
+                    if b.rx.len() > MAX_AUTH_LINE {
+                        b.phase = .Failed
+                        fail .TooLarge
+                    }
+                    break
+                },
+            }
+            if line_end > MAX_AUTH_LINE {
+                b.phase = .Failed
+                fail .TooLarge
+            }
+            let line = b.rx.view_range(0, line_end)
+            if line.len() < 4 || line[0] != 'O' || line[1] != 'K' || line[2] != ' ' {
+                b.phase = .Failed
+                fail .InvalidAuth
+            }
+            for i in 3..line.len() {
+                if !is_ascii_hex(line[i]) {
+                    b.phase = .Failed
+                    fail .InvalidAuth
+                }
+            }
+            b.rx.consume(line_end + 2)
+            b.out.push_str("BEGIN\r\n")
+            let hello_serial = alloc_serial(mut b) catch {
+                e => {
+                    b.phase = .Failed
+                    fail e
+                }
+            }
+            let hello = Message {
+                kind: .Call,
+                serial: hello_serial,
+                path: "/org/freedesktop/DBus",
+                interface: "org.freedesktop.DBus",
+                member: "Hello",
+                destination: "org.freedesktop.DBus",
+            }
+            b.send_raw(hello) catch {
+                e => {
+                    b.phase = .Failed
+                    fail e
+                }
+            }
+            b.hello_serial = hello_serial
+            b.phase = .HelloSent
+            let queued = std.mem.take(mut b.pending)
+            for q in move queued {
+                b.send_raw(q) catch {
+                    e => {
+                        b.phase = .Failed
+                        fail e
+                    }
+                }
+            }
+            continue
+        }
+
+        if b.rx.len() < 16 { break }
+        let total = match (try peek_frame_len(b.rx.view_range(0, 16))) {
+            .Ok(.Some(t)) => t,
+            .Ok(.None) => break,
+            .Err(e) => {
+                b.phase = .Failed
+                fail e
+            },
+        }
+        if b.rx.len() < total { break }
+        let msg = decode_message(b.rx.view_range(0, total)) catch {
+            e => {
+                b.phase = .Failed
+                fail e
+            }
+        }
+        b.rx.consume(total)
+
+        if b.phase == .HelloSent && msg.reply_to == .Some(b.hello_serial) {
+            if msg.kind == .Return && msg.body.len() == 1 {
+                if msg.body[0].as_str() is .Some(n) {
+                    b.name = move n
+                    b.phase = .Connected
+                    continue
+                }
+            }
+            b.phase = .Failed
+            fail .InvalidAuth
+        }
+        into.push(move msg)
+    }
+}

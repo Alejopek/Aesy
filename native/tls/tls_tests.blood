@@ -73,6 +73,12 @@ test "ID-3 ID-4: dos identidades se saludan, se fijan y rechazan a una tercera" 
 test "PA-1: SHA-256 conocido y bytes aleatorios distintos" {
     provide { Sys } {
         assert std.enc.hex_str(sha256("abc")?) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let d = Digest.open()?
+        defer d.free()
+        for _ in 0..2 {
+            for part in ["a", "", "bc"] { d.add(part)? }
+            assert d.finish()? == sha256("abc")?
+        }
         assert random(16)? != random(16)?
         assert (try cert_cn("basura")) is .Err(_)
     }

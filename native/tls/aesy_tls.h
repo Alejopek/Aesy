@@ -76,4 +76,11 @@ int64_t aesy_cert_spki(const uint8_t *der, size_t len, uint8_t *out, size_t cap)
 int32_t aesy_sha256(const uint8_t *in, size_t len, uint8_t *out, size_t out_len); /* out_len == 32 */
 int32_t aesy_random(uint8_t *out, size_t len);
 
+/* SHA-256 por partes, para archivos. `finish` escribe 32 bytes y lo deja listo para empezar de nuevo. */
+typedef struct evp_md_ctx_st aesy_digest;
+aesy_digest *aesy_digest_new(void);
+void aesy_digest_free(aesy_digest *digest);
+int32_t aesy_digest_add(aesy_digest *digest, const uint8_t *in, size_t len);
+int32_t aesy_digest_finish(aesy_digest *digest, uint8_t *out, size_t out_len);
+
 #endif

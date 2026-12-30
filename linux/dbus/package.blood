@@ -1,0 +1,6 @@
+/// Codificación y decodificación del protocolo D-Bus sin E/S.
+Package {
+    name: "aesy.dbus"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

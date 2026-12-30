@@ -1,0 +1,347 @@
+namespace aesy.pulse
+
+fn take_any_frame(mut rx: std.bytes.Bytes) -> Option<(u32, Vec<u8>)> {
+    if rx.len() < FRAME_HEADER_LEN { return .None }
+    let hr = std.bytes.Reader.new(rx.view_range(0, FRAME_HEADER_LEN))
+    let len = (hr.u32_be() ?? return .None).to_u64()
+    let ch = hr.u32_be() ?? return .None
+    if len > MAX_PACKET { return .None }
+    let total = FRAME_HEADER_LEN + len
+    if rx.len() < total { return .None }
+    let body = rx.view_range(FRAME_HEADER_LEN, total).to_vec()
+    rx.consume(total)
+    .Some((ch, move body))
+}
+
+fn push_create_reply(mut srv_tx: std.bytes.Bytes, tag: u32, stream_idx: u32, missing: u32) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_REPLY)
+    w.put_u32(tag)
+    w.put_u32(stream_idx)
+    w.put_u32(77) // sink_input_index
+    w.put_u32(missing)
+    // v9 buffer attrs
+    w.put_u32(65536)
+    w.put_u32(16384)
+    w.put_u32(0)
+    w.put_u32(4096)
+    // v12 sample spec, channel map, sink, suspended
+    w.put_sample_spec(SampleSpec { format: SAMPLE_S16LE, channels: 1, rate: SAMPLE_RATE_HZ })
+    let cm: [u8; 1] = [CHANNEL_POS_MONO]
+    w.put_channel_map(cm)
+    w.put_u32(5)
+    w.put_str("hdmi")
+    w.put_bool(false)
+    // v13 configured_sink_latency
+    w.put_usec(1000)
+    // v21 format info
+    w.put_format_info(1, [])
+    w.finish_frame(mut srv_tx)
+}
+
+fn push_request(mut srv_tx: std.bytes.Bytes, stream_idx: u32, len: u32) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_REQUEST)
+    w.put_u32(INVALID_INDEX)
+    w.put_u32(stream_idx)
+    w.put_u32(len)
+    w.finish_frame(mut srv_tx)
+}
+
+fn push_killed(mut srv_tx: std.bytes.Bytes, stream_idx: u32) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_PLAYBACK_STREAM_KILLED)
+    w.put_u32(INVALID_INDEX)
+    w.put_u32(stream_idx)
+    w.finish_frame(mut srv_tx)
+}
+
+fn push_simple_reply(mut srv_tx: std.bytes.Bytes, tag: u32) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_REPLY)
+    w.put_u32(tag)
+    w.finish_frame(mut srv_tx)
+}
+
+fn feed_from(mut p: Pulse, mut srv_tx: std.bytes.Bytes, mut events: Vec<Event>) fails { Broken } {
+    let chunk = std.mem.take(mut srv_tx)
+    p.feed(chunk, mut events)?
+}
+
+fn ready_client() -> (Pulse, FakeServer) {
+    let cookie: Vec<u8> = []
+    let p = Pulse.new(cookie, "aesy")
+    let srv = FakeServer.new(35)
+    let events: Vec<Event> = []
+    pump(mut p, mut srv, mut events) catch { _ => assert false }
+    (p, srv)
+}
+
+test "chime is under 2s, non-empty, smooth and self-contained" {
+    let samples = chime()
+    assert samples.len() > 0
+    assert samples.len() < 96000 // < 2 s a 48000 Hz
+    assert samples[0] == 0
+    let last = samples[samples.len() - 1]
+    assert last == 0 || (last > -8 && last < 8)
+    let peak: i64 = 0
+    for s in samples {
+        let v = s.to_i64()
+        let abs_v = if v < 0 { -v } else { v }
+        if abs_v > peak { peak = abs_v }
+    }
+    assert peak > 1000
+}
+
+test "create playback stream matches hand-written wire bytes" {
+    let out = std.bytes.Bytes.new()
+    encode_create_playback_stream(10, "aesy", "", mut out)
+
+    let expected_body: [u8; 139] = [
+        'L', 0, 0, 0, 3,          // CMD_CREATE_PLAYBACK_STREAM
+        'L', 0, 0, 0, 10,         // tag
+        'a', 3, 1, 0, 0, 0xbb, 0x80, // S16LE, 1 ch, 48000 Hz
+        'm', 1, 0,                // MONO
+        'L', 0xff, 0xff, 0xff, 0xff, // sink_index = INVALID
+        'N',                      // sink_name = NULL
+        'L', 0xff, 0xff, 0xff, 0xff, // maxlength
+        '0',                      // corked = false
+        'L', 0xff, 0xff, 0xff, 0xff, // tlength
+        'L', 0xff, 0xff, 0xff, 0xff, // prebuf
+        'L', 0xff, 0xff, 0xff, 0xff, // minreq
+        'L', 0, 0, 0, 0,          // syncid
+        'v', 1, 0, 1, 0, 0,       // cvolume = [65536]
+        '0', '0', '0', '0', '0', '0', '0', // v12 (7 bools)
+        '0', '0',                 // v13 muted, adjust_latency
+        'P',
+            't', 'm', 'e', 'd', 'i', 'a', '.', 'r', 'o', 'l', 'e', 0,
+            'L', 0, 0, 0, 6,
+            'x', 0, 0, 0, 6, 'e', 'v', 'e', 'n', 't', 0,
+            't', 'a', 'p', 'p', 'l', 'i', 'c', 'a', 't', 'i', 'o', 'n', '.', 'n', 'a', 'm', 'e', 0,
+            'L', 0, 0, 0, 5,
+            'x', 0, 0, 0, 5, 'a', 'e', 's', 'y', 0,
+        'N',
+        '1', '0',                 // v14 volume_set=true, early_requests=false
+        '0', '0', '0',            // v15 muted_set, dont_inhibit_auto_suspend, fail_on_suspend
+        '0',                      // v17 relative_volume
+        '0',                      // v18 passthrough
+        'B', 0,                   // v21 n_formats = 0
+    ]
+    assert out.len() == 20 + expected_body.len()
+    assert out.view_range(20, out.len()) == expected_body[0..139]
+}
+
+test "play validates state, empty, max length and concurrent playback" {
+    let cookie: Vec<u8> = []
+    let p_init = Pulse.new(cookie, "aesy")
+    assert !p_init.playing()
+    assert !p_init.play("t", [1, 2], false)
+    p_init.hush() // sin efecto si no suena nada
+
+    let (p, _srv) = ready_client()
+    assert !p.play("empty", [], false)
+
+    let too_long: Vec<i16> = Vec.with_capacity<i16>(MAX_PLAY_SAMPLES + 1)
+    for _ in 0..MAX_PLAY_SAMPLES + 1 { too_long.push(0) }
+    assert !p.play("long", move too_long, false)
+
+    assert p.play("ok", [100, 200, 300], false)
+    assert p.playing()
+    assert !p.play("second", [1], false)
+    p.hush()
+    assert !p.playing()
+}
+
+test "playback small requests, foreign stream ignored, drain and delete" {
+    let (p, _srv) = ready_client()
+    let samples: Vec<i16> = [1, -2, 3, -4]
+    assert p.play("beep", move samples, false)
+    let create_bytes = p.take()
+    let .Some((ch, body)) = take_any_frame(mut create_bytes) else { assert false; return }
+    assert ch == CHANNEL_COMMAND
+    let r = TagReader.new(body)
+    assert r.get_u32()? == CMD_CREATE_PLAYBACK_STREAM
+    let create_tag = r.get_u32()?
+
+    // Respuesta sin bytes pedidos todavía.
+    let srv_tx = std.bytes.Bytes.new()
+    push_create_reply(mut srv_tx, create_tag, 9, 0)
+    let events: Vec<Event> = []
+    feed_from(mut p, mut srv_tx, mut events)?
+    assert p.take().is_empty()
+
+    // REQUEST para un flujo ajeno: se ignora.
+    push_request(mut srv_tx, 99, 8)
+    feed_from(mut p, mut srv_tx, mut events)?
+    assert p.take().is_empty()
+
+    // Primer REQUEST de 4 bytes (2 muestras).
+    push_request(mut srv_tx, 9, 4)
+    feed_from(mut p, mut srv_tx, mut events)?
+    let out1 = p.take()
+    let .Some((ch1, audio1)) = take_any_frame(mut out1) else { assert false; return }
+    assert ch1 == 9
+    assert audio1 == [1, 0, 0xfe, 0xff]
+    assert out1.is_empty()
+
+    // Segundo REQUEST de 4 bytes (2 muestras restantes) -> debe seguir DRAIN.
+    push_request(mut srv_tx, 9, 4)
+    feed_from(mut p, mut srv_tx, mut events)?
+    let out2 = p.take()
+    let .Some((ch2, audio2)) = take_any_frame(mut out2) else { assert false; return }
+    assert ch2 == 9
+    assert audio2 == [3, 0, 0xfc, 0xff]
+
+    let .Some((ch_drain, drain_body)) = take_any_frame(mut out2) else { assert false; return }
+    assert ch_drain == CHANNEL_COMMAND
+    let rd = TagReader.new(drain_body)
+    assert rd.get_u32()? == CMD_DRAIN_PLAYBACK_STREAM
+    let drain_tag = rd.get_u32()?
+    assert rd.get_u32()? == 9
+
+    // Respuesta al DRAIN -> envía DELETE y playing pasa a false.
+    push_simple_reply(mut srv_tx, drain_tag)
+    feed_from(mut p, mut srv_tx, mut events)?
+    let out3 = p.take()
+    let .Some((ch_del, del_body)) = take_any_frame(mut out3) else { assert false; return }
+    assert ch_del == CHANNEL_COMMAND
+    let rdel = TagReader.new(del_body)
+    assert rdel.get_u32()? == CMD_DELETE_PLAYBACK_STREAM
+    let _ = rdel.get_u32()?
+    assert rdel.get_u32()? == 9
+    assert !p.playing()
+}
+
+test "playback huge REQUEST is capped at 256 KiB pending" {
+    let (p, _srv) = ready_client()
+    let samples: Vec<i16> = Vec.with_capacity<i16>(200000)
+    for i in 0..200000 { samples.push((i % 100).to_i16()) }
+    assert p.play("big", move samples, false)
+    let create_bytes = p.take()
+    let .Some((_, body)) = take_any_frame(mut create_bytes) else { assert false; return }
+    let r = TagReader.new(body)
+    let _ = r.get_u32()?
+    let create_tag = r.get_u32()?
+
+    let srv_tx = std.bytes.Bytes.new()
+    push_create_reply(mut srv_tx, create_tag, 12, 0xffffffff)
+    let events: Vec<Event> = []
+    feed_from(mut p, mut srv_tx, mut events)?
+    let out = p.take()
+    let total_audio: u64 = 0
+    loop {
+        let .Some((ch, payload)) = take_any_frame(mut out) else { break }
+        if ch == 12 {
+            total_audio += payload.len()
+        }
+    }
+    assert total_audio == MAX_REQUEST_PENDING
+    assert p.play_requested == 0
+    p.hush()
+    assert !p.playing()
+}
+
+test "playback repeat loops until hush" {
+    let (p, _srv) = ready_client()
+    assert p.play("ring", [10, 20], true)
+    let create_bytes = p.take()
+    let .Some((_, body)) = take_any_frame(mut create_bytes) else { assert false; return }
+    let r = TagReader.new(body)
+    let _ = r.get_u32()?
+    let create_tag = r.get_u32()?
+
+    let srv_tx = std.bytes.Bytes.new()
+    push_create_reply(mut srv_tx, create_tag, 4, 8)
+    let events: Vec<Event> = []
+    feed_from(mut p, mut srv_tx, mut events)?
+    let out = p.take()
+    let .Some((ch1, a1)) = take_any_frame(mut out) else { assert false; return }
+    let .Some((ch2, a2)) = take_any_frame(mut out) else { assert false; return }
+    assert ch1 == 4 && ch2 == 4
+    assert a1 == [10, 0, 20, 0]
+    assert a2 == [10, 0, 20, 0]
+    assert p.playing()
+
+    p.hush()
+    assert !p.playing()
+    let out_hush = p.take()
+    let .Some((ch_del, del_body)) = take_any_frame(mut out_hush) else { assert false; return }
+    assert ch_del == CHANNEL_COMMAND
+    let rd = TagReader.new(del_body)
+    assert rd.get_u32()? == CMD_DELETE_PLAYBACK_STREAM
+    let _ = rd.get_u32()?
+    assert rd.get_u32()? == 4
+}
+
+test "playback killed by server clears playing and keeps session alive" {
+    let (p, _srv) = ready_client()
+    assert p.play("ring", [1, 2, 3, 4], true)
+    let create_bytes = p.take()
+    let .Some((_, body)) = take_any_frame(mut create_bytes) else { assert false; return }
+    let r = TagReader.new(body)
+    let _ = r.get_u32()?
+    let create_tag = r.get_u32()?
+
+    let srv_tx = std.bytes.Bytes.new()
+    push_create_reply(mut srv_tx, create_tag, 6, 0)
+    push_killed(mut srv_tx, 99) // flujo ajeno: no mata el nuestro
+    let events: Vec<Event> = []
+    feed_from(mut p, mut srv_tx, mut events)?
+    assert p.playing()
+
+    push_killed(mut srv_tx, 6)
+    feed_from(mut p, mut srv_tx, mut events)?
+    assert !p.playing()
+    assert p.set_muted("hdmi", true)
+    assert !p.take().is_empty()
+}
+
+test "hush while create is in flight deletes late stream without touching new play" {
+    let (p, _srv) = ready_client()
+    assert p.play("first", [1, 2, 3, 4], false)
+    let c1_bytes = p.take()
+    let .Some((_, b1)) = take_any_frame(mut c1_bytes) else { assert false; return }
+    let r1 = TagReader.new(b1)
+    assert r1.get_u32()? == CMD_CREATE_PLAYBACK_STREAM
+    let tag1 = r1.get_u32()?
+
+    // Corta antes de que responda el servidor.
+    p.hush()
+    assert !p.playing()
+
+    // Empieza una segunda reproducción antes de recibir la respuesta de la primera.
+    assert p.play("second", [5, 6, 7, 8], false)
+    let c2_bytes = p.take()
+    let .Some((_, b2)) = take_any_frame(mut c2_bytes) else { assert false; return }
+    let r2 = TagReader.new(b2)
+    assert r2.get_u32()? == CMD_CREATE_PLAYBACK_STREAM
+    let tag2 = r2.get_u32()?
+
+    // Llega la respuesta tardía de la primera: debe borrar el flujo 11 y dejar intacta la segunda.
+    let srv_tx = std.bytes.Bytes.new()
+    push_create_reply(mut srv_tx, tag1, 11, 1024)
+    let events: Vec<Event> = []
+    feed_from(mut p, mut srv_tx, mut events)?
+    assert p.playing()
+    let out1 = p.take()
+    let .Some((ch_del, del_body)) = take_any_frame(mut out1) else { assert false; return }
+    assert ch_del == CHANNEL_COMMAND
+    let rd = TagReader.new(del_body)
+    assert rd.get_u32()? == CMD_DELETE_PLAYBACK_STREAM
+    let _ = rd.get_u32()?
+    assert rd.get_u32()? == 11
+    assert out1.is_empty()
+
+    // Ahora llega la respuesta de la segunda: debe quedar activa con el flujo 22.
+    push_create_reply(mut srv_tx, tag2, 22, 0)
+    feed_from(mut p, mut srv_tx, mut events)?
+    assert p.playing()
+    p.hush()
+    let out2 = p.take()
+    let .Some((ch_del2, del_body2)) = take_any_frame(mut out2) else { assert false; return }
+    assert ch_del2 == CHANNEL_COMMAND
+    let rd2 = TagReader.new(del_body2)
+    assert rd2.get_u32()? == CMD_DELETE_PLAYBACK_STREAM
+    let _ = rd2.get_u32()?
+    assert rd2.get_u32()? == 22
+}

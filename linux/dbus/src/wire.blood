@@ -1,0 +1,628 @@
+namespace aesy.dbus
+
+// Codificación y decodificación del formato binario D-Bus (wire protocol v1).
+
+fn align_pad(pos: u64, align: u64) -> u64 {
+    let rem = pos % align
+    if rem == 0 { 0 } else { align - rem }
+}
+
+fn read_u16_ord(buf: [u8], at: u64, be: bool) -> u16 {
+    let b0 = buf[at].to_u16()
+    let b1 = buf[at + 1].to_u16()
+    if be { (b0 << 8) | b1 } else { b0 | (b1 << 8) }
+}
+
+fn read_u32_ord(buf: [u8], at: u64, be: bool) -> u32 {
+    let b0 = buf[at].to_u32()
+    let b1 = buf[at + 1].to_u32()
+    let b2 = buf[at + 2].to_u32()
+    let b3 = buf[at + 3].to_u32()
+    if be {
+        (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    } else {
+        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+}
+
+fn read_u64_ord(buf: [u8], at: u64, be: bool) -> u64 {
+    let hi_or_lo0 = read_u32_ord(buf, at, be).to_u64()
+    let hi_or_lo1 = read_u32_ord(buf, at + 4, be).to_u64()
+    if be {
+        (hi_or_lo0 << 32) | hi_or_lo1
+    } else {
+        hi_or_lo0 | (hi_or_lo1 << 32)
+    }
+}
+
+/// Comprueba los primeros 16 bytes de un mensaje D-Bus y devuelve el tamaño total esperado.
+/// Falla antes de reservar memoria si la cabecera es inválida o supera los límites.
+pub fn peek_frame_len(buf: [u8]) -> Option<u64> fails { Broken } {
+    if buf.len() < 16 { return .None }
+    let endian = buf[0]
+    let be = if endian == 'l' { false } else if endian == 'B' { true } else { fail .BadHeader }
+    let mtype = buf[1]
+    if mtype < 1 || mtype > 4 { fail .BadHeader }
+    if buf[3] != 1 { fail .BadHeader }
+    let body_len = read_u32_ord(buf, 4, be).to_u64()
+    let serial = read_u32_ord(buf, 8, be)
+    if serial == 0 { fail .BadHeader }
+    let fields_len = read_u32_ord(buf, 12, be).to_u64()
+    if fields_len > MAX_ARRAY { fail .TooLarge }
+    if body_len > MAX_MESSAGE { fail .TooLarge }
+    let unpadded = 16 + fields_len
+    let header_end = unpadded + align_pad(unpadded, 8)
+    if header_end > MAX_MESSAGE || body_len > MAX_MESSAGE - header_end { fail .TooLarge }
+    .Some(header_end + body_len)
+}
+
+// Escritor (siempre little endian)
+
+struct WireWriter {
+    out: std.bytes.Bytes
+    count: u64
+}
+
+fn WireWriter.new() -> WireWriter {
+    WireWriter { out: std.bytes.Bytes.new(), count: 0 }
+}
+
+fn WireWriter.pad(mut w: WireWriter, align: u64) fails { Broken } {
+    let p = align_pad(w.out.len(), align)
+    if w.out.len() > MAX_MESSAGE - p { fail .TooLarge }
+    for _ in 0..p {
+        w.out.push_byte(0)
+    }
+}
+
+fn WireWriter.count_val(mut w: WireWriter) fails { Broken } {
+    if w.count >= MAX_VALUES { fail .TooLarge }
+    w.count += 1
+}
+
+fn WireWriter.write_str_raw(mut w: WireWriter, s: str) fails { Broken } {
+    if !valid_dbus_str(s) { fail .BadValue }
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() > MAX_MESSAGE { fail .TooLarge }
+    w.pad(4)?
+    if w.out.len() > MAX_MESSAGE - 4 || bytes.len() + 1 > MAX_MESSAGE - (w.out.len() + 4) {
+        fail .TooLarge
+    }
+    w.out.push_u32_le(bytes.len().to_u32())
+    w.out.push_bytes(bytes)
+    w.out.push_byte(0)
+}
+
+fn WireWriter.write_sig_raw(mut w: WireWriter, s: str) fails { Broken } {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() > MAX_SIGNATURE { fail .BadSignature }
+    if !valid_signature(s) { fail .BadSignature }
+    if w.out.len() > MAX_MESSAGE - (bytes.len() + 2) { fail .TooLarge }
+    w.out.push_byte(bytes.len().to_u8())
+    w.out.push_bytes(bytes)
+    w.out.push_byte(0)
+}
+
+fn WireWriter.write_value(mut w: WireWriter, v: Value, expect_sig: [u8], depth: u64) fails { Broken } {
+    if depth > MAX_DEPTH { fail .TooLarge }
+    w.count_val()?
+    let actual = value_signature(v, depth)?
+    if std.bytes.cmp(std.bytes.of_str(actual), expect_sig) != .Equal {
+        fail .BadSignature
+    }
+    match v {
+        .Byte(x) => {
+            if w.out.len() >= MAX_MESSAGE { fail .TooLarge }
+            w.out.push_byte(x)
+        },
+        .Bool(x) => {
+            w.pad(4)?
+            if w.out.len() > MAX_MESSAGE - 4 { fail .TooLarge }
+            w.out.push_u32_le(if x { 1 } else { 0 })
+        },
+        .I16(x) => {
+            w.pad(2)?
+            if w.out.len() > MAX_MESSAGE - 2 { fail .TooLarge }
+            w.out.push_u16_le(x.to_u16())
+        },
+        .U16(x) => {
+            w.pad(2)?
+            if w.out.len() > MAX_MESSAGE - 2 { fail .TooLarge }
+            w.out.push_u16_le(x)
+        },
+        .I32(x) => {
+            w.pad(4)?
+            if w.out.len() > MAX_MESSAGE - 4 { fail .TooLarge }
+            w.out.push_u32_le(x.to_u32())
+        },
+        .U32(x) => {
+            w.pad(4)?
+            if w.out.len() > MAX_MESSAGE - 4 { fail .TooLarge }
+            w.out.push_u32_le(x)
+        },
+        .I64(x) => {
+            w.pad(8)?
+            if w.out.len() > MAX_MESSAGE - 8 { fail .TooLarge }
+            w.out.push_u64_le(x.to_u64())
+        },
+        .U64(x) => {
+            w.pad(8)?
+            if w.out.len() > MAX_MESSAGE - 8 { fail .TooLarge }
+            w.out.push_u64_le(x)
+        },
+        .F64(x) => {
+            w.pad(8)?
+            if w.out.len() > MAX_MESSAGE - 8 { fail .TooLarge }
+            w.out.push_u64_le(std.f64.to_bits(x))
+        },
+        .Str(s) => {
+            w.write_str_raw(s)?
+        },
+        .Path(s) => {
+            if !valid_path(s) { fail .BadValue }
+            w.write_str_raw(s)?
+        },
+        .Signature(s) => {
+            w.write_sig_raw(s)?
+        },
+        .Variant(inner) => {
+            let iv = inner.view()
+            let inner_sig = value_signature(iv, depth + 1)?
+            if !valid_single_type(inner_sig) { fail .BadSignature }
+            w.write_sig_raw(inner_sig)?
+            w.write_value(iv, std.bytes.of_str(inner_sig), depth + 1)?
+        },
+        .Array { of, items } => {
+            let elem_sig = std.bytes.of_str(of)
+            let next_depth = depth + 1
+            if next_depth > MAX_DEPTH { fail .TooLarge }
+            w.pad(4)?
+            let len_at = w.out.len()
+            if len_at > MAX_MESSAGE - 4 { fail .TooLarge }
+            w.out.push_u32_le(0)
+            // El relleno del tipo de elemento va siempre, incluso con el arreglo vacío.
+            w.pad(type_align(elem_sig))?
+            let data_start = w.out.len()
+            for item in items {
+                w.write_value(item, elem_sig, next_depth)?
+                if w.out.len() - data_start > MAX_ARRAY { fail .TooLarge }
+            }
+            let data_len = w.out.len() - data_start
+            if data_len > MAX_ARRAY { fail .TooLarge }
+            w.out.put_u32_le(len_at, data_len.to_u32())
+        },
+        .Dict { key, value, items } => {
+            let key_sig = std.bytes.of_str(key)
+            let val_sig = std.bytes.of_str(value)
+            let next_depth = depth + 1
+            if next_depth > MAX_DEPTH { fail .TooLarge }
+            w.pad(4)?
+            let len_at = w.out.len()
+            if len_at > MAX_MESSAGE - 4 { fail .TooLarge }
+            w.out.push_u32_le(0)
+            // Cada entrada de diccionario es una estructura alineada a 8.
+            w.pad(8)?
+            let data_start = w.out.len()
+            for pair in items {
+                w.pad(8)?
+                w.write_value(pair.0, key_sig, next_depth)?
+                w.write_value(pair.1, val_sig, next_depth)?
+                if w.out.len() - data_start > MAX_ARRAY { fail .TooLarge }
+            }
+            let data_len = w.out.len() - data_start
+            if data_len > MAX_ARRAY { fail .TooLarge }
+            w.out.put_u32_le(len_at, data_len.to_u32())
+        },
+        .Struct(items) => {
+            let next_depth = depth + 1
+            if next_depth > MAX_DEPTH { fail .TooLarge }
+            w.pad(8)?
+            let pos: u64 = 1
+            let sig_len = expect_sig.len()
+            for item in items {
+                if pos >= sig_len - 1 { fail .BadSignature }
+                let end = next_type_end(expect_sig, pos, next_depth)?
+                w.write_value(item, expect_sig[pos..end], next_depth)?
+                pos = end
+            }
+            if pos != sig_len - 1 { fail .BadSignature }
+        },
+    }
+}
+
+fn WireWriter.write_header_field(mut w: WireWriter, code: u8, sig_char: str, val: Value) fails { Broken } {
+    w.pad(8)?
+    if w.out.len() > MAX_MESSAGE - 1 { fail .TooLarge }
+    w.out.push_byte(code)
+    w.write_sig_raw(sig_char)?
+    w.write_value(val, std.bytes.of_str(sig_char), 1)?
+}
+
+fn kind_code(k: Kind) -> u8 {
+    match k {
+        .Call => 1,
+        .Return => 2,
+        .Error => 3,
+        .Signal => 4,
+    }
+}
+
+fn validate_message_fields(m: Message) fails { Broken } {
+    if m.serial == 0 { fail .BadHeader }
+    if !m.path.is_empty() && !valid_path(m.path) { fail .BadHeader }
+    if !m.interface.is_empty() && !valid_dbus_str(m.interface) { fail .BadHeader }
+    if !m.member.is_empty() && !valid_dbus_str(m.member) { fail .BadHeader }
+    if !m.error.is_empty() && !valid_dbus_str(m.error) { fail .BadHeader }
+    if !m.destination.is_empty() && !valid_dbus_str(m.destination) { fail .BadHeader }
+    if !m.sender.is_empty() && !valid_dbus_str(m.sender) { fail .BadHeader }
+    if m.reply_to is .Some(r) && r == 0 { fail .BadHeader }
+    match m.kind {
+        .Call => {
+            if m.path.is_empty() || m.member.is_empty() { fail .BadHeader }
+        },
+        .Return => {
+            if m.reply_to is .None { fail .BadHeader }
+        },
+        .Error => {
+            if m.error.is_empty() || m.reply_to is .None { fail .BadHeader }
+        },
+        .Signal => {
+            if m.path.is_empty() || m.interface.is_empty() || m.member.is_empty() { fail .BadHeader }
+        },
+    }
+}
+
+pub fn encode_message(m: Message) -> std.bytes.Bytes fails { Broken } {
+    validate_message_fields(m)?
+    let sig = body_signature(m.body)?
+    let w = WireWriter.new()
+    // Cabecera fija de 12 bytes + largo de campos (4 bytes)
+    w.out.push_byte('l')
+    w.out.push_byte(kind_code(m.kind))
+    w.out.push_byte(if m.no_reply { 1 } else { 0 })
+    w.out.push_byte(1)
+    w.out.push_u32_le(0) // body_len
+    w.out.push_u32_le(m.serial)
+    w.out.push_u32_le(0) // fields_len
+
+    let fields_start = w.out.len()
+    if !m.path.is_empty() {
+        w.write_header_field(1, "o", .Path(m.path.clone()))?
+    }
+    if !m.interface.is_empty() {
+        w.write_header_field(2, "s", .Str(m.interface.clone()))?
+    }
+    if !m.member.is_empty() {
+        w.write_header_field(3, "s", .Str(m.member.clone()))?
+    }
+    if !m.error.is_empty() {
+        w.write_header_field(4, "s", .Str(m.error.clone()))?
+    }
+    if m.reply_to is .Some(r) {
+        w.write_header_field(5, "u", .U32(r))?
+    }
+    if !m.destination.is_empty() {
+        w.write_header_field(6, "s", .Str(m.destination.clone()))?
+    }
+    if !m.sender.is_empty() {
+        w.write_header_field(7, "s", .Str(m.sender.clone()))?
+    }
+    if !sig.is_empty() {
+        w.write_header_field(8, "g", .Signature(sig.clone()))?
+    }
+
+    let fields_len = w.out.len() - fields_start
+    if fields_len > MAX_ARRAY { fail .TooLarge }
+    w.out.put_u32_le(12, fields_len.to_u32())
+
+    // Relleno a múltiplo de 8 antes del cuerpo
+    w.pad(8)?
+    let body_start = w.out.len()
+    let sig_bytes = std.bytes.of_str(sig)
+    let sp: u64 = 0
+    for v in m.body {
+        let end = next_type_end(sig_bytes, sp, 0)?
+        w.write_value(v, sig_bytes[sp..end], 0)?
+        sp = end
+    }
+    if sp != sig_bytes.len() { fail .BadSignature }
+
+    let body_len = w.out.len() - body_start
+    if w.out.len() > MAX_MESSAGE { fail .TooLarge }
+    w.out.put_u32_le(4, body_len.to_u32())
+    w.out
+}
+
+// Lector (soporta little endian y big endian)
+
+struct WireReader {
+    buf: [u8]
+    pos: u64
+    end: u64
+    be: bool
+    count: u64
+}
+
+fn WireReader.need(r: WireReader, n: u64) fails { Broken } {
+    if r.pos > r.end || n > r.end - r.pos { fail .BadBody }
+}
+
+fn WireReader.pad(mut r: WireReader, align: u64) fails { Broken } {
+    let p = align_pad(r.pos, align)
+    r.need(p)?
+    for i in 0..p {
+        if r.buf[r.pos + i] != 0 { fail .BadValue }
+    }
+    r.pos += p
+}
+
+fn WireReader.count_val(mut r: WireReader) fails { Broken } {
+    if r.count >= MAX_VALUES { fail .TooLarge }
+    r.count += 1
+}
+
+fn WireReader.read_u8(mut r: WireReader) -> u8 fails { Broken } {
+    r.need(1)?
+    let b = r.buf[r.pos]
+    r.pos += 1
+    b
+}
+
+fn WireReader.read_u16(mut r: WireReader) -> u16 fails { Broken } {
+    r.pad(2)?
+    r.need(2)?
+    let x = read_u16_ord(r.buf, r.pos, r.be)
+    r.pos += 2
+    x
+}
+
+fn WireReader.read_u32(mut r: WireReader) -> u32 fails { Broken } {
+    r.pad(4)?
+    r.need(4)?
+    let x = read_u32_ord(r.buf, r.pos, r.be)
+    r.pos += 4
+    x
+}
+
+fn WireReader.read_u64(mut r: WireReader) -> u64 fails { Broken } {
+    r.pad(8)?
+    r.need(8)?
+    let x = read_u64_ord(r.buf, r.pos, r.be)
+    r.pos += 8
+    x
+}
+
+fn WireReader.read_str_raw(mut r: WireReader) -> str fails { Broken } {
+    let len = r.read_u32()?.to_u64()
+    if len > MAX_MESSAGE { fail .TooLarge }
+    r.need(len)?
+    let start = r.pos
+    r.pos += len
+    let nul = r.read_u8()?
+    if nul != 0 { fail .BadValue }
+    let sbytes = r.buf[start..start + len]
+    if std.bytes.find_byte(sbytes, 0, sbytes.len(), 0) != sbytes.len() {
+        fail .BadValue
+    }
+    let s = std.bytes.to_str(sbytes) catch { _ => fail .BadValue }
+    s
+}
+
+fn WireReader.read_sig_raw(mut r: WireReader) -> str fails { Broken } {
+    let len = r.read_u8()?.to_u64()
+    if len > MAX_SIGNATURE { fail .BadSignature }
+    r.need(len)?
+    let start = r.pos
+    r.pos += len
+    let nul = r.read_u8()?
+    if nul != 0 { fail .BadSignature }
+    let sbytes = r.buf[start..start + len]
+    if std.bytes.find_byte(sbytes, 0, sbytes.len(), 0) != sbytes.len() {
+        fail .BadSignature
+    }
+    let s = std.bytes.to_str(sbytes) catch { _ => fail .BadSignature }
+    if !valid_signature(s) { fail .BadSignature }
+    s
+}
+
+fn WireReader.read_value(mut r: WireReader, sig: [u8], depth: u64) -> Value fails { Broken } {
+    if depth > MAX_DEPTH { fail .TooLarge }
+    if sig.len() == 0 { fail .BadSignature }
+    r.count_val()?
+    let c = sig[0]
+    if c == 'y' { return .Byte(r.read_u8()?) }
+    if c == 'b' {
+        let x = r.read_u32()?
+        if x > 1 { fail .BadValue }
+        return .Bool(x == 1)
+    }
+    if c == 'n' { return .I16(r.read_u16()?.to_i16()) }
+    if c == 'q' { return .U16(r.read_u16()?) }
+    if c == 'i' { return .I32(r.read_u32()?.to_i32()) }
+    if c == 'u' { return .U32(r.read_u32()?) }
+    if c == 'x' { return .I64(r.read_u64()?.to_i64()) }
+    if c == 't' { return .U64(r.read_u64()?) }
+    if c == 'd' { return .F64(std.f64.from_bits(r.read_u64()?)) }
+    if c == 's' { return .Str(r.read_str_raw()?) }
+    if c == 'o' {
+        let s = r.read_str_raw()?
+        if !valid_path(s) { fail .BadValue }
+        return .Path(move s)
+    }
+    if c == 'g' { return .Signature(r.read_sig_raw()?) }
+    if c == 'v' {
+        let vsig = r.read_sig_raw()?
+        if !valid_single_type(vsig) { fail .BadSignature }
+        let inner = r.read_value(std.bytes.of_str(vsig), depth + 1)?
+        return .Variant(Box.new(move inner))
+    }
+    if c == 'a' {
+        let next_depth = depth + 1
+        if next_depth > MAX_DEPTH { fail .TooLarge }
+        let len = r.read_u32()?.to_u64()
+        if len > MAX_ARRAY { fail .TooLarge }
+        if sig.len() >= 2 && sig[1] == '{' {
+            // Dict: a{KV}
+            r.pad(8)?
+            r.need(len)?
+            let arr_end = r.pos + len
+            let key_end: u64 = 3
+            let val_end = next_type_end(sig, key_end, next_depth)?
+            if val_end >= sig.len() || sig[val_end] != '}' { fail .BadSignature }
+            let key_sig = sig[2..3]
+            let val_sig = sig[3..val_end]
+            let items: Vec<(Value, Value)> = []
+            let saved_end = r.end
+            r.end = arr_end
+            while r.pos < arr_end {
+                r.pad(8)?
+                let k = r.read_value(key_sig, next_depth)?
+                let v = r.read_value(val_sig, next_depth)?
+                items.push((move k, move v))
+            }
+            r.end = saved_end
+            if r.pos != arr_end { fail .BadBody }
+            let k_str = std.bytes.to_str(key_sig) catch { _ => fail .BadSignature }
+            let v_str = std.bytes.to_str(val_sig) catch { _ => fail .BadSignature }
+            return .Dict { key: move k_str, value: move v_str, items: move items }
+        } else {
+            let elem_sig = sig[1..sig.len()]
+            r.pad(type_align(elem_sig))?
+            r.need(len)?
+            let arr_end = r.pos + len
+            let items: Vec<Value> = []
+            let saved_end = r.end
+            r.end = arr_end
+            while r.pos < arr_end {
+                let item = r.read_value(elem_sig, next_depth)?
+                items.push(move item)
+            }
+            r.end = saved_end
+            if r.pos != arr_end { fail .BadBody }
+            let of_str = std.bytes.to_str(elem_sig) catch { _ => fail .BadSignature }
+            return .Array { of: move of_str, items: move items }
+        }
+    }
+    if c == '(' {
+        let next_depth = depth + 1
+        if next_depth > MAX_DEPTH { fail .TooLarge }
+        r.pad(8)?
+        let items: Vec<Value> = []
+        let pos: u64 = 1
+        while pos < sig.len() && sig[pos] != ')' {
+            let fend = next_type_end(sig, pos, next_depth)?
+            let item = r.read_value(sig[pos..fend], next_depth)?
+            items.push(move item)
+            pos = fend
+        }
+        if items.is_empty() || pos >= sig.len() || sig[pos] != ')' { fail .BadSignature }
+        return .Struct(move items)
+    }
+    fail .BadSignature
+}
+
+pub fn decode_message(buf: [u8]) -> Message fails { Broken } {
+    let .Some(total) = peek_frame_len(buf)? else { fail .BadHeader }
+    if buf.len() != total { fail .BadHeader }
+    let be = buf[0] == 'B'
+    let kind = match buf[1] {
+        1 => Kind.Call,
+        2 => Kind.Return,
+        3 => Kind.Error,
+        4 => Kind.Signal,
+        _ => fail .BadHeader,
+    }
+    let no_reply = (buf[2] & 1) != 0
+    let serial = read_u32_ord(buf, 8, be)
+    let fields_len = read_u32_ord(buf, 12, be).to_u64()
+    let fields_end = 16 + fields_len
+
+    let r = WireReader { buf, pos: 16, end: fields_end, be, count: 0 }
+    let seen: [bool; 10] = [false; 10]
+    let path = ""
+    let interface = ""
+    let member = ""
+    let error = ""
+    let reply_to: Option<u32> = .None
+    let destination = ""
+    let sender = ""
+    let body_sig = ""
+
+    while r.pos < fields_end {
+        r.pad(8)?
+        let code = r.read_u8()?
+        let vsig = r.read_sig_raw()?
+        if !valid_single_type(vsig) { fail .BadSignature }
+        let val = r.read_value(std.bytes.of_str(vsig), 1)?
+        if code >= 1 && code <= 9 {
+            let idx = code.to_u64()
+            if seen[idx] { fail .BadHeader }
+            seen[idx] = true
+        }
+        if code == 1 {
+            let .Path(s) = val else { fail .BadHeader }
+            path = move s
+        } else if code == 2 {
+            let .Str(s) = val else { fail .BadHeader }
+            interface = move s
+        } else if code == 3 {
+            let .Str(s) = val else { fail .BadHeader }
+            member = move s
+        } else if code == 4 {
+            let .Str(s) = val else { fail .BadHeader }
+            error = move s
+        } else if code == 5 {
+            let .U32(u) = val else { fail .BadHeader }
+            if u == 0 { fail .BadHeader }
+            reply_to = .Some(u)
+        } else if code == 6 {
+            let .Str(s) = val else { fail .BadHeader }
+            destination = move s
+        } else if code == 7 {
+            let .Str(s) = val else { fail .BadHeader }
+            sender = move s
+        } else if code == 8 {
+            let .Signature(s) = val else { fail .BadHeader }
+            body_sig = move s
+        } else if code == 9 {
+            // UNIX_FDS: no negociamos descriptores.
+            fail .Unsupported
+        }
+    }
+    if r.pos != fields_end { fail .BadHeader }
+
+    // Validar relleno de cabecera en cero hasta múltiplo de 8
+    r.end = total
+    r.pad(8)?
+
+    let body: Vec<Value> = []
+    if body_sig.is_empty() {
+        if r.pos != total { fail .BadBody }
+    } else {
+        let sig_bytes = std.bytes.of_str(body_sig)
+        let sp: u64 = 0
+        while sp < sig_bytes.len() {
+            let fend = next_type_end(sig_bytes, sp, 0)?
+            let item = r.read_value(sig_bytes[sp..fend], 0)?
+            body.push(move item)
+            sp = fend
+        }
+        if r.pos != total { fail .BadBody }
+    }
+
+    let msg = Message {
+        kind,
+        no_reply,
+        serial,
+        reply_to,
+        path,
+        interface,
+        member,
+        error,
+        destination,
+        sender,
+        body,
+    }
+    validate_message_fields(msg)?
+    msg
+}

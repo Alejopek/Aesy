@@ -1,0 +1,453 @@
+namespace aesy.daemon
+
+// Cada archivo va por su propia conexión TLS, con el certificado ya fijado y contra la dirección de la sesión
+// (AR-4). Quien envía escucha en un puerto de 1739 a 1764 y es el servidor; quien recibe llama.
+
+priv const CHUNK: u64 = 65536
+/// Cuánto se cifra por vuelta. Los demás eventos esperan a lo sumo esto.
+priv const BURST: u64 = 262144
+priv const SUM: u64 = 32
+priv const OFFER_MS: u64 = 10000
+priv const STALL_MS: u64 = 30000
+/// Después de mandar todo, cuánto se espera a que el otro lado confirme.
+priv const CLOSING_MS: u64 = 10000
+priv const TELL_MS: u64 = 100
+priv const MAX_INCOMING: u64 = 8
+priv const MAX_JOBS: u64 = 10000
+priv const MAX_DEPTH: u64 = 16
+priv const MAX_COPIES: u64 = 1000
+/// Tope de un archivo que llega sin tamaño declarado.
+priv const MAX_UNSIZED: u64 = 1 << 32
+
+@derive(Copy, Eq, Show)
+enum Trouble { Offline, Denied, Unsupported, Io, Full, Busy, Cancelled, Integrity, Timeout, Closed, Changed }
+
+fn Trouble.name(t: Trouble) -> str {
+    match t {
+        .Offline => "offline", .Denied => "denied", .Unsupported => "unsupported", .Io => "io", .Full => "full", .Busy => "busy",
+        .Cancelled => "cancelled", .Integrity => "integrity", .Timeout => "timeout", .Closed => "closed", .Changed => "changed",
+    }
+}
+
+/// Un archivo que espera su turno. Va de a uno por equipo, en orden.
+struct Job { device: str, path: str, folder: str, name: str }
+
+linear struct Transfer {
+    no: u64
+    device: str
+    name: str
+    incoming: bool
+    /// Al recibir, dónde se escribe hasta terminar. Al enviar, el original.
+    path: str
+    dir: str = ""
+    /// Vacío: termina con el cierre ordenado de TLS.
+    size: Option<u64>
+    done: u64 = 0
+    modified: Option<u64> = .None
+    host: str
+    cert: Vec<u8>
+    file: std.os.Fd
+    sum: bool
+    digest: aesy.tls.Digest
+    tail: std.bytes.Bytes
+    /// Uno u otro, y ninguno al terminar.
+    listener: Vec<std.os.Fd>
+    wire: Vec<Wire>
+    sent: bool = false
+    until: u64
+    told_at: u64 = 0
+    over: bool = false
+}
+
+priv fn trouble_of(e: std.sys.IoError) -> Trouble {
+    // ENOSPC y EDQUOT.
+    if e.kind is .Other { code } && (code == 28 || code == 122) { .Full } else { .Io }
+}
+
+/// AR-1, AR-2: baja por carpetas de verdad. Un enlace a mitad de camino sacaría el archivo de Descargas.
+fn enter_folder(base: str, folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Trouble } {
+    let dir = base.clone()
+    if folder.is_empty() { return dir }
+    for part in folder.split("/") {
+        dir = "$dir/$part"
+        if (try std.sys.Fs.lstat(dir)) is .Ok(st) {
+            if st.kind != .Dir { fail Trouble.Io }
+        } else { std.sys.Fs.create_dir(dir)? }
+    }
+    dir
+}
+
+/// AR-2: reserva el nombre final creándolo vacío. Si ya existe prueba con ` (1)`, ` (2)`.
+fn reserve(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Trouble } {
+    let dot = name.len()
+    for i in 1..name.len() { if name.byte(i) == '.' { dot = i } }
+    for n in 0..MAX_COPIES {
+        let path = if n == 0 { "$dir/$name" } else { "$dir/${name[..dot]} ($n)${name[dot..]}" }
+        match move (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)) {
+            .Ok(fd) => { std.sys.Fs.close_quiet(move fd); return path }
+            .Err(e) => if e.kind != .Exists { fail e },
+        }
+    }
+    fail Trouble.Io
+}
+
+/// Todo lo que hay en `path`, sin seguir enlaces.
+fn gather(device: str, path: str, folder: str, depth: u64, mut into: Vec<Job>) needs { std.sys.Fs } fails { std.sys.IoError, Trouble } {
+    let name = std.path.file_name(path) ?? { fail Trouble.Io }
+    if into.len() >= MAX_JOBS || depth > MAX_DEPTH { fail Trouble.Full }
+    match std.sys.Fs.lstat(path)?.kind {
+        // Un enlace que la persona marcó a mano se manda por lo que tiene detrás.
+        .Symlink if depth > 0 => {}
+        .File | .Symlink => into.push(Job { device: device.clone(), path: path.clone(), folder: folder.clone(), name }),
+        .Dir => {
+            let inner = if folder.is_empty() { name } else { "$folder/$name" }
+            for entry in std.sys.Fs.list(path)? { gather(device, "$path/${entry.name}", inner, depth + 1, mut into)? }
+        }
+        _ => {}
+    }
+}
+
+/// La carpeta de descargas de la persona, según `xdg-user-dirs`.
+fn downloads_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { Setup } {
+    if std.sys.Env.var("AESY_DOWNLOADS") is .Some(path) { return path }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Setup.NoHome }
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    let text = (std.sys.Fs.read_regular_bounded_nofollow("$config/user-dirs.dirs", 65536) ?? std.bytes.Bytes.new()).to_str() ?? ""
+    for raw in std.text.split(text, "\n") {
+        let line = raw.trim()
+        if !line.starts_with("XDG_DOWNLOAD_DIR=\"") || !line.ends_with("\"") || line.len() < 19 { continue }
+        let path = line[18..line.len() - 1].clone()
+        if path.starts_with("$$HOME/") { return "$home/${path[6..]}" }
+        if path.starts_with("/") { return path }
+    }
+    "$home/Downloads"
+}
+
+fn Daemon.transfer_at(d: Daemon, no: u64) -> Option<u64> {
+    for i in 0..d.transfers.len_linear() { if d.transfers[i].no == no && !d.transfers[i].over { return .Some(i) } }
+    .None
+}
+
+fn Daemon.next_transfer(mut d: Daemon) -> u64 {
+    d.last_transfer += 1
+    d.last_transfer
+}
+
+/// PE-2 también mientras dura: si se apaga el permiso o se desempareja, se corta lo que esté en curso.
+fn Daemon.recheck_transfers(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    let allowed = [v.id.clone() for v in d.core.views(at) if v.paired && v.allowed.contains(.Files)]
+    for i in 0..d.transfers.len_linear() {
+        if !d.transfers[i].over && !allowed.contains(d.transfers[i].device) { d.give_up(at, i, .Denied) }
+    }
+    d.jobs.retain { job => allowed.contains(job.device) }
+}
+
+// Enviar
+
+/// Empiezan en la vuelta siguiente: quien los pidió recibe la respuesta antes que los avances.
+fn Daemon.send_paths(mut d: Daemon, id: str, paths: Vec<str>) -> Option<str> needs { World } {
+    let found: Vec<Job> = []
+    for path in paths {
+        if !path.starts_with("/") { return .Some("bad") }
+        try { gather(id, path, "", 0, mut found)? } catch { _ => return .Some("io") }
+    }
+    if found.is_empty() { return .Some("io") }
+    if d.core.channel(id) is .None { return .Some("offline") }
+    if d.jobs.len() + found.len() > MAX_JOBS { return .Some("busy") }
+    d.jobs.append_move(move found)
+    .None
+}
+
+fn Daemon.start_jobs(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let i: u64 = 0
+    while i < d.jobs.len() {
+        let device = d.jobs[i].device.clone()
+        let busy = false
+        for k in 0..d.transfers.len_linear() { if !d.transfers[k].incoming && d.transfers[k].device == device { busy = true } }
+        if busy { i += 1; continue }
+        let job = d.jobs.remove(i) ?? return
+        if (try d.offer(at, job, mut queue)) is .Err(why) { d.publish_failure(job.device, job.name, false, why) }
+    }
+}
+
+priv fn listen_data() -> (std.os.Fd, u16) needs { std.sys.Net } fails { Trouble } {
+    for port in 1739..1765 {
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, port.to_u16())
+        if move (try std.sys.Net.listen(at, std.sys.ListenOptions { backlog: 1 })) is .Ok(fd) { return (fd, port.to_u16()) }
+    }
+    fail Trouble.Busy
+}
+
+fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.core.Action>) needs { World } fails { Trouble } {
+    let .Some((cert, host)) = d.core.channel(job.device) else { fail Trouble.Offline }
+    let .Ok(file) = (try std.sys.Fs.open(job.path, .ReadNonBlock)) else { fail Trouble.Io }
+    errdefer std.sys.Fs.close_quiet(move file)
+    let .Ok(st) = (try std.sys.Fs.stat_fd(file)) else { fail Trouble.Io }
+    let .Some(name) = aesy.core.safe_name(job.name) else { fail Trouble.Io }
+    if st.kind != .File { fail Trouble.Io }
+    let sum = d.core.accepts(job.device, aesy.core.FILES_PLUS)
+    let folder = if sum { aesy.core.safe_folder(job.folder) ?? "" } else { "" }
+    let modified = Option.Some(std.num.max(st.modified.ns / 1_000_000, 0).to_u64())
+    let message = aesy.core.File { name: name.clone(), payload: .None, modified, folder, sum }
+    if st.len == 0 {
+        d.core.send(at, job.device, .File(message), mut queue).map_err { move e => refused(e) }?
+        std.sys.Fs.close_quiet(move file)
+        d.publish_done(job.device, name, false, 0, "")
+        return
+    }
+    let (listener, port) = listen_data()?
+    errdefer std.sys.Net.close_quiet(move listener)
+    message.payload = .Some(aesy.core.Payload { size: .Some(st.len), port })
+    let .Ok(digest) = (try aesy.tls.Digest.open()) else { fail Trouble.Io }
+    errdefer aesy.tls.Digest.free(move digest)
+    let no = d.next_transfer()
+    try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Poll.register_fd(mut d.poller, listener.borrow(), std.sys.Token { raw: no * KINDS + DATA }, interest(false))?
+    } catch { _ => fail Trouble.Io }
+    d.core.send(at, job.device, .File(message), mut queue).map_err { move e => refused(e) }?
+    let listeners = Vec.new_linear<std.os.Fd>()
+    listeners.push_linear(move listener)
+    d.transfers.push_linear(Transfer {
+        no, device: job.device.clone(), name, incoming: false, path: job.path.clone(), size: .Some(st.len), host, cert
+        file, sum, digest, tail: std.bytes.Bytes.new(), listener: listeners, wire: Vec.new_linear<Wire>(), until: at.mono + OFFER_MS
+    })
+    d.publish_transfer(d.transfers.len_linear() - 1, "active", .None)
+}
+
+priv fn refused(r: aesy.core.Refusal) -> Trouble {
+    match r { .Offline | .NotPaired => .Offline, .Denied => .Denied, .Unsupported => .Unsupported, .TooBig => .Io }
+}
+
+// Recibir
+
+/// Aunque ya esté conectado, el primer aviso de escritura sigue el mismo camino.
+priv fn Daemon.call(mut d: Daemon, host: str, port: u16, no: u64) -> Wire needs { World } fails { std.sys.IoError, std.Malformed } {
+    match move std.sys.Net.connect_start(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(host)?, port))? {
+        .Connected { fd } | .InProgress { fd } => Wire.open(mut d.poller, move fd, no * KINDS + DATA, true)?,
+    }
+}
+
+fn Daemon.fetch(mut d: Daemon, at: aesy.core.Now, id: str, f: aesy.core.File) needs { World } fails { Trouble } {
+    let .Some((cert, host)) = d.core.channel(id) else { fail Trouble.Offline }
+    let active: u64 = 0
+    for i in 0..d.transfers.len_linear() { if d.transfers[i].incoming && d.transfers[i].device == id { active += 1 } }
+    if active >= MAX_INCOMING { fail Trouble.Busy }
+    try { std.sys.Fs.make_dir_all(d.downloads)? } catch { e => fail trouble_of(e) }
+    let dir = try { enter_folder(d.downloads, f.folder)? } catch { std.sys.IoError { kind, path } => fail trouble_of(std.sys.IoError { kind, path }), e => fail e }
+    let .Some(payload) = f.payload else {
+        let path = try { reserve(dir, f.name)? } catch { _ => fail Trouble.Io }
+        d.publish_done(id, f.name, true, 0, path)
+        return
+    }
+    let .Ok(digest) = (try aesy.tls.Digest.open()) else { fail Trouble.Io }
+    errdefer aesy.tls.Digest.free(move digest)
+    let .Ok(tag) = (try aesy.tls.random(8)) else { fail Trouble.Io }
+    // AR-2: creación exclusiva, y un nombre que el otro lado no puede elegir ni adivinar.
+    let path = "$dir/.aesy-${std.enc.hex_str(tag)}.part"
+    let .Ok(file) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)) else { fail Trouble.Io }
+    errdefer { std.sys.Fs.close_quiet(move file); let _ = try std.sys.Fs.remove(path) }
+    let no = d.next_transfer()
+    let wire = try { d.call(host, payload.port, no)? } catch { _ => fail Trouble.Closed }
+    let wires = Vec.new_linear<Wire>()
+    wires.push_linear(move wire)
+    d.transfers.push_linear(Transfer {
+        no, device: id.clone(), name: f.name.clone(), incoming: true, path, dir, size: payload.size, modified: f.modified, host, cert
+        file, sum: f.sum && payload.size is .Some(_), digest, tail: std.bytes.Bytes.new(), listener: Vec.new_linear<std.os.Fd>(), wire: wires
+        until: at.mono + OFFER_MS
+    })
+    d.publish_transfer(d.transfers.len_linear() - 1, "active", .None)
+}
+
+/// Escribe lo que llegó. `true` cuando está entero y el resumen coincide.
+fn Transfer.store(mut t: Transfer, plain: [u8], ended: bool) -> bool needs { std.sys.Fs, aesy.tls.Sys } fails { Trouble, std.sys.IoError, aesy.tls.Failure } {
+    let .Some(size) = t.size else {
+        if t.done + plain.len > MAX_UNSIZED { fail Trouble.Full }
+        std.sys.Fs.write_all(t.file, plain)?
+        t.done += plain.len
+        return ended
+    }
+    let body = std.num.min(plain.len, size - t.done)
+    std.sys.Fs.write_all(t.file, plain[..body])?
+    if t.sum { t.digest.add(plain[..body])? }
+    t.done += body
+    t.tail.push_bytes(plain[body..])
+    // AR-3: ni un byte de más, ni uno de menos.
+    if t.tail.len() > if t.sum { SUM } else { 0 } { fail Trouble.Integrity }
+    if t.done == size && (!t.sum || t.tail.len() == SUM) {
+        if t.sum && !std.bytes.eq(t.digest.finish()?, t.tail) { fail Trouble.Integrity }
+        return true
+    }
+    if ended { fail Trouble.Closed }
+    false
+}
+
+/// Cifra el próximo tramo. `true` cuando salió todo y el otro lado cerró bien.
+priv fn Transfer.supply(mut t: Transfer, at: aesy.core.Now, ended: bool, closed: bool) -> bool
+    needs { std.sys.Fs, aesy.tls.Sys } fails { Trouble, Broken, std.sys.IoError, aesy.tls.Failure }
+{
+    if t.sent {
+        // Otro Aesy cierra ordenadamente solo si guardó el archivo: es su confirmación.
+        if closed && t.sum && !ended { fail Trouble.Integrity }
+        return (ended || closed) && t.wire[0].pending() == 0
+    }
+    if ended || closed { fail Trouble.Closed }
+    if t.wire[0].pending() > 0 { return false }
+    let size = t.size ?? 0
+    let burst: u64 = 0
+    while t.done < size && burst < BURST {
+        let part = std.bytes.Bytes.with_capacity(CHUNK)
+        // shortcut: lee en el mismo hilo; con una carpeta de red lenta frena a los demás. Pasar a un hilo si se nota.
+        let n = std.sys.Fs.read_at(t.file, t.done, std.num.min(CHUNK, size - t.done), mut part)?
+        if n == 0 { fail Trouble.Changed }
+        if t.sum { t.digest.add(part)? }
+        t.wire[0].push(part)?
+        t.done += n
+        burst += n
+    }
+    t.wire[0].more = t.done < size
+    if t.wire[0].more { return false }
+    if t.sum { t.wire[0].push(t.digest.finish()?)? }
+    t.wire[0].tls[0].shutdown()?
+    t.wire[0].drain()?
+    t.sent = true
+    t.until = at.mono + CLOSING_MS
+    false
+}
+
+fn Daemon.data_step(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.core.Now) -> bool
+    needs { World } fails { Trouble, Broken, std.sys.IoError, aesy.tls.Failure }
+{
+    if !d.transfers[i].listener.is_empty_linear() { d.welcome(i, at)?; return false }
+    if d.transfers[i].wire[0].dialing {
+        if !event.writable { return false }
+        std.sys.Net.connect_finish(d.transfers[i].wire[0].fd)?
+        d.transfers[i].wire[0].dialing = false
+        d.transfers[i].wire[0].tls.push_linear(aesy.tls.Session.open(d.identity, .Client, d.transfers[i].cert)?)
+    }
+    let fresh = std.bytes.Bytes.new()
+    let closed = false
+    if event.readable {
+        try { d.transfers[i].wire[0].receive(mut fresh)? } catch {
+            Broken.Closed => closed = true,
+            // Cortó sin leer nuestro cierre. Si ya salió todo, un KDE Connect oficial no avisa de otra forma.
+            e => if d.transfers[i].sent && !d.transfers[i].sum { closed = true } else { fail e },
+        }
+        d.transfers[i].wire[0].tls[0].feed(fresh)?
+    }
+    if !d.transfers[i].wire[0].up {
+        d.transfers[i].wire[0].up = d.transfers[i].wire[0].tls[0].handshake()?
+        d.transfers[i].wire[0].drain()?
+        d.transfers[i].wire[0].flush(mut d.poller)?
+        if closed { fail Broken.Closed }
+        if !d.transfers[i].wire[0].up { return false }
+    }
+    let plain = std.bytes.Bytes.new()
+    let ended = false
+    loop {
+        match (try d.transfers[i].wire[0].tls[0].read(mut plain)) {
+            .Ok(0) => break,
+            .Ok(_) => {}
+            .Err(.Closed) => { ended = true; break }
+            .Err(e) => fail e,
+        }
+    }
+    let before = d.transfers[i].done
+    let whole = if d.transfers[i].incoming { d.transfers[i].store(plain, ended)? } else {
+        if event.writable { d.transfers[i].wire[0].flush(mut d.poller)? }
+        let all = d.transfers[i].supply(at, ended, closed)?
+        d.transfers[i].wire[0].flush(mut d.poller)?
+        all
+    }
+    if whole { return true }
+    if closed { fail Broken.Closed }
+    if d.transfers[i].done > before && !d.transfers[i].sent { d.transfers[i].until = at.mono + STALL_MS }
+    false
+}
+
+/// AR-4: solo entra la dirección de la sesión, y TLS exige después el certificado fijado.
+fn Daemon.welcome(mut d: Daemon, i: u64, at: aesy.core.Now) needs { World } fails { std.sys.IoError, aesy.tls.Failure } {
+    let .Ok(fd) = (try std.sys.Net.accept_nonblocking(d.transfers[i].listener[0])) else { return }
+    let known = (try std.os.peer_addr(fd)) is .Ok(bits) && std.sys.Ipv4Addr.from_bits(bits).text() == d.transfers[i].host
+    if !known { std.sys.Net.close_quiet(move fd); return }
+    d.stop_listening(i)
+    let wire = Wire.open(mut d.poller, move fd, d.transfers[i].no * KINDS + DATA, false)?
+    d.transfers[i].wire.push_linear(move wire)
+    d.transfers[i].wire[0].tls.push_linear(aesy.tls.Session.open(d.identity, .Server, d.transfers[i].cert)?)
+    d.transfers[i].until = at.mono + OFFER_MS
+}
+
+fn Daemon.stop_listening(mut d: Daemon, i: u64) needs { World } {
+    let fd = d.transfers[i].listener.pop_linear() ?? return
+    let _ = try std.sys.Poll.deregister_fd(mut d.poller, fd.borrow())
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn Daemon.data_ready(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.core.Now) needs { World } {
+    let whole = try { d.data_step(i, event, at)? } catch {
+        std.sys.IoError { kind, path } => { d.give_up(at, i, trouble_of(std.sys.IoError { kind, path })); return }
+        Trouble.Integrity => { d.give_up(at, i, .Integrity); return }
+        Trouble.Full => { d.give_up(at, i, .Full); return }
+        Trouble.Changed => { d.give_up(at, i, .Changed); return }
+        _ => { d.give_up(at, i, .Closed); return }
+    }
+    if whole { d.complete(at, i); return }
+    if at.mono >= d.transfers[i].told_at + TELL_MS {
+        d.transfers[i].told_at = at.mono
+        d.publish_transfer(i, "active", .None)
+    }
+}
+
+/// Recién acá el archivo recibido aparece con su nombre.
+fn Daemon.complete(mut d: Daemon, _at: aesy.core.Now, i: u64) needs { World } {
+    if d.transfers[i].incoming {
+        let temp = d.transfers[i].path.clone()
+        if d.transfers[i].modified is .Some(ms) && ms < 1 << 43 {
+            let _ = try std.sys.Fs.set_times_fd(d.transfers[i].file, .Omit, .At { value: std.time.Timestamp { ns: ms.to_i64() * 1_000_000 } })
+        }
+        try {
+            let path = reserve(d.transfers[i].dir, d.transfers[i].name)?
+            std.sys.Fs.rename(temp, path)?
+            d.transfers[i].path = path
+        } catch { _ => { d.give_up(_at, i, .Io); return } }
+    }
+    d.transfers[i].wire[0].finish(mut d.poller)
+    d.transfers[i].over = true
+    d.publish_transfer(i, "done", .None)
+}
+
+fn Daemon.give_up(mut d: Daemon, _at: aesy.core.Now, i: u64, why: Trouble) needs { World } {
+    if d.transfers[i].incoming { let _ = try std.sys.Fs.remove(d.transfers[i].path) }
+    d.transfers[i].over = true
+    d.publish_transfer(i, "failed", .Some(why.name()))
+}
+
+fn Daemon.tick_transfers(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    for i in 0..d.transfers.len_linear() {
+        if d.transfers[i].over || at.mono < d.transfers[i].until { continue }
+        // Un KDE Connect oficial que ya recibió todo puede dejar la conexión abierta.
+        if d.transfers[i].sent && !d.transfers[i].sum && d.transfers[i].wire[0].pending() == 0 { d.complete(at, i) } else { d.give_up(at, i, .Timeout) }
+    }
+    if !d.jobs.is_empty() { d.start_jobs(at, mut queue) }
+}
+
+fn Daemon.cancel(mut d: Daemon, at: aesy.core.Now, no: Option<u64>, id: str) -> bool needs { World } {
+    let found = false
+    for i in 0..d.transfers.len_linear() {
+        let mine = if no is .Some(n) { d.transfers[i].no == n } else { d.transfers[i].device == id }
+        if mine && !d.transfers[i].over { d.give_up(at, i, .Cancelled); found = true }
+    }
+    if no is .None {
+        found = found || d.jobs.any { job => job.device == id }
+        d.jobs.retain { job => job.device != id }
+    }
+    found
+}
+
+fn Transfer.free(move t: Transfer, mut poller: std.sys.Poller) needs { World } {
+    let Transfer { file, digest, listener, wire, .. } = move t
+    std.sys.Fs.close_quiet(move file)
+    digest.free()
+    listener.drain_with { move fd => { let _ = try std.sys.Poll.deregister_fd(mut poller, fd.borrow()); std.sys.Net.close_quiet(move fd) } }
+    wire.drain_with { move w => w.free(mut poller) }
+}

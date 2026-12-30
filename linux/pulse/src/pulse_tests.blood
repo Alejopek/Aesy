@@ -1,0 +1,335 @@
+namespace aesy.pulse
+
+struct FakeSink {
+    index: u32
+    name: str
+    label: str
+    channels: Vec<u32>
+    muted: bool
+}
+
+struct FakeServer {
+    version: u32
+    default_sink: Option<str>
+    sinks: Vec<FakeSink>
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    subscribed: bool
+    list_requests: u64
+    server_info_requests: u64
+    extra_server_info_field: bool
+}
+
+fn FakeServer.new(version: u32) -> FakeServer {
+    let s1 = FakeSink { index: 5, name: "hdmi", label: "HDMI", channels: [65536, 32768], muted: false }
+    let s2 = FakeSink { index: 2, name: "speakers", label: "Altavoces", channels: [40000, 40000], muted: true }
+    FakeServer {
+        version
+        default_sink: .Some("hdmi")
+        sinks: [s1, s2]
+        rx: std.bytes.Bytes.new()
+        tx: std.bytes.Bytes.new()
+        subscribed: false
+        list_requests: 0
+        server_info_requests: 0
+        extra_server_info_field: false
+    }
+}
+
+fn write_fake_sink(mut w: TagWriter, s: FakeSink, version: u32) {
+    w.put_u32(s.index)
+    w.put_str(s.name)
+    w.put_str(s.label)
+    w.put_sample_spec(SampleSpec { format: 3, channels: s.channels.len().to_u8(), rate: 48000 })
+    let map: Vec<u8> = []
+    for i in 0..s.channels.len() { map.push((i + 1).to_u8()) }
+    w.put_channel_map(map)
+    w.put_u32(INVALID_INDEX) // owner_module
+    w.put_cvolume(s.channels)
+    w.put_bool(s.muted)
+    w.put_u32(100 + s.index) // monitor_source_index
+    w.put_str("${s.name}.monitor")
+    w.put_usec(1000) // latency
+    w.put_str("pipewire")
+    w.put_u32(0) // flags
+    if version >= 13 {
+        let pval: Vec<u8> = ['t', 'e', 's', 't', 0]
+        w.put_proplist([Prop { key: "node.name", value: pval }])
+        w.put_usec(2000)
+    }
+    if version >= 15 {
+        w.put_volume(65536)
+        w.put_u32(0) // state: running
+        w.put_u32(65537)
+        w.put_u32(10) // card_index
+    }
+    if version >= 16 {
+        w.put_u32(1) // 1 port
+        w.put_str("analog-output")
+        w.put_str("Analog")
+        w.put_u32(100)
+        if version >= 24 {
+            w.put_u32(2) // available
+            if version >= 34 {
+                w.put_str_opt(.None) // availability_group
+                w.put_u32(1) // port type
+            }
+        }
+        w.put_str("analog-output") // active_port
+    }
+    if version >= 21 {
+        w.put_u8(1) // 1 format
+        w.put_format_info(1, [])
+    }
+}
+
+fn emit_subscribe_event(mut srv: FakeServer, facility: u32, idx: u32) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_SUBSCRIBE_EVENT)
+    w.put_u32(INVALID_INDEX)
+    w.put_u32(facility | 0x0010) // CHANGE
+    w.put_u32(idx)
+    w.finish_frame(mut srv.tx)
+}
+
+fn fake_server_process(mut srv: FakeServer, bytes: [u8]) {
+    srv.rx.push_bytes(bytes)
+    loop {
+        let payload = (try take_frame(mut srv.rx)).ok() ?? return
+        let .Some(body) = payload else { return }
+        let r = TagReader.new(body)
+        let cmd = (try r.get_u32()).ok() ?? return
+        let tag = (try r.get_u32()).ok() ?? return
+
+        if cmd == CMD_AUTH {
+            let ver = (try r.get_u32()).ok() ?? return
+            let _ = (try r.get_arbitrary(COOKIE_LEN)).ok() ?? return
+            // El cliente no anuncia SHM ni memfd.
+            assert (ver & 0xffff0000) == 0
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            w.put_u32(srv.version)
+            w.finish_frame(mut srv.tx)
+        } else if cmd == CMD_SET_CLIENT_NAME {
+            let _ = (try r.get_proplist()).ok() ?? return
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            if srv.version >= 13 { w.put_u32(42) }
+            w.finish_frame(mut srv.tx)
+        } else if cmd == CMD_SUBSCRIBE {
+            let mask = (try r.get_u32()).ok() ?? return
+            assert mask == (SUB_MASK_SINK | SUB_MASK_SERVER)
+            srv.subscribed = true
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            w.finish_frame(mut srv.tx)
+        } else if cmd == CMD_GET_SERVER_INFO {
+            srv.server_info_requests += 1
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            w.put_str("PulseAudio (on PipeWire)")
+            w.put_str("15.0.0")
+            w.put_str("ale")
+            w.put_str("arch-ale")
+            w.put_sample_spec(SampleSpec { format: 3, channels: 2, rate: 48000 })
+            w.put_str_opt(srv.default_sink.clone())
+            w.put_str_opt(.None)
+            w.put_u32(0x12345678)
+            if srv.version >= 15 {
+                let cm: [u8; 2] = [1, 2]
+                w.put_channel_map(cm)
+            }
+            if srv.extra_server_info_field {
+                // Campo futuro al final: debe ignorarse.
+                w.put_u32(999)
+                w.put_str("future")
+            }
+            w.finish_frame(mut srv.tx)
+        } else if cmd == CMD_GET_SINK_INFO_LIST {
+            srv.list_requests += 1
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            for s in srv.sinks {
+                write_fake_sink(mut w, s, srv.version)
+            }
+            w.finish_frame(mut srv.tx)
+        } else if cmd == CMD_SET_SINK_VOLUME {
+            let _ = (try r.get_u32()).ok() ?? return
+            let name = (try r.get_str()).ok() ?? return
+            let vols = (try r.get_cvolume()).ok() ?? return
+            for i in 0..srv.sinks.len() {
+                if srv.sinks[i].name == name {
+                    srv.sinks[i].channels = vols.clone()
+                    emit_subscribe_event(mut srv, SUB_FACILITY_SINK, srv.sinks[i].index)
+                    break
+                }
+            }
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            w.finish_frame(mut srv.tx)
+        } else if cmd == CMD_SET_SINK_MUTE {
+            let _ = (try r.get_u32()).ok() ?? return
+            let name = (try r.get_str()).ok() ?? return
+            let muted = (try r.get_bool()).ok() ?? return
+            for i in 0..srv.sinks.len() {
+                if srv.sinks[i].name == name {
+                    srv.sinks[i].muted = muted
+                    emit_subscribe_event(mut srv, SUB_FACILITY_SINK, srv.sinks[i].index)
+                    break
+                }
+            }
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            w.finish_frame(mut srv.tx)
+        } else if cmd == CMD_SET_DEFAULT_SINK {
+            let name = (try r.get_str()).ok() ?? return
+            srv.default_sink = .Some(name)
+            emit_subscribe_event(mut srv, SUB_FACILITY_SERVER, INVALID_INDEX)
+            let w = TagWriter.new()
+            w.put_u32(CMD_REPLY)
+            w.put_u32(tag)
+            w.finish_frame(mut srv.tx)
+        }
+    }
+}
+
+fn pump(mut p: Pulse, mut srv: FakeServer, mut events: Vec<Event>) fails { Broken } {
+    loop {
+        let to_srv = p.take()
+        if !to_srv.is_empty() {
+            fake_server_process(mut srv, to_srv)
+        }
+        let to_cli = std.mem.take(mut srv.tx)
+        if !to_cli.is_empty() {
+            p.feed(to_cli, mut events)?
+        }
+        if p.tx.is_empty() && srv.tx.is_empty() {
+            break
+        }
+    }
+}
+
+test "fake server handshake, sorted sinks, volume balance, mute and default" {
+    let cookie: Vec<u8> = []
+    let p = Pulse.new(cookie, "aesy-test")
+    let srv = FakeServer.new(35)
+    srv.extra_server_info_field = true
+    let events: Vec<Event> = []
+
+    pump(mut p, mut srv, mut events)?
+    assert srv.subscribed
+    assert events.len() == 1
+    assert events[0] is .Ready
+
+    let sinks = p.sinks()
+    assert sinks.len() == 2
+    // Ordenadas por índice: 2 antes que 5.
+    assert sinks[0].index == 2 && sinks[0].name == "speakers" && !sinks[0].is_default
+    assert sinks[0].volume == 40000 && sinks[0].muted
+    assert sinks[1].index == 5 && sinks[1].name == "hdmi" && sinks[1].is_default
+    assert sinks[1].volume == 65536 && !sinks[1].muted
+
+    // Salida inexistente: false y no manda nada.
+    assert !p.set_volume("no-existe", 30000)
+    assert !p.set_muted("no-existe", true)
+    assert !p.set_default("no-existe")
+    assert p.take().is_empty()
+
+    // Cambiar volumen conservando balance (L=65536, R=32768 -> 40000, 20000).
+    assert p.set_volume("hdmi", 40000)
+    pump(mut p, mut srv, mut events)?
+    assert srv.sinks[0].channels == [40000, 20000]
+    assert p.sinks()[1].volume == 40000
+
+    // Tope 65536 * 3 / 2 = 98304.
+    assert p.set_volume("hdmi", 200000)
+    pump(mut p, mut srv, mut events)?
+    assert srv.sinks[0].channels == [98304, 49152]
+    assert p.sinks()[1].volume == 98304
+
+    // Silenciar y cambiar predeterminado.
+    assert p.set_muted("hdmi", true)
+    assert p.set_default("speakers")
+    pump(mut p, mut srv, mut events)?
+    assert p.sinks()[1].muted
+    assert p.sinks()[0].is_default
+    assert !p.sinks()[1].is_default
+}
+
+test "byte-by-byte delivery produces same ready state" {
+    let cookie: Vec<u8> = []
+    let p = Pulse.new(cookie, "aesy-byte")
+    let srv = FakeServer.new(35)
+    let events: Vec<Event> = []
+
+    loop {
+        let to_srv = p.take()
+        if !to_srv.is_empty() {
+            fake_server_process(mut srv, to_srv)
+        }
+        let to_cli = std.mem.take(mut srv.tx)
+        if !to_cli.is_empty() {
+            for i in 0..to_cli.len() {
+                p.feed(to_cli.view_range(i, i + 1), mut events)?
+            }
+        }
+        if p.tx.is_empty() && srv.tx.is_empty() {
+            break
+        }
+    }
+    assert events.len() == 1 && events[0] is .Ready
+    assert p.sinks().len() == 2
+}
+
+test "burst of subscribe events causes at most one pending refresh" {
+    let cookie: Vec<u8> = []
+    let p = Pulse.new(cookie, "aesy-burst")
+    let srv = FakeServer.new(35)
+    let events: Vec<Event> = []
+    pump(mut p, mut srv, mut events)?
+    assert srv.list_requests == 1
+
+    // Enviamos 10 avisos seguidos antes de responder al primero.
+    let burst = std.bytes.Bytes.new()
+    for i in 0..10 {
+        let w = TagWriter.new()
+        w.put_u32(CMD_SUBSCRIBE_EVENT)
+        w.put_u32(INVALID_INDEX)
+        w.put_u32(SUB_FACILITY_SINK | 0x0010)
+        w.put_u32(i.to_u32())
+        w.finish_frame(mut burst)
+    }
+    p.feed(burst, mut events)?
+    let out = p.take()
+    fake_server_process(mut srv, out)
+    // Una sola ronda de refresco (no 10).
+    assert srv.list_requests == 2
+    assert srv.server_info_requests == 2
+
+    // Al responder esa ronda se encola exactamente una más porque llegaron avisos durante la ronda.
+    let mid_events: Vec<Event> = []
+    let reply = std.mem.take(mut srv.tx)
+    p.feed(reply, mut mid_events)?
+    assert mid_events.len() == 1 && mid_events[0] is .Changed
+}
+
+test "LI-5 invalid packets return Broken without crashing" {
+    let cookie: Vec<u8> = []
+    let p = Pulse.new(cookie, "aesy-bad")
+    let events: Vec<Event> = []
+    let bad = std.bytes.Bytes.new()
+    bad.push_u32_be(3)
+    bad.push_u32_be(CHANNEL_COMMAND)
+    bad.push_u32_be(0)
+    bad.push_u32_be(0)
+    bad.push_u32_be(0)
+    bad.push_bytes("XYZ")
+    assert (try p.feed(bad, mut events)) is .Err(_)
+}

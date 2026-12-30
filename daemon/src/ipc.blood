@@ -1,0 +1,194 @@
+namespace aesy.daemon
+
+// LO-2: líneas JSON por un socket 0600 de esta persona. Lo usan la interfaz y la terminal.
+//   -> {"do":"pair","id":"…"}          <- {"ok":true} o {"ok":false,"why":"offline"}
+//   -> {"do":"watch"}                  <- {"ok":true} y después un {"event":…} por cada novedad
+
+priv const MAX_CLIENTS: u64 = 16
+
+linear struct Client { no: u64, wire: Wire, rx: std.bytes.Bytes, watching: bool = false, dead: bool = false }
+
+priv fn line(body: (mut std.json.Writer) -> ()) -> Vec<u8> {
+    let w = std.json.Writer.new()
+    w.object(body)
+    w.newline()
+    std.bytes.Bytes.into_vec(w.finish_bytes())
+}
+
+fn Daemon.tell(mut d: Daemon, i: u64, bytes: [u8]) needs { World } {
+    try {
+        d.clients[i].wire.push(bytes)?
+        d.clients[i].wire.flush(mut d.poller)?
+    } catch { _ => d.clients[i].dead = true }
+}
+
+fn Daemon.publish(mut d: Daemon, bytes: [u8]) needs { World } {
+    for i in 0..d.clients.len_linear() { if d.clients[i].watching && !d.clients[i].dead { d.tell(i, bytes) } }
+}
+
+fn Daemon.devices_line(d: Daemon, at: aesy.core.Now) -> Vec<u8> {
+    let views = d.core.views(at)
+    line { mut w =>
+        w.field_str("event", "devices")
+        aesy.core.put_devices(mut w, views)
+    }
+}
+
+fn Daemon.publish_devices(mut d: Daemon, at: aesy.core.Now) needs { World } { d.publish(d.devices_line(at)) }
+
+fn Daemon.publish_ending(mut d: Daemon, id: str, how: aesy.core.Ending) needs { World } {
+    d.publish(line { mut w =>
+        w.field_str("event", "pairing")
+        w.field_str("id", id)
+        w.field_str("how", how.name())
+    })
+}
+
+fn Daemon.publish_blocked(mut d: Daemon, id: str, feature: aesy.core.Feature) needs { World } {
+    d.publish(line { mut w =>
+        w.field_str("event", "blocked")
+        w.field_str("id", id)
+        w.field_str("feature", feature.name())
+    })
+}
+
+fn Daemon.publish_packet(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message) needs { World } {
+    let text = message.encode(at.wall).to_str() ?? return
+    d.publish(line { mut w =>
+        w.field_str("event", "packet")
+        w.field_str("id", id)
+        w.field_raw("packet", text.trim()) ?? ()
+    })
+}
+
+/// Un avance o un final. `left` son los que esperan turno para el mismo equipo.
+priv fn Daemon.tell_transfer(mut d: Daemon, id: str, no: u64, name: str, incoming: bool, done: u64, total: Option<u64>, state: str, why: Option<str>, path: str)
+    needs { World }
+{
+    let left: u64 = 0
+    for job in d.jobs { if job.device == id && !incoming { left += 1 } }
+    d.publish(line { mut w =>
+        w.field_str("event", "transfer")
+        w.field_u64("no", no)
+        w.field_str("id", id)
+        w.field_str("name", name)
+        w.field_bool("incoming", incoming)
+        w.field_u64("done", done)
+        w.field_opt("total", total)
+        w.field_u64("left", left)
+        w.field_str("state", state)
+        w.field_opt("why", why)
+        if !path.is_empty() { w.field_str("path", path) }
+    })
+}
+
+fn Daemon.publish_transfer(mut d: Daemon, i: u64, state: str, why: Option<str>) needs { World } {
+    let no = d.transfers[i].no
+    let id = d.transfers[i].device.clone()
+    let name = d.transfers[i].name.clone()
+    let path = if state == "done" { d.transfers[i].path.clone() } else { "" }
+    d.tell_transfer(id, no, name, d.transfers[i].incoming, d.transfers[i].done, d.transfers[i].size, state, why, path)
+}
+
+/// Falló antes de empezar.
+fn Daemon.publish_failure(mut d: Daemon, id: str, name: str, incoming: bool, why: Trouble) needs { World } {
+    let no = d.next_transfer()
+    d.tell_transfer(id, no, name, incoming, 0, .None, "failed", .Some(why.name()), "")
+}
+
+/// Un archivo vacío: no hizo falta abrir otra conexión.
+fn Daemon.publish_done(mut d: Daemon, id: str, name: str, incoming: bool, size: u64, path: str) needs { World } {
+    let no = d.next_transfer()
+    d.tell_transfer(id, no, name, incoming, size, .Some(size), "done", .None, path)
+}
+
+fn Daemon.accept_client(mut d: Daemon) needs { World } {
+    let .Ok(fd) = (try std.sys.Unix.accept(d.ipc)) else { return }
+    if d.clients.len_linear() >= MAX_CLIENTS || !is_ours(fd, d.uid) { std.sys.Net.close_quiet(move fd); return }
+    let no = d.next_client
+    d.next_client += 1
+    try {
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        d.clients.push_linear(Client { no, wire: Wire.open(mut d.poller, move fd, no * KINDS + CLIENT, false)?, rx: std.bytes.Bytes.new() })
+    } catch { _ => {} }
+}
+
+/// LO-2: los permisos del archivo ya lo impiden. Se comprueba igual porque de esto depende todo el control.
+priv fn is_ours(fd: std.os.Fd, uid: u32) -> bool needs { std.sys.Unix } {
+    if (try std.sys.Unix.peer(fd)) is .Ok(peer) { peer.uid() == uid } else { false }
+}
+
+fn Daemon.client_ready(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    try {
+        if event.writable { d.clients[i].wire.flush(mut d.poller)? }
+        if event.readable { d.clients[i].wire.receive(mut d.clients[i].rx)? }
+    } catch { _ => { d.clients[i].dead = true; return } }
+    while !d.clients[i].dead {
+        match aesy.core.take_line(mut d.clients[i].rx, aesy.core.MAX_PACKET) {
+            .Ok(.Some(found)) => d.request(i, found, at, mut queue),
+            .Ok(.None) => return,
+            .Err(_) => d.clients[i].dead = true,
+        }
+    }
+}
+
+fn Daemon.answer(mut d: Daemon, i: u64, why: Option<str>) needs { World } {
+    d.tell(i, line { mut w =>
+        w.field_bool("ok", why is .None)
+        w.field_opt("why", why)
+    })
+}
+
+priv fn no_if(failed: bool, why: str) -> Option<str> { if failed { .Some(why.clone()) } else { .None } }
+
+fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let .Some(root) = aesy.core.parse_json(raw, aesy.core.MAX_PACKET) else { d.answer(i, .Some("bad")); return }
+    let id = aesy.core.text(root, "id") ?? ""
+    let why: Option<str> = match aesy.core.text(root, "do") ?? "" {
+        "watch" => {
+            d.clients[i].watching = true
+            d.answer(i, .None)
+            d.tell(i, d.devices_line(at))
+            return
+        }
+        "pair" => no_if(!d.core.pair(at, id, mut queue), "refused"),
+        "confirm" => no_if(!d.core.confirm(at, id, aesy.core.text(root, "code") ?? "", mut queue), "refused"),
+        "reject" => no_if(!d.core.reject(at, id, mut queue), "refused"),
+        "allow" => d.allow(id, root, mut queue),
+        "send" => d.send_raw(at, id, root, mut queue),
+        "file" => d.send_paths(id, aesy.core.strings(root, "paths")),
+        "cancel" => no_if(!d.cancel(at, aesy.core.count(root, "transfer"), id), "refused"),
+        "connect" => d.add_host(aesy.core.text(root, "host") ?? ""),
+        _ => .Some("bad"),
+    }
+    d.answer(i, why)
+}
+
+fn Daemon.allow(mut d: Daemon, id: str, root: std.json.Value, mut queue: Vec<aesy.core.Action>) -> Option<str> needs { World } {
+    let .Some(feature) = aesy.core.Feature.parse(aesy.core.text(root, "feature") ?? "") else { return .Some("bad") }
+    let .Some(on) = aesy.core.flag(root, "on") else { return .Some("bad") }
+    no_if(!d.core.allow(id, feature, on, mut queue), "unpaired")
+}
+
+/// El paquete se interpreta y se vuelve a escribir: lo que sale a la red siempre lo arma `core`.
+fn Daemon.send_raw(mut d: Daemon, at: aesy.core.Now, id: str, root: std.json.Value, mut queue: Vec<aesy.core.Action>) -> Option<str> needs { World } {
+    let .Some(packet) = root.get_view("packet") else { return .Some("bad") }
+    let .Some(message) = aesy.core.parse_message(aesy.core.text(packet, "type") ?? "", packet) else { return .Some("bad") }
+    // Un archivo necesita un canal abierto por el daemon: va por `file`.
+    if message.feature() == .Files { return .Some("bad") }
+    d.send(at, id, message, mut queue)
+}
+
+fn Daemon.send(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message, mut queue: Vec<aesy.core.Action>) -> Option<str> {
+    .Some(d.core.send(at, id, message, mut queue).err()?.name())
+}
+
+fn Daemon.add_host(mut d: Daemon, host: str) -> Option<str> {
+    let .Ok(ip) = (try std.sys.Ipv4Addr.parse(host)) else { return .Some("bad") }
+    if !d.hosts.contains(ip) {
+        if d.hosts.len() >= MAX_HOSTS { let _ = d.hosts.remove(0) ?? ip }
+        d.hosts.push(ip)
+    }
+    d.announce_at = 0
+    .None
+}

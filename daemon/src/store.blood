@@ -1,0 +1,54 @@
+namespace aesy.daemon
+
+// LO-1: la carpeta es 0700 y cada archivo nace 0600. Nada se lee siguiendo enlaces ni sin tope.
+
+@derive(Copy, Eq, Show)
+priv enum Setup { NoHome, NoRuntime, OpenFolder, Busy, Corrupt, NoPort, Root }
+
+priv const MAX_STATE: u64 = 1048576
+
+priv fn state_dir() -> str needs { std.sys.Env } fails { Setup } {
+    if std.sys.Env.var("AESY_STATE") is .Some(path) { return path }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(path) && path.starts_with("/") { return "$path/aesy" }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Setup.NoHome }
+    "$home/.local/share/aesy"
+}
+
+priv fn open_state(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Setup } {
+    if !std.sys.Fs.exists(path)? {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.create_dir_mode(path, 0o700)?
+    }
+    let st = std.sys.Fs.stat(path)?
+    if st.kind != .Dir || st.mode & 0o077 != 0 { fail Setup.OpenFolder }
+}
+
+priv fn create_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+/// El ID nace una sola vez. Cambiarlo rompería todos los emparejamientos.
+priv fn device_id(dir: str) -> str needs { std.sys.Fs, aesy.tls.Sys } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Setup } {
+    let path = "$dir/device_id"
+    if !std.sys.Fs.exists(path)? { create_private(path, std.enc.hex_str(aesy.tls.random(16)?))? }
+    let id = std.sys.Fs.read_regular_bounded_nofollow(path, 64)?.to_str()?
+    if !aesy.core.valid_id(id) { fail Setup.Corrupt }
+    id
+}
+
+/// Si el archivo está roto no se arranca con la lista vacía: el próximo desconocido con un ID ya emparejado
+/// pasaría por nuevo.
+priv fn load_devices(dir: str) -> Vec<aesy.core.Device> needs { std.sys.Fs } fails { std.sys.IoError, Setup } {
+    let path = "$dir/devices.json"
+    if !std.sys.Fs.exists(path)? { return [] }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_STATE)?
+    let .Some(devices) = aesy.core.decode_devices(bytes) else { fail Setup.Corrupt }
+    devices
+}
+
+/// `Fs.write` escribe aparte, sincroniza y reemplaza: un corte de luz deja la lista vieja o la nueva entera.
+priv fn save_devices(dir: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$dir/devices.json", std.bytes.of_str(text))?
+}

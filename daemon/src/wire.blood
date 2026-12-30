@@ -1,0 +1,94 @@
+namespace aesy.daemon
+
+priv const READ_MAX: u64 = 65536
+/// LI-2: un equipo que deja de leer no puede hacer crecer la memoria de este lado.
+priv const MAX_BACKLOG: u64 = 4194304
+
+@derive(Copy, Eq, Show)
+priv enum Broken { Closed, TooSlow }
+
+/// Un socket que nunca espera, con TLS encima cuando hace falta.
+linear struct Wire {
+    fd: std.os.Fd
+    token: std.sys.Token
+    /// Vacío o con una sola: Blood no deja modificar lo que hay dentro de un `Option`.
+    tls: Vec<aesy.tls.Session>
+    up: bool = false
+    dialing: bool
+    out: std.bytes.Bytes
+    sent: u64 = 0
+    writable: bool
+    /// Hay más por mandar cuando esto salga: avisar aunque la cola esté vacía.
+    more: bool = false
+}
+
+priv fn interest(writable: bool) -> std.sys.Interest {
+    let read = std.sys.Interest.of(.Readable)
+    if writable { read.with(.Writable) } else { read }
+}
+
+fn Wire.open(mut poller: std.sys.Poller, move fd: std.os.Fd, token: u64, dialing: bool) -> Wire needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    let token = std.sys.Token { raw: token }
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), token, interest(dialing))?
+    Wire { fd, token, dialing, writable: dialing, out: std.bytes.Bytes.new(), tls: Vec.new_linear<aesy.tls.Session>() }
+}
+
+fn Wire.free(move w: Wire, mut poller: std.sys.Poller) needs { std.sys.Poll, std.sys.Net, aesy.tls.Sys } {
+    let Wire { fd, tls, .. } = move w
+    let _ = try std.sys.Poll.deregister_fd(mut poller, fd.borrow())
+    std.sys.Net.close_quiet(move fd)
+    tls.drain_with { move session => session.free() }
+}
+
+fn Wire.pending(w: Wire) -> u64 { w.out.len() - w.sent }
+
+/// Manda todo lo que el socket acepte ahora. El resto sale cuando vuelva a haber lugar.
+fn Wire.flush(mut w: Wire, mut poller: std.sys.Poller) needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    if w.dialing { return }
+    while w.pending() > 0 {
+        match (try std.sys.Net.send_from(w.fd, w.out, w.sent)) {
+            .Ok(n) => w.sent += n,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => break,
+            .Err(e) => fail e,
+        }
+    }
+    if w.pending() == 0 { w.out.clear(); w.sent = 0 }
+    let wants = w.pending() > 0 || w.more
+    if wants != w.writable {
+        std.sys.Poll.modify_fd(mut poller, w.fd.borrow(), w.token, interest(wants))?
+        w.writable = wants
+    }
+}
+
+/// Agrega a `into` lo que haya llegado, sin descifrar.
+fn Wire.receive(mut w: Wire, mut into: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError, Broken } {
+    match (try std.sys.Net.recv_upto(w.fd, mut into, READ_MAX)) {
+        .Ok(0) => fail Broken.Closed,
+        .Ok(_) => {}
+        .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {}
+        .Err(e) => fail e,
+    }
+}
+
+fn Wire.drain(mut w: Wire) needs { aesy.tls.Sys } fails { aesy.tls.Failure } {
+    if !w.tls.is_empty_linear() { w.tls[0].drain(mut w.out)? }
+}
+
+fn Wire.push(mut w: Wire, bytes: [u8]) needs { aesy.tls.Sys } fails { aesy.tls.Failure, Broken } {
+    if w.pending() + bytes.len > MAX_BACKLOG { fail Broken.TooSlow }
+    // Si nunca se vacía del todo, lo ya mandado no puede quedar ocupando lugar.
+    if w.sent > READ_MAX && w.sent > w.pending() { w.out.consume(w.sent); w.sent = 0 }
+    if w.tls.is_empty_linear() { w.out.push_bytes(bytes); return }
+    w.tls[0].write(bytes)?
+    w.tls[0].drain(mut w.out)?
+}
+
+/// Cierre ordenado. Lo que el socket no acepte ahora se pierde.
+fn Wire.finish(mut w: Wire, mut poller: std.sys.Poller) needs { std.sys.Poll, std.sys.Net, aesy.tls.Sys } {
+    if !w.tls.is_empty_linear() {
+        if w.up { let _ = try w.tls[0].shutdown() }
+        let _ = try w.drain()
+    }
+    let _ = try w.flush(mut poller)
+}

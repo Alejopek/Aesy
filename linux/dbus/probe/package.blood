@@ -1,0 +1,10 @@
+/// Prueba de integración contra un dbus-daemon privado.
+Package {
+    name: "aesy.dbus.probe"
+    entry: "aesy.dbus.probe.main"
+    caps: [.Net, .Stdio, .Env, .Fs, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "aesy.dbus", source: .Path { path: ".." }, caps: [] },
+    ]
+}

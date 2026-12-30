@@ -48,6 +48,8 @@ pub enum Action {
     Code { link: u64, seconds: u64, input: Vec<u8> }
     PairingEnded { id: str, how: Ending }
     Deliver { id: str, message: Message }
+    /// El otro equipo usó una función apagada. Una vez por función y conexión, para poder ofrecer prenderla.
+    Blocked { id: str, feature: Feature }
 }
 
 @derive(Copy, Eq, Show)
@@ -109,6 +111,7 @@ priv struct Link {
     pairing: Pairing = .Idle
     code: str = ""
     warned: bool = false
+    blocked: Vec<Feature> = []
     beat: u64 = 0
     answer_by: Option<u64> = .None
 }
@@ -391,7 +394,13 @@ priv fn Core.handle(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<Acti
     if !c.me.accepts.contains(kind) { return }
     let .Some(message) = parse_message(kind, root) else { return }
     // PE-2: el único lugar donde algo recibido pasa el permiso.
-    if !c.devices[d].allows(message.feature()) { return }
+    let feature = message.feature()
+    if !c.devices[d].allows(feature) {
+        if c.links[i].blocked.contains(feature) { return }
+        c.links[i].blocked.push(feature)
+        out.push(.Blocked { id: c.devices[d].id.clone(), feature })
+        return
+    }
     out.push(.Deliver { id: c.devices[d].id.clone(), message })
 }
 
@@ -555,6 +564,9 @@ pub fn Core.send(mut c: Core, now: Now, id: str, message: Message, mut out: Vec<
     out.push(.Write { link: c.links[i].no, bytes })
     .Ok(())
 }
+
+/// Si el equipo conectado entiende un tipo de paquete.
+pub fn Core.accepts(c: Core, id: str, kind: str) -> bool { c.open_at(id) is .Some(i) && c.links[i].peer.accepts.contains(kind) }
 
 /// El certificado y la dirección para abrir un canal de archivos con un equipo conectado (AR-4).
 pub fn Core.channel(c: Core, id: str) -> Option<(Vec<u8>, str)> {

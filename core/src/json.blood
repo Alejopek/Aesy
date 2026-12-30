@@ -1,0 +1,35 @@
+namespace aesy.core
+
+// Lo que ven la interfaz de la PC y la del teléfono, con los mismos nombres en las dos.
+
+pub fn put_devices(mut w: std.json.Writer, views: [View]) {
+    w.field_array("devices") { mut a =>
+        for v in views {
+            a.object { mut o =>
+                o.field_str("id", v.id)
+                o.field_str("name", v.name)
+                o.field_str("kind", v.kind)
+                o.field_bool("paired", v.paired)
+                o.field_bool("online", v.online)
+                o.field_bool("impostor", v.impostor)
+                o.field("allowed", [f.name() for f in v.allowed])
+                if v.asking is .Some(ask) {
+                    o.field_object("asking") { mut q =>
+                        q.field_str("code", ask.code)
+                        q.field_bool("theirs", ask.theirs)
+                        q.field_bool("confirmed", ask.confirmed)
+                        q.field_u64("left", ask.left)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn Ending.name(e: Ending) -> str {
+    match e { .Paired => "paired", .Rejected => "rejected", .Expired => "expired", .ClocksDiffer => "clocks", .Lost => "lost" }
+}
+
+pub fn Refusal.name(r: Refusal) -> str {
+    match r { .Offline => "offline", .NotPaired => "unpaired", .Denied => "denied", .Unsupported => "unsupported", .TooBig => "big" }
+}

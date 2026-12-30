@@ -1,0 +1,674 @@
+namespace aesy.pulse
+
+@derive(Eq, Show)
+pub struct Sink {
+    pub index: u32
+    pub name: str
+    pub label: str
+    /// 0 a 65536 = 100 % (tope 98304 = 150 % al cambiar).
+    pub volume: u64
+    pub muted: bool
+    pub is_default: bool
+    priv channels: Vec<u32>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Ready
+    /// Cambió la lista, un volumen, el silencio o la salida predeterminada.
+    Changed
+}
+
+@derive(Copy, Eq, Show)
+enum State {
+    Auth
+    ClientName
+    Subscribe
+    Ready
+}
+
+pub struct Pulse {
+    state: State
+    client_name: str
+    server_version: u32
+    next_tag: u32
+    auth_tag: u32
+    name_tag: u32
+    sub_tag: u32
+    server_info_tag: Option<u32>
+    sink_list_tag: Option<u32>
+    refresh_queued: bool
+    announced_ready: bool
+    pending_default: Option<str>
+    pending_sinks: Vec<Sink>
+    default_sink: Option<str>
+    sinks: Vec<Sink>
+    play_create_tag: Option<u32>
+    play_drain_tag: Option<u32>
+    play_stream: Option<u32>
+    canceled_create_tags: Vec<u32>
+    play_samples: Vec<i16>
+    play_pos: u64
+    play_repeat: bool
+    play_requested: u64
+    play_finished: bool
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+}
+
+fn alloc_tag(mut p: Pulse) -> u32 {
+    let t = p.next_tag
+    p.next_tag = if t == 0xfffffffe { 1 } else { t + 1 }
+    t
+}
+
+fn normalize_cookie(cookie: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(COOKIE_LEN)
+    let copy_len = if cookie.len() < COOKIE_LEN { cookie.len() } else { COOKIE_LEN }
+    if copy_len > 0 {
+        out.push_bytes(cookie[0..copy_len])
+    }
+    while out.len() < COOKIE_LEN {
+        out.push(0)
+    }
+    out
+}
+
+fn encode_auth(tag: u32, cookie: [u8], mut out: std.bytes.Bytes) {
+    let w = TagWriter.with_capacity(COOKIE_LEN + 32)
+    w.put_u32(CMD_AUTH)
+    w.put_u32(tag)
+    w.put_u32(PROTOCOL_VERSION)
+    w.put_arbitrary(cookie)
+    w.finish_frame(mut out)
+}
+
+fn encode_set_client_name(tag: u32, name: str, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_SET_CLIENT_NAME)
+    w.put_u32(tag)
+    let value: Vec<u8> = []
+    let cap = if name.len() < MAX_STRING - 1 { name.len() } else { MAX_STRING - 1 }
+    if cap > 0 {
+        value.push_bytes(name[0..cap])
+    }
+    value.push(0)
+    let props: Vec<Prop> = [Prop { key: "application.name", value }]
+    w.put_proplist(props)
+    w.finish_frame(mut out)
+}
+
+fn encode_subscribe(tag: u32, mask: u32, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_SUBSCRIBE)
+    w.put_u32(tag)
+    w.put_u32(mask)
+    w.finish_frame(mut out)
+}
+
+fn encode_get_server_info(tag: u32, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_GET_SERVER_INFO)
+    w.put_u32(tag)
+    w.finish_frame(mut out)
+}
+
+fn encode_get_sink_info_list(tag: u32, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_GET_SINK_INFO_LIST)
+    w.put_u32(tag)
+    w.finish_frame(mut out)
+}
+
+fn encode_set_sink_volume(tag: u32, name: str, vols: [u32], mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_SET_SINK_VOLUME)
+    w.put_u32(tag)
+    w.put_u32(INVALID_INDEX)
+    w.put_str(name)
+    w.put_cvolume(vols)
+    w.finish_frame(mut out)
+}
+
+fn encode_set_sink_mute(tag: u32, name: str, muted: bool, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_SET_SINK_MUTE)
+    w.put_u32(tag)
+    w.put_u32(INVALID_INDEX)
+    w.put_str(name)
+    w.put_bool(muted)
+    w.finish_frame(mut out)
+}
+
+fn encode_set_default_sink(tag: u32, name: str, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_SET_DEFAULT_SINK)
+    w.put_u32(tag)
+    w.put_str(name)
+    w.finish_frame(mut out)
+}
+
+fn max_channel_volume(channels: [u32]) -> u64 {
+    let max_v: u64 = 0
+    for c in channels {
+        let v = c.to_u64()
+        if v > max_v { max_v = v }
+    }
+    max_v
+}
+
+/// Escala cada canal para que el máximo quede en `target` conservando la proporción.
+fn scale_channels(channels: [u32], target: u64) -> Vec<u32> {
+    let clamped = if target > VOLUME_MAX { VOLUME_MAX } else { target }
+    let cur_max = max_channel_volume(channels)
+    let out: Vec<u32> = Vec.with_capacity<u32>(channels.len())
+    if cur_max == 0 {
+        for _ in channels {
+            out.push(clamped.to_u32())
+        }
+        return out
+    }
+    // Limitamos cada canal antes de multiplicar para evitar desborde en u64 si un servidor
+    // devolvió un volumen cercano a u32::MAX.
+    let safe_max = if cur_max > 0x7fffffff { 0x7fffffff } else { cur_max }
+    for c in channels {
+        let cv = c.to_u64()
+        let safe_c = if cv > safe_max { safe_max } else { cv }
+        let scaled = (safe_c * clamped + safe_max / 2) / safe_max
+        let final_v = if scaled > VOLUME_MAX { VOLUME_MAX } else { scaled }
+        out.push(final_v.to_u32())
+    }
+    out
+}
+
+fn sort_sinks_by_index(mut sinks: Vec<Sink>) {
+    let n = sinks.len()
+    if n < 2 { return }
+    for i in 1..n {
+        let j = i
+        while j > 0 && sinks[j - 1].index > sinks[j].index {
+            let tmp = sinks[j - 1].clone()
+            sinks[j - 1] = sinks[j].clone()
+            sinks[j] = tmp
+            j -= 1
+        }
+    }
+}
+
+fn apply_default_flag(mut sinks: Vec<Sink>, default_name: Option<str>) {
+    for i in 0..sinks.len() {
+        let is_def = match default_name {
+            .Some(d) => sinks[i].name == d,
+            .None => false,
+        }
+        sinks[i].is_default = is_def
+    }
+}
+
+fn find_sink_index(sinks: [Sink], name: str) -> Option<u64> {
+    for i in 0..sinks.len() {
+        if sinks[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn parse_server_info(mut r: TagReader, version: u32) -> Option<str> fails { Broken } {
+    r.skip_str_opt()? // package_name
+    r.skip_str_opt()? // package_version
+    r.skip_str_opt()? // user_name
+    r.skip_str_opt()? // host_name
+    let _ = r.get_sample_spec()?
+    let default_sink = r.get_str_opt()?
+    r.skip_str_opt()? // default_source
+    let _ = r.get_u32()? // cookie
+    if version >= 15 {
+        let _ = r.get_channel_map()?
+    }
+    default_sink
+}
+
+fn parse_one_sink(mut r: TagReader, version: u32) -> Sink fails { Broken } {
+    let index = r.get_u32()?
+    let name = r.get_str()?
+    let label = r.get_str_opt()? ?? ""
+    let _ = r.get_sample_spec()?
+    let _ = r.get_channel_map()?
+    let _ = r.get_u32()? // owner_module
+    let channels = r.get_cvolume()?
+    let muted = r.get_bool()?
+    let _ = r.get_u32()? // monitor_source_index
+    r.skip_str_opt()? // monitor_source_name
+    let _ = r.get_usec()? // latency
+    r.skip_str_opt()? // driver
+    let _ = r.get_u32()? // flags
+
+    if version >= 13 {
+        r.skip_proplist()?
+        let _ = r.get_usec()? // configured_latency
+    }
+    if version >= 15 {
+        let _ = r.get_volume()? // base_volume
+        let _ = r.get_u32()? // state
+        let _ = r.get_u32()? // n_volume_steps
+        let _ = r.get_u32()? // card_index
+    }
+    if version >= 16 {
+        let port_count = r.get_u32()?.to_u64()
+        if port_count > MAX_PORTS {
+            fail Broken.TooMany { limit: MAX_PORTS }
+        }
+        for _ in 0..port_count {
+            r.skip_str_opt()? // port name
+            r.skip_str_opt()? // port description
+            let _ = r.get_u32()? // priority
+            if version >= 24 {
+                let _ = r.get_u32()? // available
+                if version >= 34 {
+                    r.skip_str_opt()? // availability_group
+                    let _ = r.get_u32()? // type
+                }
+            }
+        }
+        r.skip_str_opt()? // active_port
+    }
+    if version >= 21 {
+        let fmt_count = r.get_u8()?.to_u64()
+        if fmt_count > MAX_FORMATS {
+            fail Broken.TooMany { limit: MAX_FORMATS }
+        }
+        for _ in 0..fmt_count {
+            r.skip_format_info()?
+        }
+    }
+
+    let volume = max_channel_volume(channels)
+    Sink {
+        index
+        name
+        label
+        volume
+        muted
+        is_default: false
+        channels
+    }
+}
+
+fn parse_sink_list(mut r: TagReader, version: u32) -> Vec<Sink> fails { Broken } {
+    let out: Vec<Sink> = []
+    while !r.eof() {
+        if out.len() >= MAX_SINKS {
+            fail Broken.TooMany { limit: MAX_SINKS }
+        }
+        let s = parse_one_sink(mut r, version)?
+        out.push(move s)
+    }
+    sort_sinks_by_index(mut out)
+    out
+}
+
+fn start_refresh(mut p: Pulse) {
+    if p.server_info_tag is .Some(_) || p.sink_list_tag is .Some(_) {
+        p.refresh_queued = true
+        return
+    }
+    let st = alloc_tag(mut p)
+    let lt = alloc_tag(mut p)
+    p.server_info_tag = .Some(st)
+    p.sink_list_tag = .Some(lt)
+    p.refresh_queued = false
+    encode_get_server_info(st, mut p.tx)
+    encode_get_sink_info_list(lt, mut p.tx)
+}
+
+fn maybe_finish_refresh(mut p: Pulse, mut events: Vec<Event>) {
+    if p.server_info_tag is .Some(_) || p.sink_list_tag is .Some(_) {
+        return
+    }
+    let def = p.pending_default.clone()
+    let sinks = p.pending_sinks.clone()
+    p.pending_sinks.clear()
+    apply_default_flag(mut sinks, def.clone())
+    p.default_sink = def
+    p.sinks = sinks
+    if p.announced_ready {
+        events.push(Event.Changed)
+    } else {
+        p.announced_ready = true
+        events.push(Event.Ready)
+    }
+    if p.refresh_queued {
+        p.refresh_queued = false
+        start_refresh(mut p)
+    }
+}
+
+fn take_canceled_create_tag(mut p: Pulse, tag: u32) -> bool {
+    for i in 0..p.canceled_create_tags.len() {
+        if p.canceled_create_tags[i] == tag {
+            let _ = p.canceled_create_tags.remove(i) ?? 0
+            return true
+        }
+    }
+    false
+}
+
+fn clear_playback(mut p: Pulse) {
+    p.play_create_tag = .None
+    p.play_drain_tag = .None
+    p.play_stream = .None
+    p.play_samples.clear()
+    p.play_pos = 0
+    p.play_repeat = false
+    p.play_requested = 0
+    p.play_finished = false
+}
+
+fn add_requested_bytes(mut p: Pulse, amount: u64) {
+    let rem = if p.play_requested >= MAX_REQUEST_PENDING { 0 } else { MAX_REQUEST_PENDING - p.play_requested }
+    let add = if amount < rem { amount } else { rem }
+    p.play_requested += add
+}
+
+fn pump_playback(mut p: Pulse) {
+    let .Some(stream_idx) = p.play_stream else { return }
+    if p.play_drain_tag is .Some(_) { return }
+    let total = p.play_samples.len()
+    if total == 0 { return }
+
+    while p.play_requested >= 2 && !p.play_finished {
+        let max_req_samples = p.play_requested / 2
+        let max_chunk_samples = AUDIO_CHUNK_BYTES / 2
+        let limit = if max_req_samples < max_chunk_samples { max_req_samples } else { max_chunk_samples }
+        let avail = total - p.play_pos
+        let take = if avail < limit { avail } else { limit }
+        write_audio_frame(stream_idx, p.play_samples, p.play_pos, take, mut p.tx)
+        p.play_pos += take
+        p.play_requested -= take * 2
+        if p.play_pos >= total {
+            if p.play_repeat {
+                p.play_pos = 0
+            } else {
+                p.play_finished = true
+            }
+        }
+    }
+
+    if p.play_finished && p.play_drain_tag is .None {
+        let tag = alloc_tag(mut p)
+        p.play_drain_tag = .Some(tag)
+        encode_drain_playback_stream(tag, stream_idx, mut p.tx)
+    }
+}
+
+fn dispatch_packet(mut p: Pulse, payload: [u8], mut events: Vec<Event>) fails { Broken } {
+    let r = TagReader.new(payload)
+    let cmd = r.get_u32()?
+    let tag = r.get_u32()?
+
+    if cmd == CMD_SUBSCRIBE_EVENT {
+        let ev_type = r.get_u32()?
+        let _ = r.get_u32()? // index
+        let facility = ev_type & SUB_FACILITY_MASK
+        if p.state is .Ready && (facility == SUB_FACILITY_SINK || facility == SUB_FACILITY_SERVER) {
+            start_refresh(mut p)
+        }
+        return
+    }
+
+    if cmd == CMD_REQUEST {
+        let stream_idx = r.get_u32()?
+        let length = r.get_u32()?.to_u64()
+        let is_ours = match p.play_stream { .Some(s) => s == stream_idx, .None => false }
+        if is_ours {
+            add_requested_bytes(mut p, length)
+            pump_playback(mut p)
+        }
+        return
+    }
+
+    if cmd == CMD_PLAYBACK_STREAM_KILLED {
+        let stream_idx = r.get_u32()?
+        let is_ours = match p.play_stream { .Some(s) => s == stream_idx, .None => false }
+        if is_ours {
+            clear_playback(mut p)
+        }
+        return
+    }
+
+    if cmd == CMD_ERROR {
+        let code = r.get_u32()?
+        if p.state is .Auth && tag == p.auth_tag {
+            fail Broken.ServerError { code }
+        }
+        if p.state is .ClientName && tag == p.name_tag {
+            fail Broken.ServerError { code }
+        }
+        if p.state is .Subscribe && tag == p.sub_tag {
+            fail Broken.ServerError { code }
+        }
+        let is_si = match p.server_info_tag { .Some(t) => t == tag, .None => false }
+        let is_sl = match p.sink_list_tag { .Some(t) => t == tag, .None => false }
+        if is_si || is_sl {
+            fail Broken.ServerError { code }
+        }
+        let is_pc = match p.play_create_tag { .Some(t) => t == tag, .None => false }
+        let is_pd = match p.play_drain_tag { .Some(t) => t == tag, .None => false }
+        if is_pc || is_pd {
+            if p.play_stream is .Some(stream_idx) {
+                let del_tag = alloc_tag(mut p)
+                encode_delete_playback_stream(del_tag, stream_idx, mut p.tx)
+            }
+            clear_playback(mut p)
+            return
+        }
+        let _ = take_canceled_create_tag(mut p, tag)
+        // Errores en pedidos de cambio (por ejemplo, una salida que desapareció) no rompen la sesión.
+        return
+    }
+
+    if cmd != CMD_REPLY {
+        // Ignoramos comandos que el servidor mande y no usemos (como notificaciones desconocidas).
+        return
+    }
+
+    match p.state {
+        .Auth => {
+            if tag != p.auth_tag { return }
+            let raw_ver = r.get_u32()?
+            let ver = raw_ver & VERSION_MASK
+            if ver < MIN_PROTOCOL_VERSION {
+                fail Broken.UnsupportedVersion { version: ver }
+            }
+            p.server_version = if ver < PROTOCOL_VERSION { ver } else { PROTOCOL_VERSION }
+            p.state = State.ClientName
+            encode_set_client_name(p.name_tag, p.client_name, mut p.tx)
+        }
+        .ClientName => {
+            if tag != p.name_tag { return }
+            if p.server_version >= 13 {
+                let _ = r.get_u32()? // client_index
+            }
+            p.state = State.Subscribe
+            encode_subscribe(p.sub_tag, SUB_MASK_SINK | SUB_MASK_SERVER, mut p.tx)
+        }
+        .Subscribe => {
+            if tag != p.sub_tag { return }
+            p.state = State.Ready
+            start_refresh(mut p)
+        }
+        .Ready => {
+            let is_si = match p.server_info_tag { .Some(t) => t == tag, .None => false }
+            if is_si {
+                let def = parse_server_info(mut r, p.server_version)?
+                p.pending_default = def
+                p.server_info_tag = .None
+                maybe_finish_refresh(mut p, mut events)
+                return
+            }
+            let is_sl = match p.sink_list_tag { .Some(t) => t == tag, .None => false }
+            if is_sl {
+                let sinks = parse_sink_list(mut r, p.server_version)?
+                p.pending_sinks = sinks
+                p.sink_list_tag = .None
+                maybe_finish_refresh(mut p, mut events)
+                return
+            }
+            if take_canceled_create_tag(mut p, tag) {
+                let stream_idx = r.get_u32()?
+                let del_tag = alloc_tag(mut p)
+                encode_delete_playback_stream(del_tag, stream_idx, mut p.tx)
+                return
+            }
+            let is_pc = match p.play_create_tag { .Some(t) => t == tag, .None => false }
+            if is_pc {
+                let stream_idx = r.get_u32()?
+                let _ = r.get_u32()? // sink_input_index
+                let missing = r.get_u32()?.to_u64()
+                p.play_create_tag = .None
+                p.play_stream = .Some(stream_idx)
+                add_requested_bytes(mut p, missing)
+                pump_playback(mut p)
+                return
+            }
+            let is_pd = match p.play_drain_tag { .Some(t) => t == tag, .None => false }
+            if is_pd {
+                if p.play_stream is .Some(stream_idx) {
+                    let del_tag = alloc_tag(mut p)
+                    encode_delete_playback_stream(del_tag, stream_idx, mut p.tx)
+                }
+                clear_playback(mut p)
+                return
+            }
+            // Respuestas a set_volume, set_muted, set_default o delete_stream: no requieren acción.
+        }
+    }
+}
+
+pub fn Pulse.new(cookie: [u8], name: str) -> Pulse {
+    let auth_tag: u32 = 1
+    let name_tag: u32 = 2
+    let sub_tag: u32 = 3
+    let tx = std.bytes.Bytes.new()
+    let norm = normalize_cookie(cookie)
+    encode_auth(auth_tag, norm, mut tx)
+    let client_name = if name.is_empty() { "aesy" } else { name.clone() }
+    Pulse {
+        state: State.Auth
+        client_name
+        server_version: PROTOCOL_VERSION
+        next_tag: 4
+        auth_tag
+        name_tag
+        sub_tag
+        server_info_tag: .None
+        sink_list_tag: .None
+        refresh_queued: false
+        announced_ready: false
+        pending_default: .None
+        pending_sinks: []
+        default_sink: .None
+        sinks: []
+        play_create_tag: .None
+        play_drain_tag: .None
+        play_stream: .None
+        canceled_create_tags: []
+        play_samples: []
+        play_pos: 0
+        play_repeat: false
+        play_requested: 0
+        play_finished: false
+        rx: std.bytes.Bytes.new()
+        tx
+    }
+}
+
+pub fn Pulse.feed(mut p: Pulse, bytes: [u8], mut events: Vec<Event>) fails { Broken } {
+    let max_buf = FRAME_HEADER_LEN + MAX_PACKET
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let cur = p.rx.len()
+        if cur >= max_buf {
+            fail Broken.FrameTooLarge { len: cur }
+        }
+        let room = max_buf - cur
+        let rem = bytes.len() - offset
+        let take = if rem < room { rem } else { room }
+        p.rx.push_bytes(bytes[offset..offset + take])
+        offset += take
+        loop {
+            let .Some(payload) = take_frame(mut p.rx)? else { break }
+            dispatch_packet(mut p, payload, mut events)?
+        }
+    }
+}
+
+pub fn Pulse.take(mut p: Pulse) -> std.bytes.Bytes {
+    std.mem.take(mut p.tx)
+}
+
+pub fn Pulse.sinks(p: Pulse) -> [Sink] {
+    p.sinks
+}
+
+pub fn Pulse.set_volume(mut p: Pulse, name: str, volume: u64) -> bool {
+    if !(p.state is .Ready) { return false }
+    let .Some(idx) = find_sink_index(p.sinks, name) else { return false }
+    let vols = scale_channels(p.sinks[idx].channels, volume)
+    if vols.is_empty() { return false }
+    let tag = alloc_tag(mut p)
+    encode_set_sink_volume(tag, name, vols, mut p.tx)
+    true
+}
+
+pub fn Pulse.set_muted(mut p: Pulse, name: str, on: bool) -> bool {
+    if !(p.state is .Ready) { return false }
+    if find_sink_index(p.sinks, name) is .None { return false }
+    let tag = alloc_tag(mut p)
+    encode_set_sink_mute(tag, name, on, mut p.tx)
+    true
+}
+
+pub fn Pulse.set_default(mut p: Pulse, name: str) -> bool {
+    if !(p.state is .Ready) { return false }
+    if find_sink_index(p.sinks, name) is .None { return false }
+    let tag = alloc_tag(mut p)
+    encode_set_default_sink(tag, name, mut p.tx)
+    true
+}
+
+pub fn Pulse.playing(p: Pulse) -> bool {
+    p.play_create_tag is .Some(_) || p.play_stream is .Some(_)
+}
+
+pub fn Pulse.play(mut p: Pulse, title: str, move samples: Vec<i16>, repeat: bool) -> bool {
+    if !(p.state is .Ready) { return false }
+    if samples.is_empty() || samples.len() > MAX_PLAY_SAMPLES { return false }
+    if p.playing() { return false }
+    let tag = alloc_tag(mut p)
+    p.play_create_tag = .Some(tag)
+    p.play_drain_tag = .None
+    p.play_stream = .None
+    p.play_samples = move samples
+    p.play_pos = 0
+    p.play_repeat = repeat
+    p.play_requested = 0
+    p.play_finished = false
+    encode_create_playback_stream(tag, p.client_name, title, mut p.tx)
+    true
+}
+
+pub fn Pulse.hush(mut p: Pulse) {
+    if p.play_create_tag is .Some(create_tag) {
+        if p.canceled_create_tags.len() >= 64 {
+            let _ = p.canceled_create_tags.remove(0) ?? 0
+        }
+        p.canceled_create_tags.push(create_tag)
+    }
+    if p.play_stream is .Some(stream_idx) {
+        let tag = alloc_tag(mut p)
+        encode_delete_playback_stream(tag, stream_idx, mut p.tx)
+    }
+    clear_playback(mut p)
+}

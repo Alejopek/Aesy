@@ -1,0 +1,553 @@
+namespace aesy.mpris
+
+fn decode_outgoing(mut bus: aesy.dbus.Bus) -> Vec<aesy.dbus.Message> {
+    let raw = bus.take()
+    let pos: u64 = 0
+    let begin: [u8; 7] = ['B', 'E', 'G', 'I', 'N', '\r', '\n']
+    if raw.len() >= 7 && raw.view_range(0, 7) == begin[0..7] {
+        pos = 7
+    }
+    let out: Vec<aesy.dbus.Message> = []
+    while pos + 16 <= raw.len() {
+        let total = (try aesy.dbus.peek_frame_len(raw.view_range(pos, pos + 16))).ok() ?? break
+        let .Some(t) = total else { break }
+        if pos + t > raw.len() { break }
+        let msg = aesy.dbus.decode_message(raw.view_range(pos, pos + t)) catch { _ => break }
+        out.push(move msg)
+        pos += t
+    }
+    out
+}
+
+fn connected_bus() -> aesy.dbus.Bus {
+    let bus = aesy.dbus.Bus.new(1000)
+    let _ = bus.take()
+    let incoming: Vec<aesy.dbus.Message> = []
+    bus.feed("OK 0123456789abcdef\r\n", mut incoming) catch { _ => assert false }
+    let sent = decode_outgoing(mut bus)
+    let hello_serial = sent[0].serial
+    let reply = aesy.dbus.Message {
+        kind: .Return,
+        reply_to: .Some(hello_serial),
+        body: [.Str(":1.1")],
+    }
+    let encoded = aesy.dbus.encode_message(reply) catch { _ => std.bytes.Bytes.new() }
+    bus.feed(encoded, mut incoming) catch { _ => assert false }
+    bus
+}
+
+fn find_call(msgs: [aesy.dbus.Message], member: str, dest: str) -> Option<u32> {
+    for msg in msgs {
+        if msg.kind == .Call && msg.member == member && (dest.is_empty() || msg.destination == dest) {
+            return .Some(msg.serial)
+        }
+    }
+    .None
+}
+
+test "start with two players, ignores playerctld, handles duplicate identity and leave" {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    m.start(mut bus)
+    let init_calls = decode_outgoing(mut bus)
+    let add_match_count: u64 = 0
+    for c in init_calls {
+        if c.member == "AddMatch" { add_match_count += 1 }
+    }
+    assert add_match_count == 3
+    let .Some(list_serial) = find_call(init_calls, "ListNames", "org.freedesktop.DBus") else { assert false; return }
+
+    let events: Vec<Event> = []
+    let names_reply = aesy.dbus.Message {
+        kind: .Return,
+        reply_to: .Some(list_serial),
+        body: [aesy.dbus.array_str([
+            "org.freedesktop.DBus",
+            "org.mpris.MediaPlayer2.playerctld",
+            "org.mpris.MediaPlayer2.mpv",
+            "org.mpris.MediaPlayer2.vlc",
+        ])],
+    }
+    assert m.feed(mut bus, names_reply, 1000, mut events)
+    assert m.players() == ["mpv", "vlc"]
+
+    let qcalls = decode_outgoing(mut bus)
+    let mpv_owner_s = find_call(qcalls, "GetNameOwner", "org.freedesktop.DBus") ?? 0
+    assert mpv_owner_s != 0
+    let mpv_root_s: u32 = 0
+    let vlc_root_s: u32 = 0
+    let mpv_player_s: u32 = 0
+    for c in qcalls {
+        if c.member == "GetAll" && c.destination == "org.mpris.MediaPlayer2.mpv" {
+            if c.body[0].as_str() == .Some("org.mpris.MediaPlayer2") { mpv_root_s = c.serial }
+            else { mpv_player_s = c.serial }
+        }
+        if c.member == "GetAll" && c.destination == "org.mpris.MediaPlayer2.vlc" {
+            if c.body[0].as_str() == .Some("org.mpris.MediaPlayer2") { vlc_root_s = c.serial }
+        }
+    }
+
+    // Ambos declaran la misma Identity -> "Same" y "Same (2)".
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(mpv_root_s),
+        body: [aesy.dbus.dict_sv([("Identity", .Str("Same"))])],
+    }, 1000, mut events)
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(vlc_root_s),
+        body: [aesy.dbus.dict_sv([("Identity", .Str("Same"))])],
+    }, 1000, mut events)
+    assert m.players() == ["Same", "Same (2)"]
+
+    // Dueño de mpv.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(mpv_owner_s),
+        body: [.Str(":1.42")],
+    }, 1000, mut events)
+
+    // Estado inicial de mpv.
+    let meta = aesy.dbus.dict_sv([
+        ("xesam:title", .Str("Track 1")),
+        ("xesam:artist", aesy.dbus.array_str(["Alice", "Bob"])),
+        ("xesam:album", .Str("Album")),
+        ("mpris:length", .I64(120000000)),
+        ("mpris:trackid", .Path("/org/mpris/track/1")),
+    ])
+    let pprops = aesy.dbus.dict_sv([
+        ("PlaybackStatus", .Str("Playing")),
+        ("Rate", .F64(1.0)),
+        ("CanControl", .Bool(true)),
+        ("CanPlay", .Bool(true)),
+        ("CanPause", .Bool(true)),
+        ("CanGoNext", .Bool(true)),
+        ("CanGoPrevious", .Bool(false)),
+        ("CanSeek", .Bool(true)),
+        ("Position", .I64(10000000)),
+        ("Volume", .F64(0.75)),
+        ("Shuffle", .Bool(true)),
+        ("LoopStatus", .Str("Playlist")),
+        ("Metadata", move meta),
+    ])
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Return, reply_to: .Some(mpv_player_s),
+        body: [move pprops],
+    }, 1000, mut events)
+
+    let .Some(st) = m.player("Same", 6000) else { assert false; return }
+    assert st.title == .Some("Track 1")
+    assert st.artist == .Some("Alice, Bob")
+    assert st.album == .Some("Album")
+    assert st.playing == .Some(true)
+    assert st.length == .Some(120000)
+    assert st.position == .Some(15000) // 10000 + 5000 * 1.0
+    assert st.volume == .Some(75)
+    assert st.shuffle == .Some(true)
+    assert st.repeat == .Some(.Playlist)
+
+    // Se va mpv -> queda solo "Same".
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.mpv"), .Str(":1.42"), .Str("")],
+    }, 6000, mut events)
+    assert m.players() == ["Same"]
+}
+
+test "partial PropertiesChanged, foreign sender ignored, invalidated and error replies" {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    let events: Vec<Event> = []
+
+    // Añadimos directamente por NameOwnerChanged.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.test"), .Str(""), .Str(":1.50")],
+    }, 0, mut events)
+    let _ = decode_outgoing(mut bus)
+
+    // Señal de un dueño desconocido: se ignora sin emitir Changed.
+    events.clear()
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.999",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            aesy.dbus.dict_sv([("PlaybackStatus", .Str("Playing"))]),
+            aesy.dbus.array_str([]),
+        ],
+    }, 100, mut events)
+    assert events.is_empty()
+
+    // Cambio parcial válido: solo lleva `playing`.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.50",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            aesy.dbus.dict_sv([("PlaybackStatus", .Str("Playing"))]),
+            aesy.dbus.array_str([]),
+        ],
+    }, 200, mut events)
+    assert events.len() == 1
+    match events[0] {
+        .Changed(delta) => {
+            assert delta.name == "test"
+            assert delta.playing == .Some(true)
+            assert delta.title is .None
+            assert delta.volume is .None
+        },
+        _ => assert false,
+    }
+
+    // Mismo valor: no emite Changed.
+    events.clear()
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.50",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            aesy.dbus.dict_sv([("PlaybackStatus", .Str("Playing"))]),
+            aesy.dbus.array_str([]),
+        ],
+    }, 300, mut events)
+    assert events.is_empty()
+
+    // Propiedad invalidada: pide GetAll de nuevo.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.50",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            aesy.dbus.dict_sv([]),
+            aesy.dbus.array_str(["Metadata"]),
+        ],
+    }, 400, mut events)
+    let inv_calls = decode_outgoing(mut bus)
+    let .Some(get_s) = find_call(inv_calls, "GetAll", "org.mpris.MediaPlayer2.test") else { assert false; return }
+
+    // Respuesta de error: se consume sin romper nada.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Error,
+        reply_to: .Some(get_s),
+        error: "org.freedesktop.DBus.Error.Failed",
+        body: [.Str("boom")],
+    }, 500, mut events)
+}
+
+test "unexpected types are ignored and act respects capabilities" {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    let events: Vec<Event> = []
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.cap"), .Str(""), .Str(":1.77")],
+    }, 0, mut events)
+    let _ = decode_outgoing(mut bus)
+
+    // Tipos inesperados: no deben romper ni contaminar el estado.
+    let bad_meta = aesy.dbus.dict_sv([
+        ("xesam:title", .I64(42)),
+        ("xesam:artist", .Bool(true)),
+        ("mpris:length", .Str("nope")),
+    ])
+    let bad_props = aesy.dbus.dict_sv([
+        ("PlaybackStatus", .I32(1)),
+        ("Volume", .Str("loud")),
+        ("LoopStatus", .Str("Bogus")),
+        ("Shuffle", .Str("yes")),
+        ("Metadata", move bad_meta),
+        ("CanControl", .Bool(false)),
+    ])
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.77",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [.Str("org.mpris.MediaPlayer2.Player"), move bad_props, aesy.dbus.array_str([])],
+    }, 0, mut events)
+    assert !m.act(mut bus, "cap", .Play, 0)
+    assert !m.act(mut bus, "missing", .Play, 0)
+
+    // Habilitamos controles y probamos Seeked + Volume + Shuffle + LoopStatus.
+    let ok_props = aesy.dbus.dict_sv([
+        ("CanControl", .Bool(true)),
+        ("CanPlay", .Bool(true)),
+        ("CanGoNext", .Bool(false)),
+        ("CanSeek", .Bool(true)),
+        ("Metadata", aesy.dbus.dict_sv([
+            ("mpris:trackid", .Path("/t/1")),
+            ("mpris:length", .F64(60000000.0)),
+        ])),
+    ])
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.77",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [.Str("org.mpris.MediaPlayer2.Player"), move ok_props, aesy.dbus.array_str([])],
+    }, 0, mut events)
+    assert m.act(mut bus, "cap", .Play, 0)
+    assert !m.act(mut bus, "cap", .Next, 0)
+    assert m.act(mut bus, "cap", .Seek(5000000), 0)
+    assert m.act(mut bus, "cap", .Position(12000), 0)
+    assert m.act(mut bus, "cap", .Volume(40), 0)
+    assert m.act(mut bus, "cap", .Shuffle(true), 0)
+    assert m.act(mut bus, "cap", .Repeat(.Track), 0)
+
+    let sent = decode_outgoing(mut bus)
+    assert find_call(sent, "Play", "org.mpris.MediaPlayer2.cap") is .Some(_)
+    assert find_call(sent, "Seek", "org.mpris.MediaPlayer2.cap") is .Some(_)
+    assert find_call(sent, "SetPosition", "org.mpris.MediaPlayer2.cap") is .Some(_)
+    let set_count: u64 = 0
+    for c in sent {
+        if c.member == "Set" && c.interface == "org.freedesktop.DBus.Properties" {
+            set_count += 1
+        }
+    }
+    assert set_count == 3
+
+    // Señal Seeked.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.77",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.mpris.MediaPlayer2.Player",
+        member: "Seeked",
+        body: [.I64(25000000)],
+    }, 100, mut events)
+    let .Some(st) = m.player("cap", 100) else { assert false; return }
+    assert st.position == .Some(25000)
+}
+
+test "property: position never exceeds length or goes backwards without Seeked" {
+    verify.property(seed: 707, trials: 200) { mut t =>
+        let len_ms = t.uint_span(1, 600000)
+        let start_ms = t.uint_span(0, len_ms)
+        let rate_pct = t.uint_span(0, 400)
+        let rate = rate_pct.to_f64() / 100.0
+        let tp = TrackedPlayer {
+            bus_name: "org.mpris.MediaPlayer2.p",
+            display_name: "p",
+            playing: t.bool(),
+            pos_ms: start_ms,
+            pos_at_ms: 0,
+            rate,
+            length_ms: .Some(len_ms),
+        }
+        let t1 = t.uint_span(0, 100000)
+        let dt = t.uint_span(0, 100000)
+        let t2 = t1 + dt
+        let p1 = compute_position(tp, t1)
+        let p2 = compute_position(tp, t2)
+        p1 <= len_ms && p2 <= len_ms && p2 >= p1
+    }
+}
+
+test "metadata replaces previous track completely and clears missing fields" {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    let events: Vec<Event> = []
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.meta"), .Str(""), .Str(":1.60")],
+    }, 0, mut events)
+    let _ = decode_outgoing(mut bus)
+
+    let meta1 = aesy.dbus.dict_sv([
+        ("xesam:title", .Str("Song A")),
+        ("xesam:artist", aesy.dbus.array_str(["Artist A"])),
+        ("xesam:album", .Str("Album A")),
+        ("mpris:length", .I64(120000000)),
+        ("mpris:trackid", .Path("/track/a")),
+    ])
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.60",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [.Str("org.mpris.MediaPlayer2.Player"), aesy.dbus.dict_sv([("Metadata", move meta1)]), aesy.dbus.array_str([])],
+    }, 0, mut events)
+    let _ = decode_outgoing(mut bus)
+    events.clear()
+
+    // Tema nuevo solo con título: álbum, artista, trackid y largo deben limpiarse.
+    let meta2 = aesy.dbus.dict_sv([("xesam:title", .Str("Song B"))])
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.60",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [.Str("org.mpris.MediaPlayer2.Player"), aesy.dbus.dict_sv([("Metadata", move meta2)]), aesy.dbus.array_str([])],
+    }, 1000, mut events)
+
+    assert events.len() == 1
+    match events[0] {
+        .Changed(delta) => {
+            assert delta.title == .Some("Song B")
+            assert delta.artist == .Some("")
+            assert delta.album == .Some("")
+        },
+        _ => assert false,
+    }
+    let .Some(st) = m.player("meta", 1000) else { assert false; return }
+    assert st.title == .Some("Song B")
+    assert st.artist is .None
+    assert st.album is .None
+    assert st.length is .None
+}
+
+test "track change resets position to zero and re-requests player props" {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    let events: Vec<Event> = []
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.trk"), .Str(""), .Str(":1.61")],
+    }, 0, mut events)
+    let _ = decode_outgoing(mut bus)
+
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.61",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            aesy.dbus.dict_sv([
+                ("PlaybackStatus", .Str("Playing")),
+                ("Position", .I64(45000000)),
+                ("Metadata", aesy.dbus.dict_sv([
+                    ("mpris:trackid", .Path("/track/1")),
+                    ("xesam:title", .Str("First")),
+                    ("mpris:length", .I64(180000000)),
+                ])),
+            ]),
+            aesy.dbus.array_str([]),
+        ],
+    }, 1000, mut events)
+    let _ = decode_outgoing(mut bus)
+    events.clear()
+
+    // Cambia el tema sin mandar Seeked: posición vuelve a 0 y pide GetAll de Player.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.61",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            aesy.dbus.dict_sv([
+                ("Metadata", aesy.dbus.dict_sv([
+                    ("mpris:trackid", .Path("/track/2")),
+                    ("xesam:title", .Str("Second")),
+                    ("mpris:length", .I64(200000000)),
+                ])),
+            ]),
+            aesy.dbus.array_str([]),
+        ],
+    }, 5000, mut events)
+
+    let .Some(st) = m.player("trk", 5000) else { assert false; return }
+    assert st.position == .Some(0)
+    let out = decode_outgoing(mut bus)
+    assert find_call(out, "GetAll", "org.mpris.MediaPlayer2.trk") is .Some(_)
+}
+
+test "NameOwnerChanged validates sender and resets state on direct owner handover" {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    let events: Vec<Event> = []
+
+    // Señal falsa de un emisor que no es org.freedesktop.DBus: se ignora.
+    let _ = m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.666",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.spoof"), .Str(""), .Str(":1.666")],
+    }, 0, mut events)
+    assert m.players().is_empty()
+
+    // Registro legítimo.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.swap"), .Str(""), .Str(":1.10")],
+    }, 0, mut events)
+    let _ = decode_outgoing(mut bus)
+
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: ":1.10",
+        path: "/org/mpris/MediaPlayer2",
+        interface: "org.freedesktop.DBus.Properties",
+        member: "PropertiesChanged",
+        body: [
+            .Str("org.mpris.MediaPlayer2.Player"),
+            aesy.dbus.dict_sv([
+                ("PlaybackStatus", .Str("Playing")),
+                ("Metadata", aesy.dbus.dict_sv([("xesam:title", .Str("Old Track"))])),
+            ]),
+            aesy.dbus.array_str([]),
+        ],
+    }, 0, mut events)
+    let .Some(before) = m.player("swap", 0) else { assert false; return }
+    assert before.title == .Some("Old Track")
+    assert before.playing == .Some(true)
+
+    // Pasa directamente de :1.10 a :1.20 sin quedar vacío en el medio.
+    assert m.feed(mut bus, aesy.dbus.Message {
+        kind: .Signal,
+        sender: "org.freedesktop.DBus",
+        path: "/org/freedesktop/DBus",
+        interface: "org.freedesktop.DBus",
+        member: "NameOwnerChanged",
+        body: [.Str("org.mpris.MediaPlayer2.swap"), .Str(":1.10"), .Str(":1.20")],
+    }, 1000, mut events)
+
+    let .Some(after) = m.player("swap", 1000) else { assert false; return }
+    assert after.title is .None
+    assert after.playing == .Some(false)
+    let out = decode_outgoing(mut bus)
+    assert find_call(out, "GetAll", "org.mpris.MediaPlayer2.swap") is .Some(_)
+}

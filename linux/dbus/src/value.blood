@@ -1,0 +1,322 @@
+namespace aesy.dbus
+
+pub const MAX_MESSAGE: u64 = 4194304
+pub const MAX_ARRAY: u64 = 2097152
+pub const MAX_DEPTH: u64 = 32
+pub const MAX_SIGNATURE: u64 = 255
+pub const MAX_AUTH_LINE: u64 = 16384
+pub const MAX_VALUES: u64 = 65536
+
+@derive(Copy, Eq, Show)
+pub enum Broken {
+    InvalidAuth,
+    TooLarge,
+    BadHeader,
+    BadBody,
+    BadSignature,
+    BadValue,
+    Unsupported,
+}
+
+@derive(Eq, Show)
+pub enum Value {
+    Byte(u8),
+    Bool(bool),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    I64(i64),
+    U64(u64),
+    F64(f64),
+    Str(str),
+    Path(str),
+    Signature(str),
+    Array { of: str, items: Vec<Value> },
+    Dict { key: str, value: str, items: Vec<(Value, Value)> },
+    Struct(Vec<Value>),
+    Variant(Box<Value>),
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Call,
+    Return,
+    Error,
+    Signal,
+}
+
+@derive(Eq, Show)
+pub struct Message {
+    pub kind: Kind
+    pub no_reply: bool = false
+    pub serial: u32 = 0
+    pub reply_to: Option<u32> = .None
+    pub path: str = ""
+    pub interface: str = ""
+    pub member: str = ""
+    pub error: str = ""
+    pub destination: str = ""
+    pub sender: str = ""
+    pub body: Vec<Value> = []
+}
+
+// Ayudas de lectura
+
+pub fn Value.as_str(v: Value) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone()),
+        .Path(s) => .Some(s.clone()),
+        .Signature(s) => .Some(s.clone()),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    match v {
+        .Byte(n) => .Some(n.to_i64()),
+        .I16(n) => .Some(n.to_i64()),
+        .U16(n) => .Some(n.to_i64()),
+        .I32(n) => .Some(n.to_i64()),
+        .U32(n) => .Some(n.to_i64()),
+        .I64(n) => .Some(n),
+        .U64(n) => if n <= 9223372036854775807u64 { .Some(n.to_i64()) } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v {
+        .F64(n) => .Some(n),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b),
+        _ => .None,
+    }
+}
+
+pub fn Value.items(v: Value) -> Option<Vec<Value>> {
+    match v {
+        .Array { of: _, items } => .Some(items.clone()),
+        .Struct(items) => .Some(items.clone()),
+        _ => .None,
+    }
+}
+
+/// Busca `key` en un diccionario `a{sv}` (o cualquier `a{s*}`) y desenvuelve el `Variant`.
+pub fn Value.get(v: Value, key: str) -> Option<Value> {
+    match v {
+        .Dict { key: _, value: _, items } => {
+            for entry in items {
+                let matched = match entry.0 {
+                    .Str(k) => k == key,
+                    .Path(k) => k == key,
+                    .Signature(k) => k == key,
+                    _ => false,
+                }
+                if matched {
+                    return match entry.1 {
+                        .Variant(inner) => .Some(inner.get()),
+                        _ => .Some(entry.1.clone()),
+                    }
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+// Ayudas de escritura
+
+pub fn variant(move v: Value) -> Value {
+    .Variant(Box.new(move v))
+}
+
+pub fn array_str(move items: Vec<str>) -> Value {
+    let vals: Vec<Value> = []
+    for s in move items {
+        vals.push(.Str(move s))
+    }
+    .Array { of: "s", items: move vals }
+}
+
+pub fn dict_sv(move items: Vec<(str, Value)>) -> Value {
+    let entries: Vec<(Value, Value)> = []
+    for pair in move items {
+        entries.push((.Str(move pair.0), .Variant(Box.new(move pair.1))))
+    }
+    .Dict { key: "s", value: "v", items: move entries }
+}
+
+// Validación de rutas, nombres y firmas
+
+pub fn valid_path(s: str) -> bool {
+    let n = s.len()
+    if n == 0 || s.byte(0) != '/' { return false }
+    if n == 1 { return true }
+    if s.byte(n - 1) == '/' { return false }
+    let prev_slash = false
+    for i in 0..n {
+        let c = s.byte(i)
+        let ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '/'
+        if !ok { return false }
+        if c == '/' {
+            if prev_slash { return false }
+            prev_slash = true
+        } else {
+            prev_slash = false
+        }
+    }
+    true
+}
+
+pub fn is_basic_code(c: u8) -> bool {
+    c == 'y' || c == 'b' || c == 'n' || c == 'q' || c == 'i' || c == 'u'
+        || c == 'x' || c == 't' || c == 'd' || c == 's' || c == 'o' || c == 'g'
+}
+
+pub fn type_align(sig: [u8]) -> u64 {
+    if sig.len() == 0 { return 1 }
+    let c = sig[0]
+    if c == 'y' || c == 'g' || c == 'v' { 1 }
+    else if c == 'n' || c == 'q' { 2 }
+    else if c == 'b' || c == 'i' || c == 'u' || c == 's' || c == 'o' || c == 'a' { 4 }
+    else if c == 'x' || c == 't' || c == 'd' || c == '(' || c == '{' { 8 }
+    else { 1 }
+}
+
+/// Parsea un único tipo completo empezando en `at` dentro de `sig`.
+/// `depth` es el nivel de anidamiento actual (empieza en 0).
+fn parse_one_type(sig: [u8], at: u64, depth: u64) -> Option<u64> {
+    if at >= sig.len() { return .None }
+    let c = sig[at]
+    if is_basic_code(c) || c == 'v' {
+        return .Some(at + 1)
+    }
+    if c == 'a' {
+        let next_depth = depth + 1
+        if next_depth > MAX_DEPTH { return .None }
+        if at + 1 >= sig.len() { return .None }
+        if sig[at + 1] == '{' {
+            // Dict entry: a{KV} donde K es básico y V es un tipo completo.
+            if at + 2 >= sig.len() { return .None }
+            if !is_basic_code(sig[at + 2]) { return .None }
+            let after_val = parse_one_type(sig, at + 3, next_depth)?
+            if after_val >= sig.len() || sig[after_val] != '}' { return .None }
+            return .Some(after_val + 1)
+        }
+        return parse_one_type(sig, at + 1, next_depth)
+    }
+    if c == '(' {
+        let next_depth = depth + 1
+        if next_depth > MAX_DEPTH { return .None }
+        let pos = at + 1
+        let count: u64 = 0
+        while pos < sig.len() && sig[pos] != ')' {
+            pos = parse_one_type(sig, pos, next_depth)?
+            count += 1
+        }
+        if count == 0 || pos >= sig.len() || sig[pos] != ')' { return .None }
+        return .Some(pos + 1)
+    }
+    // '{', '}', ')', 'h' u otro carácter inválido acá
+    .None
+}
+
+pub fn valid_signature(sig: str) -> bool {
+    let bytes = std.bytes.of_str(sig)
+    if bytes.len() > MAX_SIGNATURE { return false }
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        let .Some(next) = parse_one_type(bytes, pos, 0) else { return false }
+        pos = next
+    }
+    true
+}
+
+pub fn valid_single_type(sig: str) -> bool {
+    let bytes = std.bytes.of_str(sig)
+    if bytes.len() == 0 || bytes.len() > MAX_SIGNATURE { return false }
+    let .Some(next) = parse_one_type(bytes, 0, 0) else { return false }
+    next == bytes.len()
+}
+
+pub fn valid_single_basic(sig: str) -> bool {
+    let bytes = std.bytes.of_str(sig)
+    bytes.len() == 1 && is_basic_code(bytes[0])
+}
+
+/// Comprueba que no haya bytes NUL y que sea UTF-8 válido.
+pub fn valid_dbus_str(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    let zero = std.bytes.find_byte(b, 0, b.len(), 0)
+    if zero != b.len() { return false }
+    std.bytes.validate_utf8(b) catch { _ => return false }
+    true
+}
+
+/// Firma D-Bus de un valor. Falla si el valor tiene una estructura o firma inválida.
+pub fn value_signature(v: Value, depth: u64) -> str fails { Broken } {
+    if depth > MAX_DEPTH { fail .TooLarge }
+    match v {
+        .Byte(_) => "y",
+        .Bool(_) => "b",
+        .I16(_) => "n",
+        .U16(_) => "q",
+        .I32(_) => "i",
+        .U32(_) => "u",
+        .I64(_) => "x",
+        .U64(_) => "t",
+        .F64(_) => "d",
+        .Str(_) => "s",
+        .Path(_) => "o",
+        .Signature(_) => "g",
+        .Variant(_) => "v",
+        .Array { of, items: _ } => {
+            if !valid_single_type(of) { fail .BadSignature }
+            // Verificar que el anidamiento de `a` + `of` no exceda MAX_DEPTH
+            let full = "a$of"
+            if !valid_single_type(full) { fail .BadSignature }
+            full
+        },
+        .Dict { key, value, items: _ } => {
+            if !valid_single_basic(key) || !valid_single_type(value) { fail .BadSignature }
+            let full = "a{$key$value}"
+            if !valid_single_type(full) { fail .BadSignature }
+            full
+        },
+        .Struct(items) => {
+            if items.is_empty() { fail .BadSignature }
+            let s = "("
+            for item in items {
+                let item_sig = value_signature(item, depth + 1)?
+                s.push(item_sig)
+                if s.len() > MAX_SIGNATURE { fail .BadSignature }
+            }
+            s.push(")")
+            if s.len() > MAX_SIGNATURE { fail .BadSignature }
+            s
+        },
+    }
+}
+
+pub fn body_signature(body: [Value]) -> str fails { Broken } {
+    let s = ""
+    for v in body {
+        let vs = value_signature(v, 0)?
+        s.push(vs)
+        if s.len() > MAX_SIGNATURE { fail .BadSignature }
+    }
+    s
+}
+
+/// Igual que `parse_one_type`, pero devuelve el fin del tipo como slice de bytes.
+fn next_type_end(sig: [u8], at: u64, depth: u64) -> u64 fails { Broken } {
+    let .Some(end) = parse_one_type(sig, at, depth) else { fail .BadSignature }
+    end
+}

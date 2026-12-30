@@ -1,0 +1,131 @@
+namespace aesy.daemon
+
+// Variables que se leen: AESY_STATE (carpeta del estado) y AESY_NAME (nombre visible).
+
+/// Lo que este equipo entiende y lo que manda. Una función aparece acá recién cuando anda.
+priv const ACCEPTS: [str; 6] = [aesy.core.FILES_PLUS, "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request", "aesy.beat"]
+priv const SENDS: [str; 5] = ["kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request", "aesy.beat"]
+
+/// Desde 1716. Si KDE Connect está abierto, conviven: usa el puerto siguiente.
+priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { Setup } {
+    for port in 1716..1765 {
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, port.to_u16())
+        if move (try std.sys.Net.listen(at, std.sys.ListenOptions { backlog: 16 })) is .Ok(fd) { return fd }
+    }
+    fail Setup.NoPort
+}
+
+/// Con el 1716 ocupado igual se puede anunciar, pero no oír los anuncios de otros.
+priv fn discovery() -> std.os.Fd needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let any = std.sys.Ipv4Addr.UNSPECIFIED
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.v4(any, DISCOVERY)) ?? {
+        log("El puerto UDP $DISCOVERY está ocupado, quizás por KDE Connect. No se oyen los anuncios de otros equipos.")
+        std.sys.bind_udp(std.sys.SocketAddr.v4(any, 0))?
+    }
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_broadcast(fd, true)?
+    std.sys.Net.set_nonblocking(fd, true)?
+    fd
+}
+
+fn socket_path() -> str needs { std.sys.Env } fails { Setup } {
+    if std.sys.Env.var("AESY_SOCKET") is .Some(path) { return path }
+    let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { fail Setup.NoRuntime }
+    "$dir/aesy.sock"
+}
+
+/// LO-3.
+priv fn own_uid() -> u32 needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Setup } {
+    let (a, b) = std.sys.Unix.pair()?
+    defer std.sys.Net.close_quiet(move a)
+    defer std.sys.Net.close_quiet(move b)
+    let uid = std.sys.Unix.peer(a)?.uid()
+    if uid == 0 { fail Setup.Root }
+    uid
+}
+
+priv fn kind() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("/sys/class/power_supply/BAT0") ?? false { "laptop" } else { "desktop" }
+}
+
+fn start() -> Daemon needs { World } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Setup } {
+    let uid = own_uid()?
+    let dir = state_dir()?
+    open_state(dir)?
+    let id = device_id(dir)?
+    let identity = aesy.tls.Identity.open("$dir/identity.pem", id)?
+    errdefer aesy.tls.Identity.close(move identity)
+    let devices = load_devices(dir)?
+    let listener = listen()?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let udp = discovery()?
+    errdefer std.sys.Net.close_quiet(move udp)
+    // El cerrojo de `main` asegura que no hay otro daemon: si el archivo existe, quedó de antes.
+    let path = socket_path()?
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let ipc = std.sys.Unix.listen_with_mode(path, 8, 0o600)?
+    errdefer std.sys.Net.close_quiet(move ipc)
+    std.sys.Net.set_nonblocking(ipc, true)?
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTENER }, interest(false))?
+    std.sys.Poll.register_fd(mut poller, udp.borrow(), std.sys.Token { raw: UDP }, interest(false))?
+    std.sys.Poll.register_fd(mut poller, ipc.borrow(), std.sys.Token { raw: IPC }, interest(false))?
+    let port = std.sys.Net.local_port(listener)?
+    let name = std.sys.Env.var("AESY_NAME") ?? std.sys.Env.hostname() ?? "Aesy"
+    log("Escucho en el puerto $port.")
+    let me = aesy.core.Me {
+        id, name: aesy.core.clean_line(name, 32), kind: kind(), port
+        spki: aesy.tls.cert_spki(identity.cert()?)?
+        accepts: [x.clone() for x in ACCEPTS], sends: [x.clone() for x in SENDS]
+    }
+    Daemon {
+        dir, uid, identity, core: aesy.core.Core.new(move me, move devices), poller, listener, udp, ipc
+        conns: Vec.new_linear<Conn>(), clients: Vec.new_linear<Client>(), transfers: Vec.new_linear<Transfer>(), downloads: downloads_dir()?
+    }
+}
+
+fn Daemon.stop(move d: Daemon) needs { World } {
+    let Daemon { identity, poller, listener, udp, ipc, conns, clients, transfers, .. } = move d
+    transfers.drain_with { move t => t.free(mut poller) }
+    conns.drain_with { move c => { let Conn { wire, .. } = move c; wire.free(mut poller) } }
+    clients.drain_with { move c => { let Client { wire, .. } = move c; wire.free(mut poller) } }
+    std.sys.Net.close_quiet(move listener)
+    std.sys.Net.close_quiet(move udp)
+    std.sys.Net.close_quiet(move ipc)
+    let _ = try std.sys.Poll.close(mut poller)
+    identity.close()
+}
+
+priv fn serve() needs { World } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Setup } {
+    let dir = state_dir()?
+    open_state(dir)?
+    // `try_lock_path` crearía este archivo con 0644.
+    let _ = try create_private("$dir/.daemon.lock", [])
+    let .Some(lock) = std.sys.Fs.try_lock_path("$dir/daemon")? else { fail Setup.Busy }
+    defer std.sys.Fs.Lock.release(move lock)
+    let d = start()?
+    defer d.stop()
+    let events = Vec.new<std.sys.PollEvent>()
+    while true { d.turn(mut events)? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys } {
+        try { serve()?; 0 } catch {
+            Setup.NoHome => stopped("falta la variable HOME"),
+            Setup.NoRuntime => stopped("falta XDG_RUNTIME_DIR"),
+            Setup.OpenFolder => stopped("la carpeta del estado tiene que ser solo tuya (permisos 0700)"),
+            Setup.Busy => stopped("ya hay un daemon corriendo"),
+            Setup.Corrupt => stopped("la lista de equipos está dañada; no se reemplaza sola"),
+            Setup.NoPort => stopped("no hay puertos libres entre 1716 y 1764"),
+            Setup.Root => stopped("no se ejecuta como root"),
+            std.sys.IoError { kind, path } => stopped("$kind $path"),
+            std.Malformed { .. } => stopped("el estado no es texto válido"),
+            aesy.tls.Failure.Io => stopped("no se puede leer la clave, o tiene permisos abiertos"),
+            _ => stopped("falló la criptografía"),
+        }
+    }
+}
+
+priv fn stopped(why: str) -> u8 needs { std.sys.Stdio } { log("Aesy se detuvo: $why."); 1 }

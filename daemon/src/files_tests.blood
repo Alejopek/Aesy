@@ -1,0 +1,53 @@
+namespace aesy.daemon
+
+/// Lo que devuelve `store` después de recibir `parts`, y si al final el otro lado cerró.
+fn received(dir: str, size: Option<u64>, sum: bool, parts: [str], ended: bool) -> Result<bool, Trouble> needs { World } fails { std.sys.IoError, aesy.tls.Failure } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let t = Transfer {
+        no: 1, device: "", name: "", incoming: true, path: "", size, host: "", cert: [], sum, until: 0
+        file: std.sys.Fs.open("$dir/x", .Truncate)?, digest: aesy.tls.Digest.open()?, tail: std.bytes.Bytes.new()
+        listener: Vec.new_linear<std.os.Fd>(), wire: Vec.new_linear<Wire>()
+    }
+    let whole = Result<bool, Trouble>.Ok(false)
+    for i in 0..parts.len {
+        whole = try { .Ok(t.store(parts[i], ended && i + 1 == parts.len)?) } catch {
+            std.sys.IoError { .. } => .Err(.Io), Trouble.Integrity => .Err(.Integrity), Trouble.Closed => .Err(.Closed), _ => .Err(.Busy)
+        }
+        if whole is .Err(_) { break }
+    }
+    t.free(mut poller)
+    whole
+}
+
+test "AR-3: sobra, falta o cambia un byte y el archivo no vale" {
+    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("aesy")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.join("d")?
+        std.sys.Fs.create_dir(dir)?
+        assert received(dir, .Some(5), false, ["ho", "la!"], false)? == .Ok(true)
+        assert received(dir, .Some(5), false, ["hola"], false)? == .Ok(false)
+        assert received(dir, .Some(5), false, ["hola"], true)? == .Err(.Closed)
+        assert received(dir, .Some(5), false, ["hola!?"], false)? == .Err(.Integrity)
+        assert received(dir, .None, false, ["hola"], true)? == .Ok(true)
+        assert received(dir, .Some(5), true, ["hola!", "0123456789abcdef0123456789abcdef"], false)? == .Err(.Integrity)
+        assert received(dir, .Some(5), true, ["hola!", "0123"], true)? == .Err(.Closed)
+    }
+}
+
+test "AR-1 AR-2: el nombre final no pisa y la carpeta no atraviesa enlaces" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("aesy")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.join("d")?
+        std.sys.Fs.create_dir(dir)?
+        assert [std.path.file_name(reserve(dir, "a.tar.gz")?)? for _ in 0..3] == ["a.tar.gz", "a.tar (1).gz", "a.tar (2).gz"]
+        assert [std.path.file_name(reserve(dir, ".perfil")?)? for _ in 0..2] == [".perfil", ".perfil (1)"]
+        assert enter_folder(dir, "x/y")? == "$dir/x/y" && enter_folder(dir, "x/y")? == "$dir/x/y"
+        std.sys.Fs.symlink("/", "$dir/fuera")?
+        for bad in ["fuera", "fuera/tmp", "a.tar.gz"] {
+            assert (try { let _ = enter_folder(dir, bad)?; false } catch { Trouble.Io => true, _ => false })
+        }
+    }
+}

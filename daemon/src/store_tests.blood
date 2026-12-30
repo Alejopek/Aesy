@@ -1,0 +1,38 @@
+namespace aesy.daemon
+
+fn mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode & 0o777 }
+
+test "LO-1: carpeta 0700, archivos 0600 y una carpeta abierta se rechaza" {
+    provide { std.sys.Host, aesy.tls.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("aesy")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.join("a/b")?
+        open_state(dir)?
+        assert mode(dir)? == 0o700
+        let id = device_id(dir)?
+        assert id == device_id(dir)? && aesy.core.valid_id(id)
+        assert load_devices(dir)?.is_empty()
+        save_devices(dir, aesy.core.Core.new(aesy.core.Me { id, name: "", kind: "", spki: [], port: 0, accepts: [], sends: [] }, []).save())?
+        assert load_devices(dir)?.is_empty()
+        for name in ["device_id", "devices.json"] { assert mode("$dir/$name")? == 0o600 }
+
+        let open = tmp.join("abierta")?
+        std.sys.Fs.create_dir_mode(open, 0o755)?
+        assert (try { open_state(open)?; false } catch { Setup.OpenFolder => true, _ => false })
+    }
+}
+
+test "LO-1: un enlace o un archivo roto no se toman por una lista vacía" {
+    provide { std.sys.Host, aesy.tls.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("aesy")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.join("s")?
+        open_state(dir)?
+        std.sys.Fs.write("$dir/devices.json", std.bytes.of_str("{\"version\":1,"))?
+        assert (try { let _ = load_devices(dir)?; false } catch { Setup.Corrupt => true, _ => false })
+        std.sys.Fs.remove("$dir/devices.json")?
+        std.sys.write_text(tmp.join("otro")?, "{\"version\":1,\"devices\":[]}")?
+        std.sys.Fs.symlink(tmp.join("otro")?, "$dir/devices.json")?
+        assert (try { let _ = load_devices(dir)?; false } catch { std.sys.IoError { .. } => true, _ => false })
+    }
+}

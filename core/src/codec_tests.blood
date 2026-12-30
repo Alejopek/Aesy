@@ -18,7 +18,7 @@ test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
         .Battery(Battery { percent: .Some(100), charging: true }), .Battery(Battery { percent: .None, charging: false, low: true }),
         .Find, .Text("a\nb"), .Link("https://a.b/c?d=e"),
         .File(File { name: "a b.txt", payload: .Some(icon), modified: .Some(5), open: true }),
-        .File(File { name: "vacío", payload: .None }),
+        .File(File { name: "vacío", payload: .None, folder: "viaje/día 1", sum: true }),
         .File(File { name: "x", payload: .Some(Payload { size: .None, port: 1764 }) }),
         .Batch { files: 3, bytes: 99 },
         .Clipboard { text: "x\t\"y\"", at: 0 }, .Clipboard { text: "", at: 7 },
@@ -51,14 +51,21 @@ test "AR-1: un nombre de archivo nunca es una ruta" {
     assert short.len() <= 200 && short.ends_with("ñ.jpeg")
 }
 
+test "AR-1: una carpeta ajena no sale de donde se la recibe" {
+    for good in ["", "a", "viaje/día 1/x"] { assert safe_folder(good) == .Some(good.clone()) }
+    for bad in ["/", "/a", "a/", "a//b", "..", "a/../b", "./a", "a\\b", "a/\nb", "a/\u{202e}b"] { assert safe_folder(bad) is .None }
+    assert safe_folder(std.text.join(["a" for _ in 0..16], "/")) is .Some(_) && safe_folder(std.text.join(["a" for _ in 0..17], "/")) is .None
+    assert body("share.request", "{\"filename\":\"a\",\"aesyFolder\":\"../b\"}") is .None
+}
+
 fn file(size: str, port: str) -> Option<Message> {
     read("{\"type\":\"kdeconnect.share.request\",\"payloadSize\":$size,\"payloadTransferInfo\":{\"port\":$port},\"body\":{\"filename\":\"a\"}}")
 }
 
 test "AR-3 LI-1: tamaños y puertos fuera de rango" {
-    let none = Option.Some(Message.File(File { name: "a", payload: .None }))
+    assert file("0", "1739") == .Some(.File(File { name: "a", payload: .None }))
     assert file("5", "1739") == .Some(.File(File { name: "a", payload: .Some(Payload { size: .Some(5), port: 1739 }) }))
-    for (size, port) in [("5", "22"), ("5", "1716"), ("5", "1765"), ("5", "\"1739\""), ("-2", "1739"), ("0", "1739"), ("\"5\"", "1739"), ("1e300", "1739")] { assert file(size, port) == none }
+    for (size, port) in [("5", "22"), ("5", "1716"), ("5", "1765"), ("5", "\"1739\""), ("-2", "1739"), ("\"5\"", "1739"), ("1e300", "1739")] { assert file(size, port) is .None }
 }
 
 test "EN-1: solo se abren direcciones web" {

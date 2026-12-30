@@ -1,0 +1,7 @@
+/// Maneja el daemon desde la terminal.
+Package {
+    name: "aesy.cli"
+    entry: "aesy.cli.main"
+    caps: [.Net, .Env, .Stdio]
+    deps: [Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }]
+}

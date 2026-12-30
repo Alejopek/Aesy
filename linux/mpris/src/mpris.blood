@@ -1,0 +1,791 @@
+namespace aesy.mpris
+
+pub const MAX_PLAYERS: u64 = 32
+pub const MAX_TEXT: u64 = 1024
+priv const MAX_PENDING: u64 = 256
+
+priv const DBUS_BUS: str = "org.freedesktop.DBus"
+priv const DBUS_IFACE: str = "org.freedesktop.DBus"
+priv const DBUS_PATH: str = "/org/freedesktop/DBus"
+priv const PROPS_IFACE: str = "org.freedesktop.DBus.Properties"
+priv const MPRIS_PREFIX: str = "org.mpris.MediaPlayer2."
+priv const MPRIS_PATH: str = "/org/mpris/MediaPlayer2"
+priv const MPRIS_IFACE: str = "org.mpris.MediaPlayer2"
+priv const PLAYER_IFACE: str = "org.mpris.MediaPlayer2.Player"
+priv const PLAYERCTLD: str = "org.mpris.MediaPlayer2.playerctld"
+
+@derive(Eq, Show)
+pub enum Event {
+    Players(Vec<str>)
+    Changed(aesy.core.Player)
+}
+
+@derive(Eq, Show)
+priv enum PendingKind {
+    ListNames
+    GetNameOwner(str)
+    GetRootProps(str)
+    GetPlayerProps(str)
+}
+
+@derive(Eq, Show)
+priv struct Pending {
+    serial: u32
+    kind: PendingKind
+}
+
+@derive(Eq, Show)
+priv struct TrackedPlayer {
+    bus_name: str
+    owner: str = ""
+    identity: str = ""
+    display_name: str = ""
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    track_id: str = ""
+    playing: bool = false
+    can_control: bool = false
+    can_play: bool = false
+    can_pause: bool = false
+    can_next: bool = false
+    can_previous: bool = false
+    can_seek: bool = false
+    pos_ms: u64 = 0
+    pos_at_ms: u64 = 0
+    rate: f64 = 1.0
+    length_ms: Option<u64> = .None
+    volume: Option<u64> = .None
+    shuffle: Option<bool> = .None
+    repeat: Option<aesy.core.Repeat> = .None
+}
+
+pub struct Mpris {
+    players: Vec<TrackedPlayer>
+    pending: Vec<Pending>
+}
+
+pub fn Mpris.new() -> Mpris {
+    Mpris {
+        players: []
+        pending: []
+    }
+}
+
+priv fn trim_text(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    if b.len() <= MAX_TEXT {
+        return s.clone()
+    }
+    std.text.from_utf8_lossy(b[0..MAX_TEXT])
+}
+
+priv fn is_mpris_bus_name(name: str) -> bool {
+    if name == PLAYERCTLD { return false }
+    if name.len() <= MPRIS_PREFIX.len() { return false }
+    name[0..MPRIS_PREFIX.len()] == MPRIS_PREFIX
+}
+
+priv fn suffix_of(bus_name: str) -> str {
+    if bus_name.len() <= MPRIS_PREFIX.len() { return bus_name.clone() }
+    trim_text(bus_name[MPRIS_PREFIX.len()..bus_name.len()].clone())
+}
+
+priv fn value_to_ms(v: aesy.dbus.Value) -> Option<u64> {
+    let us_f = match v {
+        .I64(n) => if n < 0 { 0.0 } else { n.to_f64() },
+        .U64(n) => n.to_f64(),
+        .I32(n) => if n < 0 { 0.0 } else { n.to_f64() },
+        .U32(n) => n.to_f64(),
+        .F64(n) => if n < 0.0 || n != n { 0.0 } else { n },
+        _ => return .None,
+    }
+    let ms_f = us_f / 1000.0
+    // Tope seguro (~1e12 ms ≈ 31 años) para evitar desborde al convertir a u64.
+    if ms_f > 1000000000000.0 {
+        return .Some(1000000000000)
+    }
+    .Some(ms_f.to_u64())
+}
+
+priv fn value_to_volume(v: aesy.dbus.Value) -> Option<u64> {
+    let raw = match v {
+        .F64(n) => n,
+        .I64(n) => n.to_f64(),
+        .U64(n) => n.to_f64(),
+        .I32(n) => n.to_f64(),
+        .U32(n) => n.to_f64(),
+        _ => return .None,
+    }
+    if raw != raw { return .None }
+    let pct = raw * 100.0
+    if pct <= 0.0 { return .Some(0) }
+    if pct >= 100.0 { return .Some(100) }
+    .Some((pct + 0.5).to_u64())
+}
+
+priv fn value_to_artist(v: aesy.dbus.Value) -> Option<str> {
+    match v {
+        .Array { of: _, items } => {
+            let out = ""
+            let first = true
+            for item in items {
+                let .Some(part) = item.as_str() else { continue }
+                if !first {
+                    if out.len() + 2 >= MAX_TEXT { break }
+                    out.push(", ")
+                }
+                let rem = if out.len() >= MAX_TEXT { 0 } else { MAX_TEXT - out.len() }
+                if rem == 0 { break }
+                if part.len() <= rem {
+                    out.push(part)
+                } else {
+                    out.push(std.text.from_utf8_lossy(std.bytes.of_str(part)[0..rem]))
+                }
+                first = false
+            }
+            .Some(out)
+        },
+        .Str(s) => .Some(trim_text(s)),
+        _ => .None,
+    }
+}
+
+priv fn value_to_repeat(v: aesy.dbus.Value) -> Option<aesy.core.Repeat> {
+    let .Some(s) = v.as_str() else { return .None }
+    if s == "None" { .Some(.None) }
+    else if s == "Track" { .Some(.Track) }
+    else if s == "Playlist" { .Some(.Playlist) }
+    else { .None }
+}
+
+priv fn compute_position(p: TrackedPlayer, now_ms: u64) -> u64 {
+    let pos = p.pos_ms
+    if p.playing && now_ms > p.pos_at_ms && p.rate > 0.0 && p.rate == p.rate {
+        let elapsed = (now_ms - p.pos_at_ms).to_f64()
+        let rate_clamped = if p.rate > 16.0 { 16.0 } else { p.rate }
+        let delta_f = elapsed * rate_clamped
+        let delta = if delta_f > 1000000000000.0 { 1000000000000 } else { delta_f.to_u64() }
+        if pos > 1000000000000 - delta {
+            pos = 1000000000000
+        } else {
+            pos = pos + delta
+        }
+    }
+    match p.length_ms {
+        .Some(len) => if pos > len { len } else { pos },
+        .None => pos,
+    }
+}
+
+priv fn push_pending(mut m: Mpris, serial: u32, move kind: PendingKind) {
+    if m.pending.len() >= MAX_PENDING {
+        let _ = (try m.pending.remove(0)).ok()
+    }
+    m.pending.push(Pending { serial, kind })
+}
+
+priv fn take_pending(mut m: Mpris, serial: u32) -> Option<PendingKind> {
+    for i in 0..m.pending.len() {
+        if m.pending[i].serial == serial {
+            let entry = m.pending.remove(i) ?? return .None
+            return .Some(entry.kind)
+        }
+    }
+    .None
+}
+
+priv fn send_call(mut bus: aesy.dbus.Bus, move msg: aesy.dbus.Message) -> Option<u32> {
+    (try bus.call(move msg)).ok()
+}
+
+priv fn call_add_match(mut bus: aesy.dbus.Bus, rule: str) {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: DBUS_PATH,
+        interface: DBUS_IFACE,
+        member: "AddMatch",
+        destination: DBUS_BUS,
+        body: [.Str(rule.clone())],
+    }
+    let _ = send_call(mut bus, move msg)
+}
+
+priv fn call_list_names(mut m: Mpris, mut bus: aesy.dbus.Bus) {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: DBUS_PATH,
+        interface: DBUS_IFACE,
+        member: "ListNames",
+        destination: DBUS_BUS,
+    }
+    if send_call(mut bus, move msg) is .Some(serial) {
+        push_pending(mut m, serial, .ListNames)
+    }
+}
+
+priv fn call_get_name_owner(mut m: Mpris, mut bus: aesy.dbus.Bus, bus_name: str) {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: DBUS_PATH,
+        interface: DBUS_IFACE,
+        member: "GetNameOwner",
+        destination: DBUS_BUS,
+        body: [.Str(bus_name.clone())],
+    }
+    if send_call(mut bus, move msg) is .Some(serial) {
+        push_pending(mut m, serial, .GetNameOwner(bus_name.clone()))
+    }
+}
+
+priv fn call_get_all(mut m: Mpris, mut bus: aesy.dbus.Bus, bus_name: str, iface: str, is_root: bool) {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: MPRIS_PATH,
+        interface: PROPS_IFACE,
+        member: "GetAll",
+        destination: bus_name.clone(),
+        body: [.Str(iface.clone())],
+    }
+    if send_call(mut bus, move msg) is .Some(serial) {
+        let kind: PendingKind = if is_root { .GetRootProps(bus_name.clone()) } else { .GetPlayerProps(bus_name.clone()) }
+        push_pending(mut m, serial, move kind)
+    }
+}
+
+priv fn find_by_bus_name(m: Mpris, bus_name: str) -> Option<u64> {
+    for i in 0..m.players.len() {
+        if m.players[i].bus_name == bus_name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_by_owner(m: Mpris, owner: str) -> Option<u64> {
+    if owner.is_empty() { return .None }
+    for i in 0..m.players.len() {
+        if !m.players[i].owner.is_empty() && m.players[i].owner == owner {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_by_display_name(m: Mpris, display_name: str) -> Option<u64> {
+    for i in 0..m.players.len() {
+        if m.players[i].display_name == display_name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn display_names(m: Mpris) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in m.players {
+        out.push(p.display_name.clone())
+    }
+    out
+}
+
+priv fn recompute_names(mut m: Mpris, mut events: Vec<Event>) {
+    let old = display_names(m)
+    let used_bases: Vec<str> = []
+    let used_counts: Vec<u64> = []
+
+    for i in 0..m.players.len() {
+        let base = if m.players[i].identity.is_empty() {
+            suffix_of(m.players[i].bus_name)
+        } else {
+            m.players[i].identity.clone()
+        }
+        let found: Option<u64> = .None
+        for j in 0..used_bases.len() {
+            if used_bases[j] == base {
+                found = .Some(j)
+                break
+            }
+        }
+        let count: u64 = match found {
+            .Some(j) => {
+                let c = used_counts[j] + 1
+                used_counts[j] = c
+                c
+            },
+            .None => {
+                used_bases.push(base.clone())
+                used_counts.push(1)
+                1
+            },
+        }
+        m.players[i].display_name = if count == 1 { base } else { "$base ($count)" }
+    }
+
+    let now = display_names(m)
+    if now != old {
+        events.push(.Players(now))
+    }
+}
+
+priv fn add_player(mut m: Mpris, mut bus: aesy.dbus.Bus, bus_name: str, owner: str, mut events: Vec<Event>) {
+    if !is_mpris_bus_name(bus_name) { return }
+    if find_by_bus_name(m, bus_name) is .Some(idx) {
+        if !owner.is_empty() {
+            m.players[idx].owner = owner.clone()
+        }
+        return
+    }
+    if m.players.len() >= MAX_PLAYERS { return }
+    let tp = TrackedPlayer {
+        bus_name: bus_name.clone(),
+        owner: owner.clone(),
+        display_name: suffix_of(bus_name),
+    }
+    m.players.push(move tp)
+    if owner.is_empty() {
+        call_get_name_owner(mut m, mut bus, bus_name)
+    }
+    call_get_all(mut m, mut bus, bus_name, MPRIS_IFACE, true)
+    call_get_all(mut m, mut bus, bus_name, PLAYER_IFACE, false)
+    recompute_names(mut m, mut events)
+}
+
+priv fn remove_player(mut m: Mpris, bus_name: str, mut events: Vec<Event>) {
+    let .Some(idx) = find_by_bus_name(m, bus_name) else { return }
+    let _ = (try m.players.remove(idx)).ok()
+    recompute_names(mut m, mut events)
+}
+
+priv fn apply_root_dict(mut m: Mpris, idx: u64, dict: aesy.dbus.Value, mut events: Vec<Event>) {
+    if dict.get("Identity") is .Some(v) {
+        if v.as_str() is .Some(id) {
+            let trimmed = trim_text(id)
+            if trimmed != m.players[idx].identity {
+                m.players[idx].identity = trimmed
+                recompute_names(mut m, mut events)
+            }
+        }
+    }
+}
+
+priv fn read_bool_prop(dict: aesy.dbus.Value, key: str, mut cur: bool) -> Option<bool> {
+    let v = dict.get(key)?
+    let b = v.as_bool()?
+    if b == cur { return .None }
+    cur = b
+    .Some(b)
+}
+
+priv fn apply_player_dict(
+    mut m: Mpris,
+    mut bus: aesy.dbus.Bus,
+    idx: u64,
+    dict: aesy.dbus.Value,
+    now_ms: u64,
+    from_get_all: bool,
+    mut events: Vec<Event>,
+) {
+    let delta = aesy.core.Player { name: m.players[idx].display_name.clone() }
+    let changed = false
+
+    // Si cambia el estado de reproducción o la tasa, congelamos la posición antes de cambiar.
+    let had_pos = compute_position(m.players[idx], now_ms)
+
+    if dict.get("PlaybackStatus") is .Some(v) {
+        if v.as_str() is .Some(status) {
+            let is_playing = status == "Playing"
+            if status == "Playing" || status == "Paused" || status == "Stopped" {
+                if is_playing != m.players[idx].playing {
+                    m.players[idx].pos_ms = had_pos
+                    m.players[idx].pos_at_ms = now_ms
+                    m.players[idx].playing = is_playing
+                    delta.playing = .Some(is_playing)
+                    changed = true
+                }
+            }
+        }
+    }
+
+    if dict.get("Rate") is .Some(v) {
+        if v.as_f64() is .Some(rate) {
+            if rate == rate && rate >= 0.0 {
+                m.players[idx].pos_ms = compute_position(m.players[idx], now_ms)
+                m.players[idx].pos_at_ms = now_ms
+                m.players[idx].rate = rate
+            }
+        }
+    }
+
+    if dict.get("CanControl") is .Some(v) {
+        if v.as_bool() is .Some(b) {
+            m.players[idx].can_control = b
+        }
+    }
+    if read_bool_prop(dict, "CanPlay", mut m.players[idx].can_play) is .Some(b) {
+        delta.can_play = .Some(b); changed = true
+    }
+    if read_bool_prop(dict, "CanPause", mut m.players[idx].can_pause) is .Some(b) {
+        delta.can_pause = .Some(b); changed = true
+    }
+    if read_bool_prop(dict, "CanGoNext", mut m.players[idx].can_next) is .Some(b) {
+        delta.can_next = .Some(b); changed = true
+    }
+    if read_bool_prop(dict, "CanGoPrevious", mut m.players[idx].can_previous) is .Some(b) {
+        delta.can_previous = .Some(b); changed = true
+    }
+    if read_bool_prop(dict, "CanSeek", mut m.players[idx].can_seek) is .Some(b) {
+        delta.can_seek = .Some(b); changed = true
+    }
+
+    let track_changed = false
+    if dict.get("Metadata") is .Some(meta) {
+        let new_title = match meta.get("xesam:title") {
+            .Some(v) => v.as_str().map { move s => trim_text(s) } ?? "",
+            .None => "",
+        }
+        let new_artist = match meta.get("xesam:artist") {
+            .Some(v) => value_to_artist(v) ?? "",
+            .None => "",
+        }
+        let new_album = match meta.get("xesam:album") {
+            .Some(v) => v.as_str().map { move s => trim_text(s) } ?? "",
+            .None => "",
+        }
+        let new_track_id = match meta.get("mpris:trackid") {
+            .Some(v) => v.as_str().map { move s => trim_text(s) } ?? "",
+            .None => "",
+        }
+        let new_length: Option<u64> = match meta.get("mpris:length") {
+            .Some(v) => value_to_ms(v),
+            .None => .None,
+        }
+
+        if new_title != m.players[idx].title {
+            m.players[idx].title = new_title.clone()
+            delta.title = .Some(new_title)
+            changed = true
+            track_changed = true
+        }
+        if new_artist != m.players[idx].artist {
+            m.players[idx].artist = new_artist.clone()
+            delta.artist = .Some(new_artist)
+            changed = true
+        }
+        if new_album != m.players[idx].album {
+            m.players[idx].album = new_album.clone()
+            delta.album = .Some(new_album)
+            changed = true
+        }
+        if new_track_id != m.players[idx].track_id {
+            m.players[idx].track_id = new_track_id
+            track_changed = true
+        }
+        if new_length != m.players[idx].length_ms {
+            m.players[idx].length_ms = new_length
+            if new_length is .Some(len_ms) {
+                delta.length = .Some(len_ms)
+            }
+            changed = true
+            track_changed = true
+        }
+    }
+
+    let has_position = false
+    if dict.get("Position") is .Some(v) {
+        if value_to_ms(v) is .Some(raw_pos) {
+            has_position = true
+            let clamped = match m.players[idx].length_ms {
+                .Some(len) => if raw_pos > len { len } else { raw_pos },
+                .None => raw_pos,
+            }
+            if clamped != m.players[idx].pos_ms || now_ms != m.players[idx].pos_at_ms {
+                let old_pos = m.players[idx].pos_ms
+                m.players[idx].pos_ms = clamped
+                m.players[idx].pos_at_ms = now_ms
+                if clamped != old_pos {
+                    delta.position = .Some(clamped)
+                    changed = true
+                }
+            }
+        }
+    }
+
+    if track_changed && !has_position {
+        if m.players[idx].pos_ms != 0 {
+            delta.position = .Some(0)
+            changed = true
+        }
+        m.players[idx].pos_ms = 0
+        m.players[idx].pos_at_ms = now_ms
+        if !from_get_all {
+            call_get_all(mut m, mut bus, m.players[idx].bus_name, PLAYER_IFACE, false)
+        }
+    }
+
+    if dict.get("Volume") is .Some(v) {
+        if value_to_volume(v) is .Some(vol) {
+            if m.players[idx].volume != .Some(vol) {
+                m.players[idx].volume = .Some(vol)
+                delta.volume = .Some(vol)
+                changed = true
+            }
+        }
+    }
+
+    if dict.get("Shuffle") is .Some(v) {
+        if v.as_bool() is .Some(sh) {
+            if m.players[idx].shuffle != .Some(sh) {
+                m.players[idx].shuffle = .Some(sh)
+                delta.shuffle = .Some(sh)
+                changed = true
+            }
+        }
+    }
+
+    if dict.get("LoopStatus") is .Some(v) {
+        if value_to_repeat(v) is .Some(rep) {
+            if m.players[idx].repeat != .Some(rep) {
+                m.players[idx].repeat = .Some(rep)
+                delta.repeat = .Some(rep)
+                changed = true
+            }
+        }
+    }
+
+    if changed {
+        events.push(.Changed(move delta))
+    }
+}
+
+pub fn Mpris.start(mut m: Mpris, mut bus: aesy.dbus.Bus) {
+    call_add_match(mut bus, "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',path='/org/freedesktop/DBus'")
+    call_add_match(mut bus, "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2'")
+    call_add_match(mut bus, "type='signal',interface='org.mpris.MediaPlayer2.Player',member='Seeked',path='/org/mpris/MediaPlayer2'")
+    call_list_names(mut m, mut bus)
+}
+
+pub fn Mpris.feed(mut m: Mpris, mut bus: aesy.dbus.Bus, message: aesy.dbus.Message, now_ms: u64, mut events: Vec<Event>) -> bool {
+    if message.kind == .Return || message.kind == .Error {
+        let .Some(reply_to) = message.reply_to else { return false }
+        let .Some(kind) = take_pending(mut m, reply_to) else { return false }
+        if message.kind == .Error {
+            return true
+        }
+        match kind {
+            .ListNames => {
+                if message.body.len() >= 1 {
+                    if message.body[0].items() is .Some(names) {
+                        for item in names {
+                            if item.as_str() is .Some(n) {
+                                add_player(mut m, mut bus, n, "", mut events)
+                            }
+                        }
+                    }
+                }
+            },
+            .GetNameOwner(bus_name) => {
+                if message.body.len() >= 1 {
+                    if message.body[0].as_str() is .Some(owner) {
+                        if find_by_bus_name(m, bus_name) is .Some(idx) {
+                            m.players[idx].owner = owner.clone()
+                        }
+                    }
+                }
+            },
+            .GetRootProps(bus_name) => {
+                if message.body.len() >= 1 {
+                    if find_by_bus_name(m, bus_name) is .Some(idx) {
+                        apply_root_dict(mut m, idx, message.body[0], mut events)
+                    }
+                }
+            },
+            .GetPlayerProps(bus_name) => {
+                if message.body.len() >= 1 {
+                    if find_by_bus_name(m, bus_name) is .Some(idx) {
+                        apply_player_dict(mut m, mut bus, idx, message.body[0], now_ms, true, mut events)
+                    }
+                }
+            },
+        }
+        return true
+    }
+
+    if message.kind != .Signal {
+        return false
+    }
+
+    if message.interface == DBUS_IFACE && message.member == "NameOwnerChanged" {
+        if message.sender != DBUS_BUS { return true }
+        if message.body.len() < 3 { return false }
+        let .Some(bus_name) = message.body[0].as_str() else { return false }
+        if !is_mpris_bus_name(bus_name) { return false }
+        let new_owner = message.body[2].as_str() ?? ""
+        if new_owner.is_empty() {
+            remove_player(mut m, bus_name, mut events)
+        } else {
+            if find_by_bus_name(m, bus_name) is .Some(idx) {
+                if m.players[idx].owner != new_owner {
+                    remove_player(mut m, bus_name, mut events)
+                }
+            }
+            add_player(mut m, mut bus, bus_name, new_owner, mut events)
+        }
+        return true
+    }
+
+    if message.path == MPRIS_PATH && message.interface == PROPS_IFACE && message.member == "PropertiesChanged" {
+        let .Some(idx) = find_by_owner(m, message.sender) else { return true }
+        if message.body.len() < 2 { return true }
+        let .Some(iface) = message.body[0].as_str() else { return true }
+        if iface == MPRIS_IFACE {
+            apply_root_dict(mut m, idx, message.body[1], mut events)
+            if message.body.len() >= 3 {
+                if message.body[2].items() is .Some(inv) {
+                    if !inv.is_empty() {
+                        call_get_all(mut m, mut bus, m.players[idx].bus_name, MPRIS_IFACE, true)
+                    }
+                }
+            }
+            return true
+        }
+        if iface == PLAYER_IFACE {
+            apply_player_dict(mut m, mut bus, idx, message.body[1], now_ms, false, mut events)
+            if message.body.len() >= 3 {
+                if message.body[2].items() is .Some(inv) {
+                    if !inv.is_empty() {
+                        call_get_all(mut m, mut bus, m.players[idx].bus_name, PLAYER_IFACE, false)
+                    }
+                }
+            }
+            return true
+        }
+        return true
+    }
+
+    if message.path == MPRIS_PATH && message.interface == PLAYER_IFACE && message.member == "Seeked" {
+        let .Some(idx) = find_by_owner(m, message.sender) else { return true }
+        if message.body.len() < 1 { return true }
+        if value_to_ms(message.body[0]) is .Some(raw_pos) {
+            let clamped = match m.players[idx].length_ms {
+                .Some(len) => if raw_pos > len { len } else { raw_pos },
+                .None => raw_pos,
+            }
+            let old_pos = m.players[idx].pos_ms
+            m.players[idx].pos_ms = clamped
+            m.players[idx].pos_at_ms = now_ms
+            if clamped != old_pos {
+                events.push(.Changed(aesy.core.Player {
+                    name: m.players[idx].display_name.clone(),
+                    position: .Some(clamped),
+                }))
+            }
+        }
+        return true
+    }
+
+    false
+}
+
+pub fn Mpris.players(m: Mpris) -> Vec<str> {
+    display_names(m)
+}
+
+pub fn Mpris.player(m: Mpris, name: str, now_ms: u64) -> Option<aesy.core.Player> {
+    let .Some(idx) = find_by_display_name(m, name) else { return .None }
+    let p = m.players[idx]
+    .Some(aesy.core.Player {
+        name: p.display_name.clone(),
+        title: if p.title.is_empty() { .None } else { .Some(p.title.clone()) },
+        artist: if p.artist.is_empty() { .None } else { .Some(p.artist.clone()) },
+        album: if p.album.is_empty() { .None } else { .Some(p.album.clone()) },
+        playing: .Some(p.playing),
+        can_play: .Some(p.can_play),
+        can_pause: .Some(p.can_pause),
+        can_next: .Some(p.can_next),
+        can_previous: .Some(p.can_previous),
+        can_seek: .Some(p.can_seek),
+        position: .Some(compute_position(p, now_ms)),
+        length: p.length_ms,
+        volume: p.volume,
+        shuffle: p.shuffle,
+        repeat: p.repeat,
+    })
+}
+
+priv fn call_player_method(mut bus: aesy.dbus.Bus, dest: str, member: str, move body: Vec<aesy.dbus.Value>) -> bool {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: MPRIS_PATH,
+        interface: PLAYER_IFACE,
+        member: member.clone(),
+        destination: dest.clone(),
+        body,
+    }
+    send_call(mut bus, move msg) is .Some(_)
+}
+
+priv fn call_set_prop(mut bus: aesy.dbus.Bus, dest: str, prop: str, move val: aesy.dbus.Value) -> bool {
+    let msg = aesy.dbus.Message {
+        kind: .Call,
+        path: MPRIS_PATH,
+        interface: PROPS_IFACE,
+        member: "Set",
+        destination: dest.clone(),
+        body: [.Str(PLAYER_IFACE), .Str(prop.clone()), aesy.dbus.variant(move val)],
+    }
+    send_call(mut bus, move msg) is .Some(_)
+}
+
+pub fn Mpris.act(mut m: Mpris, mut bus: aesy.dbus.Bus, name: str, control: aesy.core.Control, now_ms: u64) -> bool {
+    let _ = now_ms
+    let .Some(idx) = find_by_display_name(m, name) else { return false }
+    if !m.players[idx].can_control { return false }
+    let dest = m.players[idx].bus_name.clone()
+
+    match control {
+        .Play => {
+            if !m.players[idx].can_play { return false }
+            call_player_method(mut bus, dest, "Play", [])
+        },
+        .Pause => {
+            if !m.players[idx].can_pause { return false }
+            call_player_method(mut bus, dest, "Pause", [])
+        },
+        .Toggle => {
+            if !m.players[idx].can_play && !m.players[idx].can_pause { return false }
+            call_player_method(mut bus, dest, "PlayPause", [])
+        },
+        .Stop => call_player_method(mut bus, dest, "Stop", []),
+        .Next => {
+            if !m.players[idx].can_next { return false }
+            call_player_method(mut bus, dest, "Next", [])
+        },
+        .Previous => {
+            if !m.players[idx].can_previous { return false }
+            call_player_method(mut bus, dest, "Previous", [])
+        },
+        .Seek(offset_us) => {
+            if !m.players[idx].can_seek { return false }
+            call_player_method(mut bus, dest, "Seek", [.I64(offset_us)])
+        },
+        .Position(pos_ms) => {
+            if !m.players[idx].can_seek || m.players[idx].track_id.is_empty() { return false }
+            let pos_us = if pos_ms > 1000000000000 { 1000000000000000i64 } else { (pos_ms * 1000).to_i64() }
+            call_player_method(mut bus, dest, "SetPosition", [.Path(m.players[idx].track_id.clone()), .I64(pos_us)])
+        },
+        .Volume(pct) => {
+            let clamped = if pct > 100 { 100 } else { pct }
+            call_set_prop(mut bus, dest, "Volume", .F64(clamped.to_f64() / 100.0))
+        },
+        .Shuffle(on) => call_set_prop(mut bus, dest, "Shuffle", .Bool(on)),
+        .Repeat(rep) => {
+            let s = match rep {
+                .None => "None",
+                .Track => "Track",
+                .Playlist => "Playlist",
+            }
+            call_set_prop(mut bus, dest, "LoopStatus", .Str(s))
+        },
+    }
+}

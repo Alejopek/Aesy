@@ -1,0 +1,173 @@
+namespace aesy.bridge
+
+// Pedido:    {"do":"received","mono":1,"wall":1,"link":3,"data":"base64"}
+// Respuesta: {"ok":true,"next":500,"actions":[{"act":"write","link":3,"data":"base64"}]}
+// `next` son los milisegundos hasta el próximo "tick"; falta si no hace falta ninguno.
+
+/// Un paquete de 1 MiB en base64 y lo que lo rodea.
+priv const MAX_REQUEST: u64 = 2097152
+
+struct Session { core: aesy.core.Core }
+
+priv fn data(o: std.json.Value, key: str) -> Option<Vec<u8>> {
+    (try std.enc.base64_decode_vec(aesy.core.text(o, key)?, .Standard)).ok()
+}
+
+priv fn start(o: std.json.Value) -> Option<Session> {
+    let id = aesy.core.text(o, "id")?
+    if !aesy.core.valid_id(id) { return .None }
+    let saved = aesy.core.text(o, "state")?
+    // Una lista rota no es una lista vacía: quien llama se detiene.
+    let devices = if saved.is_empty() { [] } else { aesy.core.decode_devices(std.bytes.of_str(saved))? }
+    .Some(Session { core: aesy.core.Core.new(aesy.core.Me {
+        id
+        name: aesy.core.clean_line(aesy.core.text(o, "name")?, 32)
+        kind: aesy.core.text(o, "kind")?
+        spki: data(o, "spki")?
+        port: aesy.core.count(o, "port")?.to_u16()
+        accepts: aesy.core.strings(o, "accepts")
+        sends: aesy.core.strings(o, "sends")
+    }, devices) })
+}
+
+priv enum Reply { Done, Bad, No(str), Link(u64), Text(Vec<u8>), Channel { cert: Vec<u8>, host: str } }
+
+priv fn yes_or(done: bool) -> Reply { if done { .Done } else { .No("refused") } }
+
+priv fn Session.handle(mut s: Session, o: std.json.Value, now: aesy.core.Now, mut out: Vec<aesy.core.Action>) -> Reply {
+    let id = aesy.core.text(o, "id") ?? ""
+    let host = aesy.core.text(o, "host") ?? ""
+    let link = aesy.core.count(o, "link") ?? 0
+    match aesy.core.text(o, "do") ?? "" {
+        "tick" => { s.core.tick(now, mut out); .Done }
+        "announced" => {
+            let .Some(bytes) = data(o, "data") else { return .Bad }
+            s.core.announced(now, host, bytes, mut out)
+            .Done
+        }
+        "accepted" => if s.core.accepted(now, host) is .Some(no) { .Link(no) } else { .No("full") },
+        "dialed" => { s.core.dialed(now, link, mut out); .Done }
+        "received" => {
+            let .Some(bytes) = data(o, "data") else { return .Bad }
+            s.core.received(now, link, bytes, mut out)
+            .Done
+        }
+        "secured" => {
+            let .Some(cert) = data(o, "cert") else { return .Bad }
+            let .Some(spki) = data(o, "spki") else { return .Bad }
+            s.core.secured(now, link, cert, std.bytes.of_str(aesy.core.text(o, "cn") ?? ""), spki, mut out)
+            .Done
+        }
+        "closed" => { s.core.closed(link, aesy.core.yes(o, "pin"), mut out); .Done }
+        "coded" => {
+            let .Some(digest) = data(o, "digest") else { return .Bad }
+            s.core.coded(link, aesy.core.count(o, "seconds") ?? 0, digest, mut out)
+            .Done
+        }
+        "announcement" => .Text(s.core.announcement(now)),
+        "devices" => { out.push(.Changed); .Done }
+        "pair" => yes_or(s.core.pair(now, id, mut out)),
+        "confirm" => yes_or(s.core.confirm(now, id, aesy.core.text(o, "code") ?? "", mut out)),
+        "reject" => yes_or(s.core.reject(now, id, mut out)),
+        "allow" => {
+            let .Some(feature) = aesy.core.Feature.parse(aesy.core.text(o, "feature") ?? "") else { return .Bad }
+            let .Some(on) = aesy.core.flag(o, "on") else { return .Bad }
+            yes_or(s.core.allow(id, feature, on, mut out))
+        }
+        "send" => {
+            let .Some(packet) = o.get_view("packet") else { return .Bad }
+            let .Some(message) = aesy.core.parse_message(aesy.core.text(packet, "type") ?? "", packet) else { return .Bad }
+            if s.core.send(now, id, message, mut out) is .Err(why) { .No(why.name()) } else { .Done }
+        }
+        "channel" => if s.core.channel(id) is .Some(found) { .Channel { cert: found.0.clone(), host: found.1.clone() } } else { .No("offline") },
+        _ => .Bad,
+    }
+}
+
+priv fn put_data(mut w: std.json.Writer, key: str, bytes: [u8]) { w.field_str(key, std.enc.base64_str(bytes, .Standard)) }
+
+priv fn put_action(mut w: std.json.Writer, core: aesy.core.Core, now: aesy.core.Now, action: aesy.core.Action) {
+    match action {
+        .Dial { link, host, port } => {
+            w.field_str("act", "dial")
+            w.field_u64("link", link)
+            w.field_str("host", host)
+            w.field_u64("port", port.to_u64())
+        }
+        .Write { link, bytes } => {
+            w.field_str("act", "write")
+            w.field_u64("link", link)
+            put_data(mut w, "data", bytes)
+        }
+        .Secure { link, server, pinned, rest } => {
+            w.field_str("act", "secure")
+            w.field_u64("link", link)
+            w.field_bool("server", server)
+            put_data(mut w, "pinned", pinned)
+            put_data(mut w, "rest", rest)
+        }
+        .Close { link, why } => {
+            w.field_str("act", "close")
+            w.field_u64("link", link)
+            w.field_str("why", "$why")
+        }
+        .Save => {
+            w.field_str("act", "save")
+            w.field_str("state", core.save())
+        }
+        .Changed => {
+            w.field_str("act", "devices")
+            aesy.core.put_devices(mut w, core.views(now))
+        }
+        .Code { link, seconds, input } => {
+            w.field_str("act", "code")
+            w.field_u64("link", link)
+            w.field_u64("seconds", seconds)
+            put_data(mut w, "input", input)
+        }
+        .PairingEnded { id, how } => {
+            w.field_str("act", "pairing")
+            w.field_str("id", id)
+            w.field_str("how", how.name())
+        }
+        .Blocked { id, feature } => {
+            w.field_str("act", "blocked")
+            w.field_str("id", id)
+            w.field_str("feature", feature.name())
+        }
+        .Deliver { id, message } => {
+            w.field_str("act", "packet")
+            w.field_str("id", id)
+            if (try message.encode(now.wall).to_str()) is .Ok(text) { w.field_raw("packet", text.trim()) ?? () }
+        }
+    }
+}
+
+priv fn answer(reply: Reply, core: aesy.core.Core, now: aesy.core.Now, actions: [aesy.core.Action]) -> Vec<u8> {
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        o.field_bool("ok", match reply { .Bad | .No(_) => false, _ => true })
+        match reply {
+            .Done => {}
+            .Bad => o.field_str("why", "bad"),
+            .No(why) => o.field_str("why", why),
+            .Link(no) => o.field_u64("link", no),
+            .Text(bytes) => put_data(mut o, "data", bytes),
+            .Channel { cert, host } => { put_data(mut o, "cert", cert); o.field_str("host", host) }
+        }
+        o.field_opt("next", core.next_tick(now))
+        o.field_array("actions") { mut a => for action in actions { a.object { mut x => put_action(mut x, core, now, action) } } }
+    }
+    std.bytes.Bytes.into_vec(w.finish_bytes())
+}
+
+fn Session.step(mut s: Session, request: [u8]) -> Vec<u8> {
+    let actions: Vec<aesy.core.Action> = []
+    let now = aesy.core.Now { mono: 0, wall: 0 }
+    let reply: Reply = .Bad
+    if aesy.core.parse_json(request, MAX_REQUEST) is .Some(root) {
+        now = .{ mono: aesy.core.count(root, "mono") ?? 0, wall: aesy.core.count(root, "wall") ?? 0 }
+        reply = s.handle(root, now, mut actions)
+    }
+    answer(reply, s.core, now, actions)
+}

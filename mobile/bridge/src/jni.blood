@@ -1,0 +1,59 @@
+namespace aesy.bridge
+
+// Lo que carga Kotlin. Los textos cruzan como `byte[]`: el UTF-8 de JNI no es el estándar.
+
+/// Posiciones en la tabla de `JNINativeInterface`, fijas desde JNI 1.2.
+priv const GET_ARRAY_LENGTH: u64 = 171
+priv const NEW_BYTE_ARRAY: u64 = 176
+priv const GET_BYTE_ARRAY_REGION: u64 = 200
+priv const SET_BYTE_ARRAY_REGION: u64 = 208
+
+priv extern service Jni {
+    @indirect fn length(fp: u64, env: u64, array: u64) -> i32
+    @indirect fn new_bytes(fp: u64, env: u64, len: i32) -> u64
+    @indirect fn read(fp: u64, env: u64, array: u64, start: i32, len: i32, @ptr mut out: [u8])
+    @indirect fn write(fp: u64, env: u64, array: u64, start: i32, len: i32, @ptr bytes: [u8])
+}
+
+priv fn slot(env: u64, n: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(env).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(n)
+}
+
+priv fn take(env: u64, array: u64) -> Vec<u8> needs { std.Unsafe, Jni } {
+    let len = Jni.length(slot(env, GET_ARRAY_LENGTH), env, array)
+    if len <= 0 || len.to_u64() > MAX_REQUEST { return [] }
+    let out = Vec.filled<u8>(len.to_u64(), 0)
+    Jni.read(slot(env, GET_BYTE_ARRAY_REGION), env, array, 0, len, mut out)
+    out
+}
+
+/// 0 es `null`: la máquina virtual no tuvo memoria y ya dejó su excepción.
+priv fn give(env: u64, bytes: [u8]) -> u64 needs { std.Unsafe, Jni } {
+    let len = bytes.len.to_i32()
+    let array = Jni.new_bytes(slot(env, NEW_BYTE_ARRAY), env, len)
+    if array != 0 && len > 0 { Jni.write(slot(env, SET_BYTE_ARRAY_REGION), env, array, 0, len, bytes) }
+    array
+}
+
+/// 0 si el pedido o la lista guardada no se entienden.
+@export("Java_dev_aesy_Core_open")
+pub fn open(env: u64, _self: u64, request: u64) -> u64 {
+    if request == 0 { return 0 }
+    let bytes = provide { std.Unsafe } { provide { Jni } { take(env, request) } }
+    let .Some(root) = aesy.core.parse_json(bytes, MAX_REQUEST) else { return 0 }
+    let .Some(session) = start(root) else { return 0 }
+    std.hot.try_box_new_shared(move session).ok() ?? 0
+}
+
+/// `null` si la sesión no existe o si Blood cortó por un error: el servicio la cierra y empieza otra.
+@export("Java_dev_aesy_Core_step")
+pub fn step(env: u64, _self: u64, id: u64, request: u64) -> u64 {
+    if request == 0 { return 0 }
+    let bytes = provide { std.Unsafe } { provide { Jni } { take(env, request) } }
+    let .Some(reply) = std.hot.try_with_box_mut<Session, Vec<u8>>(id) { mut s => s.step(bytes) } else { return 0 }
+    provide { std.Unsafe } { provide { Jni } { give(env, reply) } }
+}
+
+@export("Java_dev_aesy_Core_close")
+pub fn close(_env: u64, _self: u64, id: u64) -> i32 { if std.hot.try_box_drop<Session>(id) { 1 } else { 0 } }

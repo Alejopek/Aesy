@@ -37,7 +37,19 @@ pub struct Battery { pub percent: Option<u64>, pub charging: bool, pub low: bool
 
 /// Sin `payload` es un archivo vacío.
 @derive(Eq, Show)
-pub struct File { pub name: str, pub payload: Option<Payload>, pub modified: Option<u64> = .None, pub open: bool = false }
+pub struct File {
+    pub name: str
+    pub payload: Option<Payload>
+    pub modified: Option<u64> = .None
+    pub open: bool = false
+    /// Propio de Aesy (`FILES_PLUS`): la carpeta relativa, como `viaje/día 1`, cada parte ya validada.
+    pub folder: str = ""
+    /// Propio de Aesy: después de los `size` bytes van 32 más con el SHA-256.
+    pub sum: bool = false
+}
+
+/// Quien la anuncia entiende `File.folder` y `File.sum`.
+pub const FILES_PLUS: str = "aesy.files"
 
 @derive(Eq, Show)
 pub struct Notice {

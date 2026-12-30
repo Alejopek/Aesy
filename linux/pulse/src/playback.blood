@@ -1,0 +1,157 @@
+namespace aesy.pulse
+
+const PI: f64 = 3.14159265358979323846
+const TWO_PI: f64 = 6.28318530717958647692
+const HALF_PI: f64 = 1.57079632679489661923
+
+/// Seno aproximado por serie de Taylor en [-pi/2, pi/2] (error < 1e-6).
+fn approx_sin(x: f64) -> f64 {
+    let turns = (x / TWO_PI).to_i64()
+    let r = x - turns.to_f64() * TWO_PI
+    if r > PI { r -= TWO_PI }
+    if r < -PI { r += TWO_PI }
+    if r > HALF_PI { r = PI - r }
+    else if r < -HALF_PI { r = -PI - r }
+    let r2 = r * r
+    let r3 = r2 * r
+    let r5 = r3 * r2
+    let r7 = r5 * r2
+    let r9 = r7 * r2
+    r - r3 / 6.0 + r5 / 120.0 - r7 / 5040.0 + r9 / 362880.0
+}
+
+/// Envolvente suave de una nota: ataque lineal corto y decaimiento cuadrático.
+fn bell_env(age: u64, attack: u64, length: u64) -> f64 {
+    if age >= length { return 0.0 }
+    if age < attack {
+        return age.to_f64() / attack.to_f64()
+    }
+    let rem = (length - age).to_f64() / (length - attack).to_f64()
+    rem * rem
+}
+
+/// Timbre propio de 0,9 s (mono, 48000 Hz, S16LE) armado con senos y envolvente suave.
+pub fn chime() -> Vec<i16> {
+    let total: u64 = 43200 // 0,9 s
+    let out: Vec<i16> = Vec.with_capacity<i16>(total)
+    let note2_start: u64 = 7680 // 0,16 s
+    let note1_len: u64 = 28800 // 0,60 s
+    let note2_len: u64 = 35520 // 0,74 s
+    let attack: u64 = 576 // 12 ms
+    let f1: f64 = 659.25 // Mi5
+    let f2: f64 = 987.77 // Si5
+    let sr: f64 = 48000.0
+
+    for i in 0..total {
+        let t = i.to_f64() / sr
+        let e1 = bell_env(i, attack, note1_len)
+        let s1 = e1 * (0.55 * approx_sin(TWO_PI * f1 * t) + 0.12 * approx_sin(TWO_PI * (2.0 * f1) * t))
+
+        let s2: f64 = 0.0
+        if i >= note2_start {
+            let age2 = i - note2_start
+            let e2 = bell_env(age2, attack, note2_len)
+            s2 = e2 * (0.50 * approx_sin(TWO_PI * f2 * t) + 0.10 * approx_sin(TWO_PI * (2.0 * f2) * t))
+        }
+
+        let mixed = s1 + s2
+        let clamped = if mixed > 1.0 { 1.0 } else if mixed < -1.0 { -1.0 } else { mixed }
+        let sample = (clamped * 16000.0).to_i64()
+        out.push(sample.to_i16())
+    }
+    out
+}
+
+fn cstr_bytes(s: str, max: u64) -> Vec<u8> {
+    let cap = if s.len() < max - 1 { s.len() } else { max - 1 }
+    let out: Vec<u8> = Vec.with_capacity<u8>(cap + 1)
+    if cap > 0 {
+        out.push_bytes(s[0..cap])
+    }
+    out.push(0)
+    out
+}
+
+/// Codifica PA_COMMAND_CREATE_PLAYBACK_STREAM (v35, mono, 48000 Hz, S16LE, salida predeterminada).
+fn encode_create_playback_stream(tag: u32, client_name: str, title: str, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_CREATE_PLAYBACK_STREAM)
+    w.put_u32(tag)
+    w.put_sample_spec(SampleSpec { format: SAMPLE_S16LE, channels: 1, rate: SAMPLE_RATE_HZ })
+    let map: [u8; 1] = [CHANNEL_POS_MONO]
+    w.put_channel_map(map)
+    w.put_u32(INVALID_INDEX) // sink_index -> salida predeterminada
+    w.put_str_opt(.None) // sink_name
+    w.put_u32(0xffffffff) // maxlength
+    w.put_bool(false) // corked
+    w.put_u32(0xffffffff) // tlength
+    w.put_u32(0xffffffff) // prebuf
+    w.put_u32(0xffffffff) // minreq
+    w.put_u32(0) // syncid
+    let vol: [u32; 1] = [VOLUME_NORM.to_u32()]
+    w.put_cvolume(vol)
+    // v12: no_remap, no_remix, fix_format, fix_rate, fix_channels, no_move, variable_rate
+    w.put_bool(false)
+    w.put_bool(false)
+    w.put_bool(false)
+    w.put_bool(false)
+    w.put_bool(false)
+    w.put_bool(false)
+    w.put_bool(false)
+    // v13: muted, adjust_latency, proplist
+    w.put_bool(false)
+    w.put_bool(false)
+    let props: Vec<Prop> = [
+        Prop { key: "media.role", value: cstr_bytes("event", MAX_STRING) },
+        Prop { key: "application.name", value: cstr_bytes(client_name, MAX_STRING) },
+    ]
+    if !title.is_empty() {
+        props.push(Prop { key: "media.name", value: cstr_bytes(title, MAX_STRING) })
+    }
+    w.put_proplist(props)
+    // v14: volume_set, early_requests
+    w.put_bool(true)
+    w.put_bool(false)
+    // v15: muted_set, dont_inhibit_auto_suspend, fail_on_suspend
+    w.put_bool(false)
+    w.put_bool(false)
+    w.put_bool(false)
+    // v17: relative_volume
+    w.put_bool(false)
+    // v18: passthrough
+    w.put_bool(false)
+    // v21: n_formats = 0
+    w.put_u8(0)
+    w.finish_frame(mut out)
+}
+
+fn encode_delete_playback_stream(tag: u32, stream_index: u32, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_DELETE_PLAYBACK_STREAM)
+    w.put_u32(tag)
+    w.put_u32(stream_index)
+    w.finish_frame(mut out)
+}
+
+fn encode_drain_playback_stream(tag: u32, stream_index: u32, mut out: std.bytes.Bytes) {
+    let w = TagWriter.new()
+    w.put_u32(CMD_DRAIN_PLAYBACK_STREAM)
+    w.put_u32(tag)
+    w.put_u32(stream_index)
+    w.finish_frame(mut out)
+}
+
+/// Escribe un bloque de audio S16LE en el canal del flujo (`stream_index`).
+fn write_audio_frame(stream_index: u32, samples: [i16], start: u64, count: u64, mut out: std.bytes.Bytes) {
+    let byte_len = count * 2
+    out.push_u32_be(byte_len.to_u32())
+    out.push_u32_be(stream_index)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    for i in 0..count {
+        let s = samples[start + i].to_u16()
+        out.push_byte((s & 0xff).to_u8())
+        out.push_byte(((s >> 8) & 0xff).to_u8())
+    }
+}
