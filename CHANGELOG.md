@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 · sin publicar
+
+- Clipboard history of the PC, in the window and on the phone: the last 30 texts of the day, kept only in memory. Android does not
+  let any app read the phone's own history. *Historial del portapapeles de la PC, en la ventana y en el teléfono: los últimos 30
+  textos del día, solo en memoria. Android no deja leer el del teléfono.*
+- A new icon, and eight to choose from in Settings, on the PC and on the phone. *Ícono nuevo, y ocho para elegir en Ajustes, en la
+  PC y en el teléfono.*
+- Glass is more transparent, and stays readable with every palette. *El vidrio es más transparente, y se lee con todas las
+  paletas.*
+
+After updating the phone app, the shortcut on the home screen may have to be added again. *Al actualizar la app, quizás haya que
+volver a poner el acceso directo en la pantalla de inicio.*
+
 ## 0.1.1 · 2026-12-30
 
 Two network fixes in the PC program. The phone app is the same. *Dos arreglos de red en el programa de la PC. La app del

@@ -14,6 +14,7 @@ struct Prefs {
     rail: bool = true
     /// Los equipos cuya pantalla se puede abrir desde acá. PE-1: ninguno hasta que se enciende.
     screens: Vec<str> = []
+    icon: str = USUAL_ICON
 }
 
 fn Prefs.parse(text: str, spanish: bool) -> Prefs {
@@ -25,12 +26,13 @@ fn Prefs.parse(text: str, spanish: bool) -> Prefs {
         glass: aesy.core.yes(doc, "glass")
         rail: aesy.core.flag(doc, "rail") ?? true
         screens: aesy.core.strings(doc, "screens")
+        icon: known_icon(aesy.core.text(doc, "icon") ?? "")
     }
 }
 
 fn Prefs.encode(p: Prefs) -> str {
     let motion = match p.motion { .Full => "full", .Saver => "saver", .Still => "still" }
-    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass},\"rail\":${p.rail},\"screens\":${std.json.encode(p.screens)}}\n"
+    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass},\"rail\":${p.rail},\"screens\":${std.json.encode(p.screens)},\"icon\":\"${p.icon}\"}\n"
 }
 
 /// Lo único que se escribe a la vez. Abrir uno cierra el otro. Lo que es para un equipo lo lleva adentro: así no
@@ -48,7 +50,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse }
+enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -109,6 +111,7 @@ enum Msg {
     Spanish(bool)
     Sound(bool)
     Glass(bool)
+    Icon(str)
     /// Esconde o trae la barra de los equipos.
     Rail
     Source(aesy.theme.Source)
@@ -166,6 +169,8 @@ struct State {
     emoji_tried: bool = false
     faces: Vec<Face> = []
     faces_wanted: Vec<u64> = []
+    /// Las muestras de los íconos de la app, ya en la placa.
+    icons: Vec<(str, ui.ImageId)> = []
     /// Quiénes estaban y qué transferencias seguían, para que lo que cambia suene.
     present: Vec<str> = []
     moving: Vec<u64> = []
@@ -346,6 +351,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Spanish(on) => { s.prefs.spanish = on; s.wishes.push(.Prefs) }
         .Sound(on) => { s.prefs.sound = on; s.wishes.push(.Prefs); if on { s.sound(.On) } }
         .Glass(on) => { s.prefs.glass = on; s.wishes.push(.Prefs) }
+        .Icon(id) => { s.prefs.icon = move id; s.wishes.push(.Prefs); s.wishes.push(.Icon) }
         .Rail => { s.prefs.rail = !s.prefs.rail; s.wishes.push(.Prefs) }
         .Source(source) => { s.source = source; s.wishes.push(.Source) }
         .Toast(text) => s.say(text)

@@ -1,10 +1,18 @@
 package dev.aesy
 
+import android.app.Activity
 import android.content.Intent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class AesyModule : Module() {
+    private val leaving = LifecycleEventObserver { owner, event ->
+        if (event == Lifecycle.Event.ON_STOP) AppIcon.wear((owner as Activity).applicationContext)
+    }
+
     override fun definition() = ModuleDefinition {
         Name("Aesy")
 
@@ -50,5 +58,7 @@ class AesyModule : Module() {
 
     private fun attach() {
         AesyService.eventSink = { line -> sendEvent("onEvent", mapOf("line" to line)) }
+        // Agregar dos veces el mismo no hace nada.
+        appContext.currentActivity?.run { runOnUiThread { (this as? LifecycleOwner)?.lifecycle?.addObserver(leaving) } }
     }
 }

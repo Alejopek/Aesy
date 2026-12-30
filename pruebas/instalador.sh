@@ -30,6 +30,12 @@ prueba "actualiza" correr
 prueba "la lista tiene solo lo de ahora" vale "$(wc -l <"$l")" 7
 prueba "queda la versión nueva" cmp -s "$b/aesy" "$tmp/app/build/aesy"
 prueba "reinicia el servicio" vale "$(tail -n 1 "$h/ordenes")" "--user restart aesy.service"
+elegido="$h/.local/share/icons/hicolor/scalable/apps/aesy.svg"
+echo '<svg>mío</svg>' >"$elegido"
+prueba "un ícono que puso la persona no se pisa" no correr
+echo '<svg><!-- aesy: -->otro</svg>' >"$elegido"
+prueba "el ícono elegido en la ventana no traba la actualización" correr
+prueba "y vuelve el de fábrica, que la ventana cambia al abrir" cmp -s "$elegido" "$tmp/app/desktop/recursos/aesy.svg"
 cp "$tmp/aesy-1" "$b/aesy"; echo otro >"$h/.local/share/icons/hicolor/scalable/apps/aesy.svg"
 prueba "no pisa lo que cambió" no correr
 prueba "quitar anda" correr --quitar

@@ -414,3 +414,20 @@ nadie lo mira. No se fija cuándo se copió cada uno: el orden alcanza.
 La revisión encontró que en una sola lectura entraban cientos de pedidos de un texto grande y el servicio podía quedarse sin
 memoria, y lo mismo valía para las carátulas desde la 0.1.0: ahora hay un tope por segundo. También, que elegir lo último de la lista no
 copiaba nada si en el medio se había copiado una imagen o algo secreto.
+
+## 2026-12-30 · Ocho íconos, y se elige cuál
+
+Ale pidió un logo de formas translúcidas y poder cambiarlo. Son cuatro dibujos en dos estilos: cristal y clásico. Viene puesto el
+colibrí de cristal; el hilo clásico es el de la 0.1, tal cual. Los escribe todos `iconos/generar.py`: el SVG de la PC, los de
+Android y las muestras salen de la misma lista de planchas, así que no pueden quedar distintos.
+
+En la PC van adentro de la ventana y el elegido se escribe en `~/.local/share/icons`, que el escritorio mira antes que el del
+paquete. Volver al de fábrica borra el archivo. Un archivo sin la marca de Aesy no se toca, y `instalar.sh` acepta el cambiado.
+
+Android no deja cambiar el ícono: lo que se puede es tener una entrada del lanzador por ícono y prender una sola. Por eso
+`MainActivity` ya no está en el lanzador y hay ocho alias. Ninguno se puede sacar en una versión futura: a quien lo tenga elegido
+se le iría la app del lanzador. El cambio se aplica al salir de la app: con ella a la vista, Android 16 cierra a los pocos segundos
+la pantalla que se abrió desde la entrada apagada (visto en el emulador). Las notificaciones abren `MainActivity` y no la entrada,
+que después del cambio ya no existe. El acceso directo de la pantalla de inicio puede perderse al cambiar, y la app lo avisa.
+
+La marca viva de la ventana y la de la barra de estado no cambian con el ícono.

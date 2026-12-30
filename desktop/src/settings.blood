@@ -181,6 +181,7 @@ fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
             toggle(mut v, "s", s.t("Vidrio", "Glass"), s.prefs.glass, k, .Glass(!s.prefs.glass))
         }
     }
+    icons(s, k, w, mut v)
     card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
         v.row("m", ui.Box { gap: 8.0 }) { v =>
             choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))

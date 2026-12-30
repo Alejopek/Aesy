@@ -298,6 +298,20 @@ pub fn feature_name(spanish: bool, feature: str) -> str {
     }
 }
 
+/// Los de `iconos/generar.py`.
+/// Cada dibujo está en los dos estilos.
+pub fn icon_name(spanish: bool, id: str) -> str {
+    let name = if id.starts_with("colibri") { say(spanish, "Colibrí", "Hummingbird") }
+        else if id.starts_with("pantallas") { say(spanish, "Pantallas", "Screens") }
+        else if id.starts_with("inicial") { say(spanish, "Inicial", "Initial") }
+        else { say(spanish, "Hilo", "Thread") }
+    "$name, ${icon_style(spanish, flat_icon(id))}"
+}
+
+pub fn flat_icon(id: str) -> bool { id.ends_with("_plano") }
+
+pub fn icon_style(spanish: bool, flat: bool) -> str { if flat { say(spanish, "Clásico", "Classic") } else { say(spanish, "Cristal", "Glass") } }
+
 /// Qué se está dejando hacer. Rige en los dos sentidos.
 pub fn feature_detail(spanish: bool, feature: str) -> str {
     match feature {

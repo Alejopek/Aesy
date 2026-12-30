@@ -8,7 +8,8 @@ lanzador=$datos/applications/aesy.desktop icono=$datos/icons/hicolor/scalable/ap
 puestos=("$bin"/{aesy,aesyd,aesy-ventana} "$unidades/aesy.service" "$lanzador" "$icono")
 # La suma de cada archivo que puso este script. Lo que no esté, o ya no sea igual, no se pisa ni se borra.
 lista=$datos/aesy/instalado titulo='# Lo que puso instalar.sh de Aesy. No lo edites: sirve para no tocar lo que no es suyo.'
-propio() { [[ -f $1 && ! -L $1 ]] && grep -qxFs -- "$(sha256sum -- "$1")" "$lista"; }
+# El ícono lo cambia la persona desde la ventana: alcanza con que sea uno de los de Aesy.
+propio() { [[ -f $1 && ! -L $1 ]] && { grep -qxFs -- "$(sha256sum -- "$1")" "$lista" || { [[ $1 == "$icono" && -f $lista ]] && grep -qF -- '<!-- aesy:' "$1"; }; }; }
 if [[ -L $lista ]] || [[ -e $lista && $(head -n 1 -- "$lista") != "$titulo" ]]; then
     echo "$lista no lo hizo este instalador. Fijate qué es antes de seguir." >&2
     exit 1

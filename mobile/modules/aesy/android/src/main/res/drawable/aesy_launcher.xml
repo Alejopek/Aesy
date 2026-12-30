@@ -1,8 +1,0 @@
-<!-- Android 7. Desde el 8 se usa drawable-anydpi-v26. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="78" android:viewportHeight="78">
-    <group android:translateX="-15" android:translateY="-15">
-        <path android:fillColor="#1c3057" android:pathData="M37 15h34a22 22 0 0 1 22 22v34a22 22 0 0 1 -22 22h-34a22 22 0 0 1 -22 -22v-34a22 22 0 0 1 22 -22z"/>
-        <path android:fillColor="#abc7ff" android:pathData="M31 44h5a10 10 0 0 1 0 20h-5a10 10 0 0 1 0-20zM78 38a7.5 7.5 0 0 1 7.5 7.5v17a7.5 7.5 0 0 1-15 0v-17a7.5 7.5 0 0 1 7.5-7.5z"/>
-        <path android:strokeColor="#abc7ff" android:strokeWidth="5.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M44 54C49.5 54 49.5 40 54 40C58.5 40 57.5 68 62 68C66 68 65.5 54 72 54"/>
-    </group>
-</vector>

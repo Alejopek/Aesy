@@ -1,0 +1,73 @@
+namespace aesy.desktop
+
+// El ícono de la app. El del paquete es de todos; el elegido va en la carpeta de la persona, que el escritorio mira antes.
+
+/// Así empieza todo SVG de `iconos/generar.py`. Un archivo sin esto lo puso otro y no se toca.
+priv const OURS: str = "<!-- aesy:"
+priv const MAX_ICON: u64 = 65536
+
+priv fn drawing(id: str) -> Option<str> {
+    for i in APP_ICONS { if i.id == id { return .Some(i.svg.clone()) } }
+    .None
+}
+
+fn known_icon(id: str) -> str { if drawing(id) is .Some(_) { id.clone() } else { USUAL_ICON } }
+
+/// `data`: `~/.local/share`. `false` si ahí hay algo que no es de Aesy o no se pudo escribir.
+fn wear_icon(data: str, id: str) -> bool needs { std.sys.Fs } {
+    let theme = "$data/icons/hicolor"
+    let file = "$theme/scalable/apps/aesy.svg"
+    let now: Option<str> = match move (try std.sys.Fs.read_regular_bounded_nofollow(file, MAX_ICON)) {
+        .Ok(bytes) => .Some(std.text.from_utf8_lossy(bytes)),
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => .None,
+        .Err(_) => return false,
+    }
+    if now is .Some(text) && !text.contains(OURS) { return false }
+    // Con el que viene puesto alcanza el del paquete. Instalada con `instalar.sh` no hay otro: ese archivo es el suyo.
+    let done = if id == USUAL_ICON && !((try std.sys.Fs.exists("$data/aesy/instalado")).ok() == .Some(true)) {
+        if now is .None { return true }
+        (try std.sys.Fs.remove(file)) is .Ok(_)
+    } else {
+        let art = drawing(id) ?? return false
+        if now == .Some(art.clone()) { return true }
+        for dir in [data.clone(), "$data/icons", theme.clone(), "$theme/scalable", "$theme/scalable/apps"] { let _ = try std.sys.Fs.create_dir(dir) }
+        (try std.sys.Fs.write_atomic(file, std.bytes.of_str(art))) is .Ok(_)
+    }
+    // Quien guarda los íconos en memoria mira la fecha de esta carpeta para saber si cambiaron.
+    let mark = "$theme/.aesy"
+    if done && (try std.sys.Fs.exists(mark)).ok() == .Some(false) && (try std.sys.Fs.write_atomic(mark, [])) is .Ok(_) { let _ = try std.sys.Fs.remove(mark) }
+    done
+}
+
+/// Las muestras, la primera vez que se abren los ajustes.
+fn State.hang_icons(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    if !(s.page is .Settings) || !s.icons.is_empty() { return }
+    for i in APP_ICONS {
+        let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(i.png), .Standard, .Strict) ?? continue
+        let p = image.decode(bytes, image.Caps.default()) ?? continue
+        s.icons.push((i.id.clone(), w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())))
+    }
+}
+
+fn icons(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
+    let side = std.num.min(64.0, (w - 36.0 - 24.0) * 0.25 - 12.0)
+    card(mut v, "icon", s.t("Ícono", "Icon"), k) { v =>
+        for flat in [false, true] {
+            write(mut v, "t$flat", aesy.model.icon_style(s.prefs.spanish, flat), 12.5, MEDIUM, k.soft)
+            v.row("r$flat", ui.Box { gap: 8.0 }) { v =>
+                for (id, art) in s.icons {
+                    if aesy.model.flat_icon(id) != flat { continue }
+                    let on = s.prefs.icon == id
+                    let name = aesy.model.icon_name(s.prefs.spanish, id)
+                    let skin = if on { k.tonal() } else { Skin { bg: k.low, ink: k.ink } }
+                    let b = ui.Box { w: .Fill, h: .Fixed(side + 24.0), align: .Center, justify: .Center }
+                    tap(mut v, "i$id", if on { s.t("$name, elegido", "$name, chosen") } else { name }, Skin { radius: 20.0, ..skin }, b, .Icon(id.clone())) { v, near =>
+                        v.image("p", ui.Size { w: side + 4.0 * near, h: side + 4.0 * near }, art)
+                        v.decorative()
+                    }
+                }
+            }
+        }
+        write(mut v, "d", s.t("El del lanzador y la barra. Algunos escritorios muestran el nuevo recién al volver a entrar.", "The one in the launcher and the bar. Some desktops only show the new one after you log in again."), 12.5, PLAIN, k.soft)
+    }
+}

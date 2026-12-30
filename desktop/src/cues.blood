@@ -34,7 +34,7 @@ fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
         .Arm(id) => .Some(if s.armed == id { .Drain } else { .Off }),
         .Sweep { .. } | .Forget(_) | .Clear | .ClearClips => .Some(.Drop),
         .Allow { on, .. } => .Some(if on { .On } else { .Off }),
-        .Pair(_) | .Confirm { .. } | .Player { .. } | .Motion(_) | .Spanish(_) | .Glass(_) | .Source(_) | .Clip(_) => .Some(.On),
+        .Pair(_) | .Confirm { .. } | .Player { .. } | .Motion(_) | .Spanish(_) | .Glass(_) | .Icon(_) | .Source(_) | .Clip(_) => .Some(.On),
         .Reject(_) | .Cancel(_) => .Some(.Close),
         .Wish(.Files { .. }) | .Wish(.Image) => .Some(.Open),
         _ => .None,

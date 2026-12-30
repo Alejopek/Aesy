@@ -3,6 +3,7 @@ namespace app
 priv const PC: str = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"desktop\",\"paired\":true,\"online\":true,\"allowed\":[\"battery\",\"media\",\"volume\",\"clipboard\",\"text\",\"theme\"]}"
 priv const HEAD: str = "root/nav/home/page/body/head/title"
 priv const DETAIL: str = "root/nav/home/page/body/head/detail"
+priv const NO_ICONS: str = "{\"ok\":true,\"icons\":[]}"
 
 /// Abierta, con los ajustes leídos y el servicio en marcha. Sin sonidos: también son pedidos al servicio, y taparían los otros.
 priv fn open(events: str) -> native.Test<State, Msg> {
@@ -294,6 +295,7 @@ test "todas las pantallas se dibujan en los dos idiomas" {
         let nord = (aesy.theme.Source.Scheme("nord")).palette("") ?? aesy.theme.Palette.from_seed(0, true)
         assert t.app.state.to == nord.layered()
         t.tap("root/nav/settings/page/body/filter/go/b")
+        t.reply("Aesy", 200, NO_ICONS)
         t.reply("Aesy", 200, "{\"ok\":true,\"apps\":[{\"package\":\"org.x\",\"name\":\"Equis\",\"on\":true}]}")
         assert t.prop("root/nav/apps/page/body/list/org.x", "accessibilityLabel") == (if language == "es" { "Equis, encendido" } else { "Equis, on" })
         t.tap("root/nav/apps/page/body/list/org.x")
@@ -381,8 +383,10 @@ test "al apagar las portadas de internet, la que venía en camino no se muestra"
     assert covers_asked(t) == 1 && [a.no for a in t.app.state.asks if a.what is .Covers].len() == 1
     hear(mut t, "{\"event\":\"picture\",\"id\":\"pc\",\"of\":\"player\",\"key\":\"$key\",\"data\":\"AAAA\"}")
     assert t.app.state.arts.is_empty()
-    // La primera respuesta es la del pedido viejo; con la segunda, el servicio ya las apagó.
+    // La primera respuesta es la del pedido viejo; con la última, el servicio ya las apagó.
     t.reply("Aesy", 200, "{\"ok\":true}")
+    assert covers_asked(t) == 0
+    t.reply("Aesy", 200, NO_ICONS)
     assert covers_asked(t) == 0
     t.reply("Aesy", 200, "{\"ok\":true}")
     assert covers_asked(t) == 1
@@ -430,4 +434,16 @@ test "PO-2: el historial de la PC se pide al abrirlo, y tocar uno pide solo ese"
 test "PE-1: con el portapapeles apagado no se ofrece el historial" {
     let t = open(devices(PC.replace("\"clipboard\",", "")))
     assert !t.has("root/nav/home/page/body/clips") && t.has("root/nav/home/page/body/permits")
+}
+
+test "el ícono se elige entre los que dibuja Android, y queda marcado" {
+    let t = open(devices(PC))
+    t.tap("root/nav/home/page/body/top/settings")
+    assert t.called("Aesy", "request").contains("icons")
+    t.reply("Aesy", 200, "{\"ok\":true,\"icons\":[{\"id\":\"colibri\",\"data\":\"AA==\"},{\"id\":\"hilo_plano\",\"data\":\"AA==\"}]}")
+    let one = "root/nav/settings/page/body/icon/rtrue/hilo_plano"
+    assert t.prop(one, "accessibilityLabel") == "Hilo, Clásico"
+    t.tap(one)
+    assert t.called("Aesy", "request") == argument("{\"do\":\"icon\",\"id\":\"hilo_plano\"}")
+    assert t.prop(one, "accessibilityLabel") == "Hilo, Clásico, elegido"
 }

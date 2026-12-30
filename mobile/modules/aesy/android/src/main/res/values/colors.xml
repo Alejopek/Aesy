@@ -1,3 +1,7 @@
+<!-- Lo escribe iconos/generar.py. No lo edites a mano. -->
 <resources>
-    <color name="aesy_night">#1c3057</color>
+    <color name="aesy_colibri">#0b3a5c</color>
+    <color name="aesy_pantallas">#36276b</color>
+    <color name="aesy_inicial">#0d4238</color>
+    <color name="aesy_hilo">#1c3057</color>
 </resources>

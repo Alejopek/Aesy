@@ -60,6 +60,8 @@ priv fn places() -> aesy.theme.Places needs { std.sys.Env } {
     aesy.theme.Places { config: env("AESY_CONFIG", usual.config), scheme: env("AESY_SCHEME", usual.scheme) }
 }
 
+priv fn data_home() -> str needs { std.sys.Env } { let own = env("XDG_DATA_HOME", ""); if own.starts_with("/") { own } else { "${env("HOME", "")}/.local/share" } }
+
 priv fn read(path: str, max: u64) -> str needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(path, max) ?? return ""
     bytes.to_str() ?? ""
@@ -162,6 +164,7 @@ priv fn grant(mut s: State, mut o: Outside, mut links: Links, p: aesy.theme.Plac
             .Unmirror => { hang_up(mut links.hypr); s.close_mirror(mut links.helper) }
             .Release => s.ask_release(mut links.news),
             .Browse => o.browse(aesy.model.RELEASES),
+            .Icon => if !wear_icon(data_home(), s.prefs.icon) { s.say(s.t("No se pudo cambiar: el ícono instalado no es de Aesy.", "It could not be changed: the installed icon is not Aesy's.")) },
         }
     }
 }
@@ -202,6 +205,8 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
     let source = aesy.theme.Source.parse(read("${p.config}/tema.json", MAX_CONFIG)) ?? .Caelestia
     let start = (source.palette(read(p.scheme, MAX_CONFIG)) ?? aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)).layered()
     let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: Paint.of(start), to: Paint.of(start), now: std.sys.Clock.now() }
+    // Una versión nueva puede traerlo dibujado de otra manera.
+    if s.prefs.icon != USUAL_ICON { let _ = wear_icon(data_home(), s.prefs.icon) }
     let o = Outside { bus: aesy.dbus.Bus.new(own_uid() ?? 0) }
     let links = Links { daemon: Vec.new_linear<Pipe>(), bus: Vec.new_linear<Pipe>(), watch: Vec.new_linear<std.os.Fd>(), helper: Vec.new_linear<Helper>(), news: Vec.new_linear<Helper>(), hypr: Vec.new_linear<Pipe>() }
     if move (try Pipe.open(bus_path())) is .Ok(pipe) { links.bus.push_linear(move pipe) }
@@ -260,12 +265,13 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
             r.invalidate_all()
         }
         let dark = s.to.base.dark
-        if !s.arrived.is_empty() || !s.faces_wanted.is_empty() || dark != was_dark {
+        if !s.arrived.is_empty() || !s.faces_wanted.is_empty() || dark != was_dark || (s.page is .Settings && s.icons.is_empty()) {
             // Antes del primer cuadro todavía no hay ventana: esperan a la vuelta siguiente.
             let hung = r.with_window(.Main) { mut w =>
                 if dark != was_dark { s.forget_covers(mut w) }
                 s.hang_pictures(mut w)
                 s.hang_faces(mut w)
+                s.hang_icons(mut w)
             }
             if hung {
                 was_dark = dark

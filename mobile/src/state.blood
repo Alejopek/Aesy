@@ -43,6 +43,8 @@ struct Status {
     remote_media: bool = false
     /// La carátula que está en internet la baja el teléfono.
     web_covers: bool = false
+    /// El ícono del lanzador.
+    icon: str = ""
     maker: str = ""
     language: str = ""
     accent: Option<u32> = .None
@@ -53,7 +55,7 @@ struct App { id: str, name: str, on: bool }
 
 /// Qué se hace con la respuesta del servicio.
 @derive(Eq)
-enum Question { Snapshot, Status, Apps, Order, Picture, Covers, Ring(str) }
+enum Question { Snapshot, Status, Apps, Icons, Order, Picture, Covers, Ring(str) }
 
 @derive(Eq)
 struct Ask { no: u64, body: str, what: Question }
@@ -69,6 +71,8 @@ pub struct State {
     loaded: bool = false
     status: Status = Status {}
     apps: Vec<App> = []
+    /// Los íconos que se pueden elegir, dibujados por Android con la forma que les da este teléfono.
+    icons: Vec<(str, str)> = []
     /// Por qué no anda el servicio, si no anda.
     broken: str = ""
     tries: u64 = 0
@@ -161,6 +165,7 @@ pub enum Msg {
     Sound(bool)
     RemoteMedia(bool)
     WebCovers(bool)
+    Icon(str)
     /// Que este teléfono deje de sonar.
     HushMe
     /// Buscar si salió otra versión.
@@ -462,11 +467,19 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
         }
         .Status => {
             s.status = Status {
-                known: true, remote_media: aesy.core.yes(o, "remote_media"), web_covers: aesy.core.yes(o, "web_covers"), notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
+                known: true, remote_media: aesy.core.yes(o, "remote_media"), web_covers: aesy.core.yes(o, "web_covers"), icon: aesy.core.text(o, "icon") ?? "", notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
                 maker: aesy.core.text(o, "maker") ?? "", language: aesy.core.text(o, "language") ?? ""
                 accent: if aesy.core.count(o, "accent") is .Some(rgb) && rgb <= 0xffffff { .Some(rgb.to_u32()) } else { .None }
             }
             s.repaint()
+        }
+        .Icons => {
+            let list = o.get_view("icons") ?? return
+            s.icons.clear()
+            for i in 0..list.len() {
+                let a = list.at_view(i) ?? continue
+                s.icons.push((aesy.core.text(a, "id") ?? continue, "data:image/png;base64,${aesy.core.text(a, "data") ?? continue}"))
+            }
         }
         .Apps => {
             let list = o.get_view("apps") ?? return
@@ -621,6 +634,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             // Anunciarse de nuevo hace que los demás contesten.
             if page is .Add { cmds.call("Aesy", "start", "[]") }
             if page is .Apps { s.ask(.Apps, request("apps", { mut _ => })) }
+            if page is .Settings && s.icons.is_empty() { s.ask(.Icons, request("icons", { mut _ => })) }
             s.ask_clips()
         }
         .Back => { if (s.pages.pop() ?? Page.Pad) is .Clips { s.forget_clips("") }; s.typing = .None; s.keyboard = false }
@@ -719,6 +733,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.arts_asked.clear()
         }
         .RemoteMedia(on) => { s.status.remote_media = on; s.ask(.Order, request("remote_media", { mut o => o.field_bool("on", on) })) }
+        .Icon(id) => { s.status.icon = id.clone(); s.order("icon", id) }
         .Release => { s.release = .Asking; s.ask(.Order, request("release", { mut _ => })) }
         .HushMe => { s.ringing = ""; s.ask(.Order, request("hush", { mut _ => })) }
     }

@@ -219,10 +219,10 @@ test "Escape cierra de a una cosa" {
 
 test "las preferencias rotas vuelven a lo de fábrica y las buenas se guardan enteras" {
     for motion in [Motion.Full, Motion.Saver, Motion.Still] { for spanish in [true, false] {
-        let p = Prefs { motion, spanish, sound: spanish, glass: !spanish, rail: !spanish, screens: ["a"] }
+        let p = Prefs { motion, spanish, sound: spanish, glass: !spanish, rail: !spanish, screens: ["a"], icon: APP_ICONS[if spanish { 0 } else { 3 }].id }
         assert Prefs.parse(p.encode(), !spanish) == p
     } }
-    for bad in ["", "{", "[]", "{\"motion\":\"otra\"}"] { assert Prefs.parse(bad, true) == Prefs { spanish: true } }
+    for bad in ["", "{", "[]", "{\"motion\":\"otra\",\"icon\":\"../x\"}"] { assert Prefs.parse(bad, true) == Prefs { spanish: true } }
 }
 
 test "descartar todas pide mantener apretado, o Enter dos veces" {

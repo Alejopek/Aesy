@@ -229,8 +229,7 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
     }
 
     private fun buildNotification(state: RemotePlayerState): Notification {
-        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            ?.let { PendingIntent.getActivity(context, 71, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE) }
+        val open = AppIcon.open(context, 71)
         val service = { request: Int, intent: Intent -> PendingIntent.getService(context, request, intent.setClass(context, AesyService::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE) }
         val button = { request: Int, icon: Int, label: Int, action: String ->
             Notification.Action.Builder(Icon.createWithResource(context, icon), context.getString(label), service(request, Intent(ACTION_MEDIA).putExtra("media_action", action))).build()

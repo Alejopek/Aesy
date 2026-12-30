@@ -344,6 +344,11 @@ class AesyService : Service() {
             return JsonObj().put("ok", true).put("apps", JsonArray(apps.toMutableList())).toJson()
         }
         if (parsed.str("do") == "status") return statusJson()
+        if (parsed.str("do") == "icons") return JsonObj().put("ok", true).put("icons", AppIcon.pictures(this)).toJson()
+        if (parsed.str("do") == "icon") {
+            return if (AppIcon.choose(this, parsed.str("id").orEmpty())) JsonObj().put("ok", true).toJson()
+            else JsonObj().put("ok", false).put("why", "bad").toJson()
+        }
         if (parsed.str("do") == "picture") {
             val id = parsed.str("id") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
             val of = parsed.str("of") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
@@ -481,6 +486,7 @@ class AesyService : Service() {
             .put("sdk", Build.VERSION.SDK_INT)
             .put("remote_media", getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).getBoolean(KEY_REMOTE_MEDIA, true))
             .put("web_covers", picturePlugin.webCovers)
+            .put("icon", AppIcon.current(this))
         out.put("accent", accent?.let { JsonNum(it.toString()) } ?: JsonNull)
         return out.toJson()
     }
@@ -665,9 +671,7 @@ class AesyService : Service() {
         )
     }
 
-    private fun openApp(): android.app.PendingIntent? = packageManager.getLaunchIntentForPackage(packageName)?.let {
-        android.app.PendingIntent.getActivity(this, 4, it, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
-    }
+    private fun openApp() = AppIcon.open(this, 4)
 
     private fun updateDevicesState(line: String) {
         val obj = Json.parseObj(line) ?: return

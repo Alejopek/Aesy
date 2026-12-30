@@ -260,6 +260,7 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
             v.row("go", native.Style {}) { v => pill(mut v, "b", .Some(.Bell), s.t("Elegir apps", "Choose apps"), k.tonal(), .Open(.Apps)) }
         }
         draw_colours(s, k, w, mut v)
+        if !s.icons.is_empty() { draw_icons(s, k, w, mut v) }
         card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
             v.row("m", WRAP) { v =>
                 choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))
@@ -314,6 +315,29 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
             v.text("how", s.t("Escrita en Blood. Habla el protocolo de KDE Connect, con código propio.", "Written in Blood. It speaks KDE Connect's protocol, with its own code."), body_type(k.soft))
             v.text("care", s.t("Es experimental, nadie la auditó y depende de un compilador en desarrollo. Software libre, GPL-3.0-or-later.", "It is experimental, unaudited and depends on a compiler still in development. Free software, GPL-3.0-or-later."), body_type(k.soft))
         }
+    }
+}
+
+priv fn draw_icons(s: State, k: Look, w: f32, mut v: native.View<Msg>) {
+    card(mut v, "icon", s.t("Ícono", "Icon"), k) { v =>
+        let side = (w - 36.0 - 3.0 * 8.0) * 0.25 - 0.5
+        for flat in [false, true] {
+            v.text("t$flat", aesy.model.icon_style(s.spanish(), flat), small_type(k.soft))
+            v.row("r$flat", WRAP) { v =>
+                for (id, art) in s.icons {
+                    if aesy.model.flat_icon(id) != flat { continue }
+                    let on = s.status.icon == id
+                    let name = aesy.model.icon_name(s.spanish(), id)
+                    v.col(id, native.Style { width: side, height: side, radius: 22.0, align: .Center, justify: .Center, background: if on { k.tonal().bg } else { k.low }, press_opacity: 0.86 }) { v =>
+                        v.on_press(.Icon(id.clone()))
+                        v.label(if on { s.t("$name, elegido", "$name, chosen") } else { name })
+                        v.role(.Button)
+                        v.image("p", art, .Contain, native.Style { width: side * 0.72, height: side * 0.72 })
+                    }
+                }
+            }
+        }
+        v.text("d", s.t("Cambia al salir de Aesy. Si la tenías en la pantalla de inicio, quizás haya que ponerla de nuevo.", "It changes when you leave Aesy. If it was on your home screen, you may have to add it again."), small_type(k.soft))
     }
 }
 
