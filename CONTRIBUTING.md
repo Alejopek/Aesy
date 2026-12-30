@@ -32,11 +32,14 @@ blood test core                              # and model, theme, sound, daemon, 
 (cd mobile && bash compartir.sh && npx blood-native test)
 mobile/modules/aesy/test.sh                  # the Kotlin side, against a real server
 native/tls/test.sh                           # and drop, wayland: the C, with sanitizers
-pruebas/red.sh pruebas/hostil.sh             # and archivos, escritorio, convivir, tailscale, oficial, velocidad
+pruebas/red.sh pruebas/hostil.sh             # and archivos, escritorio, convivir, tailscale, dos-caminos, oficial, velocidad
 pruebas/servicio.sh && pruebas/instalador.sh && pruebas/otro-usuario.sh
 ```
 
 The network tests run in a virtual network, without root and without touching yours.
+
+Before a release, run them again on what is going to be shipped, not on your own build: it is compiled somewhere else and does
+not behave the same. `AESY_BIN=path/to/usr/bin pruebas/red.sh pruebas/dos-caminos.sh`, and the rest.
 
 ## Rules
 

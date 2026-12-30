@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Dos redes aisladas del resto, unidas por un cable virtual. Sin root y sin tocar la red real.
 #   pruebas/red.sh GUION [ARGUMENTOS]   corre GUION dentro de la primera red, con `en_b ORDEN` para la segunda.
+#   AESY_BIN=CARPETA                    prueba los programas de CARPETA, por ejemplo los de un paquete, y no los de `build`.
 set -euo pipefail
 raiz=$(cd -- "$(dirname -- "$0")/.." && pwd)
 if [[ ${AESY_RED:-} != 1 ]]; then
@@ -25,6 +26,9 @@ ip route add default dev va
 en_b ip addr add 10.77.0.2/24 broadcast 10.77.0.255 dev vb
 en_b ip link set lo up; en_b ip link set vb up
 en_b ip route add default dev vb
-export PATH="$raiz/build:$PATH"
+programas=$(realpath -e -- "${AESY_BIN:-$raiz/build}")
+# Si faltan, el PATH encontraría los instalados y la prueba diría que sí de otra versión.
+[[ -x $programas/aesyd && -x $programas/aesy ]] || { echo "faltan aesyd y aesy en $programas" >&2; exit 1; }
+export PATH="$programas:$PATH"
 guion=$1; shift
 source "$guion"

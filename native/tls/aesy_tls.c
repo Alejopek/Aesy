@@ -16,6 +16,13 @@
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 
+/* Son de OpenSSL 3.2. Compilado con una anterior, el programa igual corre sobre una nueva, que comprime el certificado, y
+ * `check_wire` no lo reconocería. Las viejas ignoran estos bits. */
+#ifndef SSL_OP_NO_TX_CERTIFICATE_COMPRESSION
+#define SSL_OP_NO_TX_CERTIFICATE_COMPRESSION ((uint64_t)1 << 32)
+#define SSL_OP_NO_RX_CERTIFICATE_COMPRESSION ((uint64_t)1 << 33)
+#endif
+
 enum { MAX_CERT = 100 * 1024, INPUT_LIMIT = 256 * 1024, MAX_WRITE = 1024 * 1024 };
 
 struct aesy_identity {
@@ -362,9 +369,7 @@ static SSL *make_ssl(const aesy_identity *id, aesy_tls *tls) {
     if (!ctx)
         return NULL;
     uint64_t options = SSL_OP_NO_TICKET | SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION;
-#ifdef SSL_OP_NO_RX_CERTIFICATE_COMPRESSION
     options |= SSL_OP_NO_RX_CERTIFICATE_COMPRESSION | SSL_OP_NO_TX_CERTIFICATE_COMPRESSION;
-#endif
     SSL_CTX_set_options(ctx, options);
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
     SSL_CTX_set_max_cert_list(ctx, MAX_CERT);
