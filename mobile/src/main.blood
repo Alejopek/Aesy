@@ -13,10 +13,10 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
     v.on_return(.Return)
     for a in s.asks { v.call("ask${a.no}", "Aesy", "request", argument(a.body)) { move r => .Answer { no: a.no, ok: r.ok, body: r.body.clone() } } }
     if v.env.dark != s.dark { v.after("dark", 0.0, .Dark(v.env.dark)) }
-    if s.tempo() is .Some(ms) { v.every("tick", ms, .Tick) }
+    if s.tempo(v.env.reduce_motion) is .Some(ms) { v.every("tick", ms, .Tick) }
 
     let t = unit(v.spring_from("mix${s.themes}", if s.themes == 0 { 1.0 } else { 0.0 }, 1.0, native.SMOOTH))
-    let k = Look.between(s.from, s.to, t)
+    let k = Look.between(s.from, s.to, s.was, s.tones, t)
     v.status_bar(if k.dark { .Light } else { .Dark })
     v.col("root", native.Style { flex: 1.0, background: k.surface }) { v =>
         v.stack("nav") { v =>
@@ -36,7 +36,7 @@ priv fn draw_writer(s: State, k: Look, mut v: native.View<Msg>) {
         .Address => ("192.168.1.20", native.Field { keyboard: .Decimal, return_key: .Done, max_length: 15 }, s.t("Conectar", "Connect"), .Link),
         .Seed => ("#9ccfd5", native.Field { capitalize: .None, autocorrect: false, return_key: .Done, max_length: 7 }, s.t("Usar", "Use"), .Check),
     }
-    v.row("writer", native.Style { position: .Absolute, left: 10.0, right: 10.0, bottom: covered(v.env) + 8.0, height: WRITER, padding_x: 6.0, radius: WRITER * 0.5, gap: 6.0, align: .Center, background: k.high, border_width: 1.0, border_color: k.line }) { v =>
+    v.row("writer", arrive(mut v, "writer", native.Style { position: .Absolute, left: 10.0, right: 10.0, bottom: covered(v.env) + 8.0, height: WRITER, padding_x: 6.0, radius: WRITER * 0.5, gap: 6.0, align: .Center, background: k.high, border_width: 1.0, border_color: k.line })) { v =>
         round(mut v, "no", .Close, s.t("Cancelar", "Cancel"), 48.0, Skin { bg: k.high, ink: k.soft }, .Type(.None))
         write_in(mut v, "text", hint, s.draft, field, k)
         round(mut v, "ok", icon, does, 48.0, k.filled(), .Submit)
@@ -45,8 +45,8 @@ priv fn draw_writer(s: State, k: Look, mut v: native.View<Msg>) {
 
 priv fn draw_toast(s: State, k: Look, mut v: native.View<Msg>) {
     if s.toast.is_empty() { return }
-    let up = v.spring_from("toast${s.toast_no}", 0.0, 1.0, native.SNAPPY)
-    v.row("toast", native.Style { position: .Absolute, left: SIDE, right: SIDE, bottom: covered(v.env) + 18.0 + (if s.typing is .None { 0.0 } else { WRITER }), justify: .Center, opacity: unit(up), move_y: (1.0 - up) * 20.0 }) { v =>
+    let up = v.spring_from("toast${s.toast_no}", 0.0, 1.0, HONEY)
+    v.row("toast", native.Style { position: .Absolute, left: SIDE, right: SIDE, bottom: covered(v.env) + 18.0 + (if s.typing is .None { 0.0 } else { WRITER }), justify: .Center, opacity: unit(up), move_y: (1.0 - up) * 34.0, scale: mix(0.86, 1.0, up) }) { v =>
         v.row("b", native.Style { padding_x: 20.0, padding_y: 14.0, radius: 22.0, max_width: 520.0, background: k.ink, press_opacity: 0.9 }) { v =>
             v.on_press(.Hush(s.toast_no))
             v.label(s.toast)

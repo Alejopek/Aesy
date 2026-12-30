@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 nuevo=$(mktemp -d -p src .compartido.XXXX)
 trap 'rm -rf -- "$nuevo"' EXIT
-for p in core model theme; do
+for p in core model theme sound; do
     mkdir "$nuevo/$p"
     for f in ../$p/src/*.blood; do [[ $f == *_tests.blood ]] || cp -p "$f" "$nuevo/$p/"; done
 done

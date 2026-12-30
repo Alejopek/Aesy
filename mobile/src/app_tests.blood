@@ -4,10 +4,10 @@ priv const PC: str = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"desktop\",
 priv const HEAD: str = "root/nav/home/page/body/head/title"
 priv const DETAIL: str = "root/nav/home/page/body/head/detail"
 
-/// Abierta, con los ajustes leídos y el servicio en marcha.
+/// Abierta, con los ajustes leídos y el servicio en marcha. Sin sonidos: también son pedidos al servicio, y taparían los otros.
 priv fn open(events: str) -> native.Test<State, Msg> {
     let t = native.Test.open<State, Msg>(init(), draw, on)
-    t.reply("storage", 404, "")
+    t.reply("storage", 200, "{\"sound\":false}")
     t.reply("Aesy", 200, "true")
     t.reply("Aesy", 200, "{\"ok\":true,\"events\":[$events]}")
     t.reply("Aesy", 200, "{\"ok\":true,\"notifications\":true,\"post\":true,\"battery\":true,\"maker\":\"xiaomi\",\"language\":\"es\",\"accent\":8421504}")
@@ -24,7 +24,7 @@ test "al abrir espera al servicio y muestra la PC unida" {
     t.reply("Aesy", 200, "true")
     // Recién arrancado todavía no contesta: se vuelve a preguntar.
     t.reply("Aesy", 200, "{\"ok\":false,\"why\":\"stopped\"}")
-    assert !t.has(HEAD) && t.has("root/nav/home/page/body/stage")
+    assert !t.has(HEAD) && t.has("root/nav/home/page/body/scene")
     t.wait(250.0)
     t.reply("Aesy", 200, "{\"ok\":true,\"events\":[${devices(PC)}]}")
     t.reply("Aesy", 200, "{\"ok\":true,\"language\":\"en\"}")
@@ -35,7 +35,7 @@ test "al abrir espera al servicio y muestra la PC unida" {
 
 test "otra conexión con la misma PC pregunta de nuevo qué suena" {
     let t = open(devices(PC))
-    t.tap("root/nav/home/page/body/more/ping")
+    t.tap("root/nav/home/page/body/scene/bping")
     let last = t.called("Aesy", "request")
     hear(mut t, devices(PC))
     assert t.called("Aesy", "request") == last
@@ -59,12 +59,12 @@ test "si el servicio no arranca lo dice y deja probar de nuevo" {
 
 test "PE-1: lo apagado se ofrece encender, no se usa" {
     let t = open(devices(PC))
-    t.tap("root/nav/home/page/body/main/side/files")
+    t.tap("root/nav/home/page/body/scene/bfiles")
     assert !t.called("Aesy", "request").contains("pick")
     assert t.app.state.asks.is_empty()
     t.reply("alert", 1, "Encender")
     assert [a.body.clone() for a in t.app.state.asks] == ["{\"do\":\"allow\",\"id\":\"pc\",\"feature\":\"files\",\"on\":true}".clone(), "{\"do\":\"pick\",\"id\":\"pc\"}"]
-    t.tap("root/nav/home/page/body/main/side/clip")
+    t.tap("root/nav/home/page/body/scene/bclip")
     assert t.called("Aesy", "request") == argument("{\"do\":\"clip\",\"id\":\"pc\"}")
 }
 
@@ -85,7 +85,7 @@ test "EM-1: los dos confirman el código que ven, también el que pidió" {
 
 test "un equipo que aparece no cambia el destino de lo que se está usando" {
     let t = open(devices(PC.replace("\"text\"", "\"text\",\"input\"")))
-    t.tap("root/nav/home/page/body/main/pad")
+    t.tap("root/nav/home/page/body/pad")
     assert t.has("root/nav/pad/page/area/touch")
     let other = "{\"id\":\"b\",\"name\":\"otra\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"input\"]}"
     hear(mut t, devices("$other,${PC.replace("\"text\"", "\"text\",\"input\"")}"))
@@ -99,8 +99,8 @@ test "un equipo que aparece no cambia el destino de lo que se está usando" {
 test "PE-1: si el equipo se va, ni lo aceptado ni lo escrito pasan a otro" {
     let other = "{\"id\":\"b\",\"name\":\"otra\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"text\"]}"
     let t = open(devices("$PC,$other"))
-    t.tap("root/nav/home/page/body/main/side/files")
-    t.tap("root/nav/home/page/body/more/text")
+    t.tap("root/nav/home/page/body/scene/bfiles")
+    t.tap("root/nav/home/page/body/scene/btext")
     t.type_text("root/writer/text", "para arch-ale")
     hear(mut t, devices(other))
     assert t.text(HEAD) == "otra" && !t.has("root/writer") && t.app.state.draft.is_empty()
@@ -112,7 +112,7 @@ test "PE-1: si el equipo se va, ni lo aceptado ni lo escrito pasan a otro" {
 test "PE-2: pasar a otro equipo cierra lo que se escribía para el primero" {
     let other = "{\"id\":\"b\",\"name\":\"otra\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"text\"]}"
     let t = open(devices("$PC,$other"))
-    t.tap("root/nav/home/page/body/more/text")
+    t.tap("root/nav/home/page/body/scene/btext")
     t.type_text("root/writer/text", "para arch-ale")
     t.tap("root/nav/home/page/body/top/devices/pc")
     assert t.app.state.draft == "para arch-ale"
@@ -123,7 +123,7 @@ test "PE-2: pasar a otro equipo cierra lo que se escribía para el primero" {
 test "lo escrito espera a que el equipo vuelva, y no tapa el touchpad" {
     let pc = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"text\",\"input\"]}"
     let t = open(devices(pc))
-    t.tap("root/nav/home/page/body/more/text")
+    t.tap("root/nav/home/page/body/scene/btext")
     t.type_text("root/writer/text", "sigo acá")
     hear(mut t, devices(pc.replace("\"online\":true", "\"online\":false")))
     t.tap("root/writer/ok")
@@ -134,22 +134,89 @@ test "lo escrito espera a que el equipo vuelva, y no tapa el touchpad" {
     hear(mut t, devices(pc))
     t.tap("root/writer/ok")
     assert t.app.state.asks.len() == 1 && !t.has("root/writer")
-    t.tap("root/nav/home/page/body/more/text")
-    t.tap("root/nav/home/page/body/main/pad")
+    t.tap("root/nav/home/page/body/scene/btext")
+    t.tap("root/nav/home/page/body/pad")
     assert !t.has("root/writer")
 }
 
-test "la línea no se mueve si nadie la mira" {
+test "nada se mueve si nadie lo mira" {
     let t = open(devices(PC))
-    assert t.app.state.tempo() == .Some(83.0f32)
+    let full: Option<f32> = .Some(33.0)
+    assert t.app.state.tempo(false) == full && t.app.state.tempo(true) is .None
     t.tap("root/nav/home/page/body/permits")
-    assert t.has("root/nav/permits/page") && t.app.state.tempo() is .None
+    assert t.has("root/nav/permits/page") && t.app.state.tempo(false) is .None
+    t.back()
+    t.tap("root/nav/home/page/body/top/add")
+    assert t.has("root/nav/add/page/body/radar") && t.app.state.tempo(false) == full
     t.back()
     t.leave()
-    assert t.app.state.tempo() is .None
+    assert t.app.state.tempo(false) is .None
     t.come_back()
-    hear(mut t, devices(PC.replace("\"online\":true", "\"online\":false")))
-    assert t.app.state.tempo() is .None
+    t.app.state.prefs.motion = .Saver
+    assert t.app.state.tempo(false) is .None
+}
+
+test "lo que se manda y lo que llega cruza la escena, y suena" {
+    let t = open(devices(PC))
+    t.app.state.prefs.sound = true
+    t.tap("root/nav/home/page/body/scene/bping")
+    assert t.called("Aesy", "request").contains("\\\"ping\\\"") && t.app.state.flights.len() == 1 && !t.app.state.flights[0].incoming && t.prop("root/nav/home/page/body/scene/live", "art").contains("O")
+    hear(mut t, packet_event("pc", "ping", "{}"))
+    assert t.app.state.flights.len() == 2 && t.app.state.flights[1].incoming
+    // Lo de otro equipo no pasa por esta escena.
+    hear(mut t, packet_event("otro", "ping", "{}"))
+    assert t.app.state.flights.len() == 2
+    hear(mut t, "{\"event\":\"transfer\",\"no\":1,\"id\":\"pc\",\"name\":\"a\",\"incoming\":true,\"done\":1,\"total\":9,\"state\":\"active\"}")
+    assert t.called("Aesy", "request").contains("\\\"cue\\\":\\\"send\\\"")
+    t.leave()
+    assert t.app.state.flights.is_empty()
+}
+
+test "la carátula se pide una vez y se derrama al tocarla" {
+    let t = open(devices(PC))
+    let media = "root/nav/home/page/body/media"
+    hear(mut t, packet_event("pc", "mpris", "{\"player\":\"Radio\",\"title\":\"Tema\",\"isPlaying\":true,\"aesyArt\":\"${"ab".repeat(16)}\"}"))
+    assert t.has("$media/top/thumb/bars") && !t.has("$media/top/thumb/small")
+    let asked = [a.body.clone() for a in t.app.state.asks if a.what is .Picture]
+    assert asked.len() == 1 && asked[0].contains("\"of\":\"player\"")
+    // Una que nadie pidió no entra.
+    hear(mut t, "{\"event\":\"picture\",\"id\":\"pc\",\"of\":\"player\",\"key\":\"${"cd".repeat(16)}\",\"data\":\"AAAA\"}")
+    assert t.app.state.arts.is_empty()
+    hear(mut t, "{\"event\":\"picture\",\"id\":\"pc\",\"of\":\"player\",\"key\":\"${"ab".repeat(16)}\",\"data\":\"AAAA\"}")
+    assert t.has("$media/top/thumb/small") && t.app.state.asks.len() <= 1
+    t.tap("$media/top/thumb")
+    for _ in 0..12 { t.frame() }
+    assert t.has("$media/wide") && t.has("$media/ink") && t.has("$media/top/thumb/bars")
+    t.settle()
+    assert t.has("$media/wide") && !t.has("$media/ink")
+    t.tap("$media/top/thumb")
+    t.settle()
+    assert !t.has("$media/wide")
+}
+
+test "sonar se prende y se apaga desde los dos lados" {
+    let t = open(devices(PC))
+    let bead = "root/nav/home/page/body/scene/bring"
+    t.tap(bead)
+    assert t.called("Aesy", "request").contains("aesy.ring") || t.app.state.asks.any({ a => a.body.contains("aesy.ring") })
+    // Una PC con KDE Connect no sabe parar: se le pide lo único que entiende.
+    t.reply("Aesy", 200, "{\"ok\":false,\"why\":\"unsupported\"}")
+    assert t.app.state.asks.any({ a => a.body.contains("findmyphone") })
+    hear(mut t, "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.ringing\",\"body\":{\"on\":true}}}")
+    assert t.text("$bead/t") == "Parar"
+    hear(mut t, "{\"event\":\"ringing\",\"on\":true}")
+    t.tap("root/nav/home/page/body/ringing/stop")
+    assert !t.has("root/nav/home/page/body/ringing") && t.app.state.asks.any({ a => a.body == "{\"do\":\"hush\"}" })
+}
+
+test "agregar: los que contestan rodean a este teléfono y se emparejan al tocarlos" {
+    let new = "{\"id\":\"n\",\"name\":\"nueva\",\"kind\":\"laptop\",\"paired\":false,\"online\":true,\"allowed\":[]}"
+    let t = open(devices(PC))
+    t.tap("root/nav/home/page/body/top/add")
+    assert !t.has("root/nav/add/page/body/radar/en")
+    hear(mut t, devices("$PC,$new"))
+    t.tap("root/nav/add/page/body/radar/en")
+    assert t.app.state.pages.is_empty() && t.app.state.asks.any({ a => a.body == "{\"do\":\"pair\",\"id\":\"n\"}" })
 }
 
 test "el volumen se manda al soltar en el lugar donde quedó" {
@@ -164,7 +231,7 @@ test "el volumen se manda al soltar en el lugar donde quedó" {
 test "los ajustes vuelven como se guardaron y un archivo roto no molesta" {
     let theme = aesy.core.Theme { dark: false, colours: [i.to_u32() * 1000 for i in 0..16] }
     for paint in [Paint.Pc, .System, .Scheme("nord"), .Seed(0x9ccfd5)] {
-        let p = Prefs { paint: paint.clone(), motion: .Saver, language: "en", speed: 160, pc: .Some(theme.clone()) }
+        let p = Prefs { paint: paint.clone(), motion: .Saver, language: "en", speed: 160, sound: false, pc: .Some(theme.clone()) }
         assert Prefs.parse(p.encode()) == p
     }
     for junk in ["", "null", "[1]", "{\"paint\":7,\"speed\":-1,\"pc\":{\"colours\":[1]}}"] { assert Prefs.parse(junk) == Prefs {} }
@@ -177,7 +244,7 @@ test "la lista de música trae solo nombres: se pregunta qué suena" {
     assert asked.contains("requestNowPlaying") && asked.contains("Radio")
     // Una PC que repite la lista sin contestar no multiplica los pedidos.
     hear(mut t, packet_event("pc", "battery", "{\"currentCharge\":64,\"isCharging\":false}"))
-    t.tap("root/nav/home/page/body/more/ping")
+    t.tap("root/nav/home/page/body/scene/bping")
     let last = t.called("Aesy", "request")
     hear(mut t, "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"kdeconnect.mpris\",\"body\":{\"playerList\":[\"Radio\"]}}}")
     assert !last.contains("requestNowPlaying") && t.called("Aesy", "request") == last
@@ -199,4 +266,30 @@ test "todas las pantallas se dibujan en los dos idiomas" {
         t.tap("root/nav/apps/page/body/list/org.x")
         assert t.called("Aesy", "request") == argument("{\"do\":\"app\",\"package\":\"org.x\",\"on\":false}")
     }
+}
+
+test "quieta, un cuadro por latido, y en cada uno cambia solo lo que se mueve" {
+    let t = open(devices(PC))
+    hear(mut t, packet_event("pc", "battery", "{\"currentCharge\":100,\"isCharging\":true}"))
+    hear(mut t, packet_event("pc", "mpris", "{\"playerList\":[\"Aeri\"]}"))
+    hear(mut t, packet_event("pc", "mpris", "{\"player\":\"Aeri\",\"title\":\"x\",\"isPlaying\":true,\"pos\":1000,\"length\":397000}"))
+    t.wait(33.0)
+    t.settle()
+    let live = "root/nav/home/page/body/scene/live"
+    for _ in 0..20 {
+        let before = t.prop(live, "art")
+        t.wait(33.0)
+        assert !t.app.view.moving && t.prop(live, "art") != before
+    }
+    // Solo lo que entiende InkView.kt.
+    for c in t.prop(live, "art").chars() { let n: u32 = c; assert n == 32 || n == 45 || n == 46 || (n >= 48 && n <= 57) || "FESTMCLAZOR=".contains(std.text.from_scalar(n)) }
+    // Un contorno sin puntos enfrentados de a pares no se pinta: cada uno son dos números.
+    let contours: u64 = 0
+    for piece in std.text.split(t.prop(live, "art"), "Z") {
+        let from = std.num.max(piece.rfind("M") ?? 0, piece.rfind("C") ?? 0)
+        let numbers: u64 = 0
+        for c in piece[from..].chars() { let n: u32 = c; if n == 32 || n == 45 { numbers += 1 } }
+        if !piece.is_empty() && !piece[from..].contains(".") { contours += 1; assert numbers >= 8 && numbers % 4 == 0 }
+    }
+    assert contours >= 12
 }

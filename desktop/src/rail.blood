@@ -7,6 +7,8 @@ const STRIP: f32 = 66.0
 priv const STEP: f32 = 86.0
 priv const STEP_FLAT: f32 = 62.0
 priv const TOP: f32 = 74.0
+/// Lo que ocupa escondida.
+const SLIM: f32 = 14.0
 
 /// Los que van en la barra: los propios y el que se está mirando. Los que solo están cerca se ven en `Agregar`.
 fn State.shelf(s: State) -> Vec<aesy.model.Device> {
@@ -27,11 +29,12 @@ fn State.near(s: State) -> u64 {
 priv fn step_of(count: u64, long: f32, flat: bool) -> f32 {
     let usual = if flat { STEP_FLAT } else { STEP }
     if count == 0 { return usual }
-    std.num.min<f32>(usual, (long - (if flat { 150.0 } else { TOP + 150.0 })) / count.to_f32())
+    std.num.min<f32>(usual, (long - (if flat { 190.0 } else { TOP + 150.0 })) / count.to_f32())
 }
 
-/// `long`: el largo de la barra. `flat`: acostada arriba, en una ventana angosta.
-fn rail(s: State, k: Look, long: f32, flat: bool, mut v: ui.View<Msg>) {
+/// `long`: el largo de la barra. `edge`: dónde empieza el panel ahora. `open`: 1 a la vista, 0 escondida. `flat`:
+/// acostada arriba, en una ventana angosta.
+fn rail(s: State, k: Look, long: f32, edge: f32, open: f32, flat: bool, mut v: ui.View<Msg>) {
     let shelf = s.shelf()
     let step = step_of(shelf.len(), long, flat)
     let start: f32 = if flat { 8.0 } else { TOP }
@@ -46,26 +49,69 @@ fn rail(s: State, k: Look, long: f32, flat: bool, mut v: ui.View<Msg>) {
             if s.device() is .Some(d) { for i in 0..shelf.len() { if shelf[i].id == d.id { target = start + step * (i.to_f32() + 0.5) } } } else { half = 26.0 }
         }
     }
-    let deep: f32 = if flat { STRIP } else { RAIL }
-    let size = if flat { ui.Size { w: long, h: deep } } else { ui.Size { w: deep, h: long } }
+    let size = if flat { ui.Size { w: long, h: STRIP + 8.0 } } else { ui.Size { w: RAIL + 12.0, h: long } }
     v.stack("rail", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { v =>
         // La punta llega primero y la cola después: en el medio la gota está estirada.
         let (head, tail) = (v.spring("head", target, HEAD), v.spring("tail", target, TAIL))
         let half = v.spring("half", half, JELLY)
-        v.canvas("bay", size) { mut c, _ => paint_bay(mut c, deep, deep - (if flat { 6.0 } else { 8.0 }), head, tail, half, flat, k.low.with_alpha(k.sheet)) }
-        v.decorative()
-        if !flat { spot(mut v, "brand", 34.0, 48.0, deep, flat) { v => v.canvas("m", ui.Size { w: 48.0, h: 40.0 }) { mut c, _ => paint_mark(mut c, 48.0, 40.0, k) }; v.describe_image("Aesy") } }
-        for i in 0..shelf.len() { drop_of(s, shelf[i], k, start + step * (i.to_f32() + 0.5), deep, flat, mut v) }
         let near = s.near()
-        spot(mut v, "add", add, 48.0, deep, flat) { v => corner(mut v, "b", .Plus, if near > 0 { s.t("Agregar equipo. Hay $near cerca", "Add a device. $near nearby") } else { s.t("Agregar equipo", "Add a device") }, s.page is .Add, near, k, .Open(.Add)) }
-        spot(mut v, "settings", gear, 48.0, deep, flat) { v => corner(mut v, "b", .Gear, s.t("Ajustes", "Settings"), s.page is .Settings, 0, k, .Open(.Settings)) }
+        if open < 0.5 { handle(s, k, long, 1.0 - open * 2.0, near, flat, mut v) }
+        if open < 0.02 { return }
+        let gap = if flat { 6.0 } else { 8.0 }
+        if edge > gap + 24.0 { v.canvas("bay", size) { mut c, _ => paint_bay(mut c, edge, edge - gap, head, tail, half, flat, k.low.with_alpha(k.sheet)) } }
+        v.decorative()
+        let brand = if flat { gear - 50.0 } else { 34.0 }
+        spot(mut v, "brand", brand, 48.0, left_of(open, brand / long), flat) { v =>
+            tap(mut v, "m", s.t("Esconder la barra", "Hide the sidebar"), Skin { radius: 18.0, ..k.skin(k.ink.with_alpha(0.0), k.ink) }, ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }, .Rail) { v, near =>
+                v.canvas("i", ui.Size { w: 48.0, h: 40.0 }) { mut c, _ => paint_mark(mut c, 48.0, 40.0, near, flat, k) }
+            }
+        }
+        for i in 0..shelf.len() {
+            let at = start + step * (i.to_f32() + 0.5)
+            drop_of(s, shelf[i], k, at, left_of(open, at / long), flat, mut v)
+        }
+        spot(mut v, "add", add, 48.0, left_of(open, add / long), flat) { v => corner(mut v, "b", .Plus, if near > 0 { s.t("Agregar equipo. Hay $near cerca", "Add a device. $near nearby") } else { s.t("Agregar equipo", "Add a device") }, s.page is .Add, near, k, .Open(.Add)) }
+        spot(mut v, "settings", gear, 48.0, left_of(open, gear / long), flat) { v => corner(mut v, "b", .Gear, s.t("Ajustes", "Settings"), s.page is .Settings, 0, k, .Open(.Settings)) }
     }
 }
 
-/// Un lugar de `size` centrado en `at`, a lo largo de la barra.
-priv fn spot(mut v: ui.View<Msg>, key: str, at: f32, size: f32, deep: f32, flat: bool, body: |mut ui.View<Msg>| -> ()) {
-    if flat { place(mut v, key, std.num.max<f32>(at - size * 0.5, 0.0), 0.0, size, deep) { v => v.spacer("up", .Fixed(1.0), .Fixed((deep - 48.0) * 0.5 + 3.0)); body(mut v) } }
-    else { place(mut v, key, 2.0, std.num.max<f32>(at - size * 0.5, 0.0), deep, size) { v => body(mut v) } }
+/// Cuánto queda de lo que está en `at`, de 0 a 1 a lo largo. El panel se las traga de a una, empezando por el final.
+priv fn left_of(open: f32, at: f32) -> f32 { if open >= 1.0 { open } else { ui.clamp01(open * 1.6 - 0.6 * at) } }
+
+/// Lo que queda de la barra escondida: una gota que asoma del borde de la ventana y crece al acercarse.
+priv fn handle(s: State, k: Look, long: f32, out: f32, count: u64, flat: bool, mut v: ui.View<Msg>) {
+    let (wide, deep): (f32, f32) = (104.0, 34.0)
+    let at = long * 0.5
+    let (w, h) = if flat { (wide, deep) } else { (deep, wide) }
+    place(mut v, "handle", if flat { at - wide * 0.5 } else { 0.0 }, if flat { 0.0 } else { at - wide * 0.5 }, w, h) { v =>
+        tap(mut v, "b", s.t("Mostrar la barra", "Show the sidebar"), k.skin(k.ink.with_alpha(0.0), k.ink), ui.Box { w: .Fixed(w), h: .Fixed(h) }, .Rail) { v, near =>
+            v.canvas("i", ui.Size { w, h }) { mut c, _ =>
+                let deep = (11.0 + 9.0 * near + 1.2 * std.f32.sin(k.time * 1.7)) * out
+                if deep < 1.0 { return }
+                let ink = ui.Color.mix_srgb(k.tint, if count > 0 { k.dye(.Text).fill } else { k.primary }, ui.clamp01(near))
+                let mid = if flat { ui.canvas.Pt.new(w * 0.5, 0.0) } else { ui.canvas.Pt.new(0.0, h * 0.5) }
+                let half = 26.0 + 8.0 * near
+                paint_body(mut c, mid, if flat { half } else { deep }, if flat { deep } else { half }, 0.0, 0.5 + std.f32.abs(near), k.time, ink, ink)
+                let tip = deep * 0.55
+                let arm = 3.0 * ui.clamp01(near)
+                let mark = stroke(2.0, if near > 0.5 { k.surface } else { k.on_tint })
+                if flat { for side in [-arm, arm] { c.line(ui.canvas.Pt.new(mid.x + side, tip - arm * 0.5), ui.canvas.Pt.new(mid.x, tip + arm * 0.5), mark) } }
+                else { for side in [-arm, arm] { c.line(ui.canvas.Pt.new(tip - arm * 0.5, mid.y + side), ui.canvas.Pt.new(tip + arm * 0.5, mid.y), mark) } }
+            }
+        }
+    }
+}
+
+/// Un lugar de `size` centrado en `at`, a lo largo de la barra. `own`: cuánto queda de él; se encoge contra el borde.
+priv fn spot(mut v: ui.View<Msg>, key: str, at: f32, size: f32, own: f32, flat: bool, body: |mut ui.View<Msg>| -> ()) {
+    if own < 0.02 { return }
+    let start = std.num.max<f32>(at - size * 0.5, 0.0)
+    let small = v.style(ui.Style { scale: own, anchor_x: if flat { 0.5 } else { 0.0 }, anchor_y: if flat { 0.0 } else { 0.5 } })
+    if flat {
+        place(mut v, key, start, 0.0, size, STRIP) { v =>
+            v.col("own", ui.Box { style: small, w: .Fixed(size), h: .Fixed(STRIP), align: .Center }) { v => v.spacer("up", .Fixed(1.0), .Fixed((STRIP - 48.0) * 0.5 + 3.0)); body(mut v) }
+        }
+    } else { place(mut v, key, 2.0, start, RAIL, size) { v => v.col("own", ui.Box { style: small, w: .Fixed(RAIL), h: .Fixed(size), align: .Center }) { v => body(mut v) } } }
 }
 
 priv fn corner(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, label: str, on: bool, count: u64, k: Look, move msg: Msg) {
@@ -83,11 +129,11 @@ priv fn corner(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, label: str,
     }
 }
 
-priv fn drop_of(s: State, d: aesy.model.Device, k: Look, at: f32, deep: f32, flat: bool, mut v: ui.View<Msg>) {
+priv fn drop_of(s: State, d: aesy.model.Device, k: Look, at: f32, own: f32, flat: bool, mut v: ui.View<Msg>) {
     let linked = d.online && d.paired
     let on = s.page is .Device && s.device() is .Some(c) && c.id == d.id
     let tall: f32 = if flat { 48.0 } else { 74.0 }
-    spot(mut v, "d${d.id}", at, tall, deep, flat) { v =>
+    spot(mut v, "d${d.id}", at, tall, own, flat) { v =>
         let clear = k.ink.with_alpha(0.0)
         tap(mut v, "b", "${d.name}, ${device_state(s, d)}", Skin { radius: 22.0, ..k.skin(clear, k.ink) }, ui.Box { w: .Fixed(if flat { 48.0 } else { 80.0 }), h: .Fixed(tall), align: .Center, justify: .Center }, .Pick(d.id.clone())) { v, near =>
             v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { v =>
@@ -108,12 +154,22 @@ priv fn drop_of(s: State, d: aesy.model.Device, k: Look, at: f32, deep: f32, fla
     }
 }
 
-/// La marca: dos gotas que se buscan y se tocan.
-priv fn paint_mark(mut c: ui.canvas.Ctx, w: f32, h: f32, k: Look) {
-    let close = 0.5 + 0.5 * std.f32.sin(k.time * 0.8)
-    let far = mix(13.0, 8.4, close)
+/// La marca: dos gotas que se buscan y se tocan. Al acercarse son una, con la flecha de esconder la barra.
+priv fn paint_mark(mut c: ui.canvas.Ctx, w: f32, h: f32, near: f32, flat: bool, k: Look) {
+    let near = ui.clamp01(near)
+    let close = mix(0.5 + 0.5 * std.f32.sin(k.time * 0.8), 1.0, near)
+    let far = mix(mix(13.0, 8.4, close), 5.0, near)
     let (a, b) = (ui.canvas.Pt.new(w * 0.5 - far, h * 0.5), ui.canvas.Pt.new(w * 0.5 + far, h * 0.5))
-    paint_neck_between(mut c, a, 9.0, b, 9.0, mix(1.6, 11.0, close), ui.Color.mix_srgb(k.primary, k.dye(.Good).fill, 0.5))
-    c.line(a, ui.canvas.Pt.new(a.x + 0.1, a.y), stroke(18.0, k.primary))
-    c.line(b, ui.canvas.Pt.new(b.x + 0.1, b.y), stroke(18.0, k.dye(.Good).fill))
+    let (left, right) = (k.primary, ui.Color.mix_srgb(k.dye(.Good).fill, k.primary, near))
+    let thick = 18.0 + 6.0 * near
+    paint_neck_between(mut c, a, thick * 0.5, b, thick * 0.5, mix(1.6, thick * 0.6, close), ui.Color.mix_srgb(left, right, 0.5))
+    c.line(a, ui.canvas.Pt.new(a.x + 0.1, a.y), stroke(thick, left))
+    c.line(b, ui.canvas.Pt.new(b.x + 0.1, b.y), stroke(thick, right))
+    if near < 0.1 { return }
+    let (arm, mark) = (4.0 * near, stroke(2.2, k.surface.with_alpha(near)))
+    let (x, y) = (w * 0.5, h * 0.5)
+    for side in [-arm, arm] {
+        if flat { c.line(ui.canvas.Pt.new(x + side, y + arm * 0.5), ui.canvas.Pt.new(x, y - arm * 0.5), mark) }
+        else { c.line(ui.canvas.Pt.new(x + arm * 0.5, y + side), ui.canvas.Pt.new(x - arm * 0.5, y), mark) }
+    }
 }

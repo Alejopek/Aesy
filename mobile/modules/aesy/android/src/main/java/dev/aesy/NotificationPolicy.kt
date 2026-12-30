@@ -45,7 +45,10 @@ data class NotificationPayload(
     val badgeKey: String? = null,
     val photoKey: String? = null,
     val pictureKey: String? = null,
-)
+) {
+    /** Sin texto, la PC muestra `ticker`. */
+    val shown get() = text.ifEmpty { ticker }
+}
 
 data class NotificationPostResult(
     val payload: NotificationPayload?,
@@ -103,11 +106,11 @@ class NotificationPolicy(
         )
         if (old != null) {
             val previous = old.payload
-            val same = previous.title == payload.title && previous.text == payload.text && previous.replyId == replyId
-            val imagesChanged = previous.badgeKey != payload.badgeKey || previous.photoKey != payload.photoKey || previous.pictureKey != payload.pictureKey
+            val same = previous.title == payload.title && previous.shown == payload.shown && previous.replyId == replyId
+            val quiet = previous.badgeKey != payload.badgeKey || previous.photoKey != payload.photoKey || previous.pictureKey != payload.pictureKey || previous.clearable != payload.clearable
             old.payload = payload
             old.conversation = input.conversation
-            if (same && !imagesChanged) return NotificationPostResult(null, emptyMap())
+            if (same && !quiet) return NotificationPostResult(null, emptyMap())
             if (same) return NotificationPostResult(payload.copy(silent = true), emptyMap())
         }
         // Al final: el que cambió es el más nuevo.
@@ -136,8 +139,8 @@ class NotificationPolicy(
         // Los más nuevos que entren: la tanda entera se arma antes de salir y no puede pasar lo que admite una conexión.
         var room = SYNC_BYTES
         return current().asReversed().takeWhile { n ->
-            // El título y el texto viajan dos veces: también adentro de `ticker`.
-            room -= 2 * (encoded(n.title) + encoded(n.text)) + encoded(n.key) + encoded(n.appName) +
+            // `core` escribe dos veces lo que se muestra: también adentro de `ticker`.
+            room -= 2 * (encoded(n.title) + encoded(n.shown)) + encoded(n.key) + encoded(n.appName) +
                 n.actions.sumOf(::encoded) + (n.badgeKey?.let(::encoded) ?: 0) +
                 (n.photoKey?.let(::encoded) ?: 0) + (n.pictureKey?.let(::encoded) ?: 0) + NOTICE_BYTES
             room >= 0

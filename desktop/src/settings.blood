@@ -8,7 +8,23 @@ fn adding(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
     let none = close.is_empty()
     head(mut v, if none { s.t("Buscando equipos", "Looking for devices") } else { s.t("Agregar un equipo", "Add a device") }, if none { s.t("Abrí Aesy o KDE Connect en el teléfono, en la misma red Wi-Fi.", "Open Aesy or KDE Connect on the phone, on the same Wi-Fi network.") } else { s.t("Estos están cerca. Tocá uno para emparejarlo.", "These are nearby. Pick one to pair.") }, k)
     pond(s, close, k, w, mut v)
+    if s.model.tailnet is .Some(peers) { tailnet(s, peers, k, mut v) }
     address(s, k, mut v)
+}
+
+/// Los equipos de la persona fuera de esta red. No hay nada que tocar: el daemon los llama solo, y aparecen en el estanque.
+priv fn tailnet(s: State, peers: Vec<aesy.model.Peer>, k: Look, mut v: ui.View<Msg>) {
+    card(mut v, "tailnet", "Tailscale", k) { v =>
+        write(mut v, "why", if peers.is_empty() { s.t("Está encendido, pero en tu red no hay otro equipo tuyo.", "It is on, but there is no other device of yours on your network.") } else { s.t("Tus equipos, estén donde estén. Con Aesy abierto en el otro, se unen solos.", "Your devices, wherever they are. With Aesy open on the other one, they connect by themselves.") }, 13.0, PLAIN, k.ink)
+        for p in peers {
+            v.row("p${p.ip}", ui.Box { gap: 10.0, align: .Center }) { v =>
+                badge(mut v, "i", if p.kind == "phone" { .Phone } else { .Computer }, 34.0, if p.online { k.tint } else { k.low }, if p.online { k.on_tint } else { k.soft }, if p.online { k.time } else { 0.0 })
+                write(mut v, "n", p.name, 13.5, MEDIUM, if p.online { k.ink } else { k.soft })
+                v.space()
+                write(mut v, "s", if p.online { p.ip } else { s.t("Sin conexión", "Offline") }, 12.5, PLAIN, k.soft)
+            }
+        }
+    }
 }
 
 /// El estanque: esta PC en el medio, ondas que salen a buscar y los que aparecen flotando alrededor.
@@ -194,6 +210,11 @@ fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
         write(mut v, "a", s.t("Portapapeles: desde Android 10, una app en segundo plano no puede leerlo. Para mandar lo que copiaste en el teléfono, usá el mosaico de ajustes rápidos o el botón de la notificación de Aesy.", "Clipboard: since Android 10 a background app cannot read it. To send what you copied on the phone, use the quick settings tile or the button in Aesy's notification."), 13.0, PLAIN, k.ink)
         write(mut v, "b", s.t("Códigos: desde Android 15, el sistema oculta los códigos de un solo uso en las notificaciones. Acá llegan ocultos, a propósito.", "Codes: since Android 15 the system hides one-time codes in notifications. They arrive hidden here, on purpose."), 13.0, PLAIN, k.ink)
     }
-    write(mut v, "about", s.t("Aesy es experimental, nadie la auditó y depende de un compilador en desarrollo. GPL-3.0-or-later.", "Aesy is experimental, unaudited and depends on a compiler still in development. GPL-3.0-or-later."), 12.0, PLAIN, k.soft)
+    card(mut v, "about", s.t("Acerca de Aesy", "About Aesy"), k) { v =>
+        write(mut v, "version", s.t("Versión ${aesy.core.RELEASE}", "Version ${aesy.core.RELEASE}"), 13.5, MEDIUM, k.ink)
+        write(mut v, "what", s.t("Une esta PC con tu teléfono directo, por tu propia red. No usa cuentas ni servidores, y no manda estadísticas.", "Links this PC and your phone directly, over your own network. No accounts, no servers and no statistics."), 13.0, PLAIN, k.ink)
+        write(mut v, "how", s.t("Escrita en Blood. Habla el protocolo de KDE Connect, con código propio.", "Written in Blood. It speaks KDE Connect's protocol, with its own code."), 13.0, PLAIN, k.soft)
+        write(mut v, "care", s.t("Es experimental, nadie la auditó y depende de un compilador en desarrollo. Software libre, GPL-3.0-or-later.", "It is experimental, unaudited and depends on a compiler still in development. Free software, GPL-3.0-or-later."), 13.0, PLAIN, k.soft)
+    }
 }
 

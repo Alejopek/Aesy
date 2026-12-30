@@ -63,12 +63,18 @@ priv const MAX_PLAYERS: u64 = 32
 @derive(Eq, Show)
 pub enum News { Blocked { id: str, feature: str }, Pairing { id: str, how: str }, Reply { id: str, notice: str }, Theme(aesy.core.Theme), Players { id: str, fresh: Vec<str> } }
 
+/// Un equipo de la misma persona en su red de Tailscale.
+@derive(Eq, Show)
+pub struct Peer { pub name: str, pub kind: str, pub ip: str, pub online: bool }
+
 @derive(Eq, Show)
 pub struct Model {
     pub ready: bool = false
     pub devices: Vec<Device> = []
     pub hosts: Vec<str> = []
     pub transfers: Vec<Transfer> = []
+    /// `.None`: la PC no tiene Tailscale, o está apagado.
+    pub tailnet: Option<Vec<Peer>> = .None
 }
 
 pub fn Model.at(m: Model, id: str) -> Option<u64> {
@@ -99,6 +105,15 @@ pub fn Model.apply(mut m: Model, e: std.json.Value, now: u64) -> Option<News> {
     match aesy.core.text(e, "event")? {
         "devices" => m.put_devices(e.get_view("devices")?),
         "hosts" => m.hosts = aesy.core.strings(e, "hosts"),
+        "tailnet" => {
+            let peers: Vec<Peer> = []
+            let list = e.get_view("peers")?
+            for i in 0..list.len() {
+                let p = list.at_view(i)?
+                peers.push(Peer { name: aesy.core.text(p, "name")?, kind: aesy.core.text(p, "kind") ?? "", ip: aesy.core.text(p, "ip")?, online: aesy.core.yes(p, "online") })
+            }
+            m.tailnet = if aesy.core.yes(e, "on") { .Some(peers) } else { .None }
+        }
         "transfer" => m.put_transfer(e, now),
         "packet" => {
             let packet = e.get_view("packet")?

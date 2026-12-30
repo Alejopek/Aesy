@@ -1,6 +1,8 @@
 package dev.aesy
 
 import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.graphics.Color
 import android.os.SystemClock
 import android.view.Choreographer
@@ -173,14 +175,21 @@ class AesyTouchpad(context: Context, appContext: AppContext) : ExpoView(context,
     }
 
     // Otra pantalla encima desmonta la vista y después la vuelve a montar.
+    /** Sin esto el Wi-Fi del teléfono duerme entre paquetes y el puntero llega a los saltos. Gasta: solo mientras se usa. */
+    private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+        ?.createWifiLock(if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Aesy:Touchpad")
+        ?.apply { setReferenceCounted(false) }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        wifi?.acquire()
         sender = TouchpadPacketQueue { id, body ->
             AesyService.active?.sendPacket(id, JsonObj().put("type", "kdeconnect.mousepad.request").put("body", Json.parseObj(body) ?: JsonObj()))
         }
     }
 
     override fun onDetachedFromWindow() {
+        wifi?.release()
         gestures.cancel()
         consumeActions()
         Choreographer.getInstance().removeFrameCallback(frame)

@@ -6,7 +6,7 @@ Registro honesto, actualizado al cerrar cada etapa. Versión: 0.0.26.
 
 ### El veredicto, corto
 
-Blood **sirvió** para una aplicación real de red, con daemon, interfaz de escritorio y app de Android, y el 65 %
+Blood **sirvió** para una aplicación real de red, con daemon, interfaz de escritorio y app de Android, y el 67 %
 del código propio está en Blood. Lo mejor fue `core/`: el mismo código decide en la PC y en el teléfono, sin
 tocar un socket. Lo peor son los bordes: lo que `std`, `pkg/ui` y Blood Native todavía no cubren obliga a
 escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de lo que enseñan.
@@ -21,6 +21,9 @@ escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de l
 - **Los programas son chicos y quietos.** El daemon pesa 1,3 MB, usa 12 MB de memoria y no gasta CPU en reposo.
 - **`verify.property` y `--fuzz` en el compilador.** Los parsers de red se probaron con entradas al azar sin
   sumar ninguna herramienta.
+- **Lanzar programas y no esperarlos.** `spawn_io` da un hijo lineal: el compilador no deja olvidarse de cerrarlo. La
+  ventana habla con `adb` y `scrcpy` sin un hilo aparte.
+- **Leer formatos binarios.** Las tablas de una fuente TrueType, con sus ligaduras, salieron andando a la primera.
 - **`blood check` en menos de un segundo** y mensajes que dicen el arreglo. Escribir de a poco funciona.
 - **Probar la interfaz sin pantalla.** `native.Test` y `ui` dejan tocar, escribir y leer lo dibujado en
   milisegundos. La vista previa web de Blood Native mostró un error que las pruebas no podían ver: suponíamos
@@ -45,6 +48,14 @@ escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de l
 - **`pkg/ui` en Linux:** no recibe archivos arrastrados (shim de 448 líneas), pide cuadros sin parar si se usa
   `sh.frame()`, admite 256 trazos por lienzo, y no tiene lector de pantalla ni método de entrada. Las dos
   últimas son una falta de accesibilidad que Aesy hereda.
+- **Más bordes de `pkg/ui` en Linux.** No dibuja emojis: hubo que leer la fuente a mano (240 líneas de Blood). No
+  ofrece ventana transparente: hizo falta un shim. Un lienzo que se pasa de 128 triángulos o 256 trazos pierde piezas
+  **sin avisar**, así que hay una prueba que cuenta. No se puede correr un nodo de lugar al dibujarlo, solo escalarlo.
+- **Blood Native: el SVG no tiene recorte ni gradientes**, y los resortes no avanzan en las pruebas con `t.wait`, solo con
+  `t.frame()`.
+- **`?? return {` se lee como «devolvé este bloque».** `match x ?? return { … }` da un error en otro renglón, y arrastra
+  diez más en otros archivos. Se separa en dos líneas.
+- **No hay forma cómoda de recorrer un objeto JSON** cuyas claves no se conocen.
 - **No hay nadie a quien preguntarle.** Ningún modelo conoce el lenguaje: todo sale de `blood guide`, `blood map`
   y leer la fuente. Alcanza, pero se paga en cada función nueva.
 
@@ -63,14 +74,14 @@ Líneas con contenido, sin pruebas, sin lo generado y sin los programas de prueb
 
 | Parte | Blood | Otro |
 |---|---:|---:|
-| `core/`, `model/`, `theme/` | 2866 | 0 |
-| `daemon/`, `cli/` | 1974 | 0 |
-| `linux/` | 3504 | 0 |
-| `desktop/` | 1429 | 0 |
-| `native/` | 255 | 1755 C |
-| `mobile/src`, `mobile/bridge` | 1672 | 33 Java |
-| `mobile/modules` | 0 | 4583 Kotlin |
-| **Total** | **11700 (65 %)** | **6371** |
+| `core/`, `model/`, `theme/`, `sound/` | 3267 | 0 |
+| `daemon/`, `cli/` | 2407 | 0 |
+| `linux/` | 4095 | 0 |
+| `desktop/` | 2994 | 0 |
+| `native/` | 259 | 1770 C |
+| `mobile/src`, `mobile/bridge` | 2145 | 33 Java |
+| `mobile/modules` | 0 | 5613 Kotlin |
+| **Total** | **15167 (67 %)** | **7416** |
 
 Casi todo lo que no es Blood está en Android: servicio, TLS, avisos, archivos y sesiones multimedia.
 
@@ -84,13 +95,16 @@ con la PC en 2,4 GHz.
 | CPU del daemon en reposo < 0,5 % | 0,000 % en 30 s, unido a otro | Sí |
 | Memoria del daemon < 40 MB | 11,8 MB; 12,5 MB después de 120 archivos | Sí |
 | Ventana oculta: 0 cuadros | 0 | Sí |
-| Ventana visible sin perder cuadros | 60 por segundo enviando; en reposo 1,3 % de CPU | Sí |
+| Ventana visible sin perder cuadros | 60 por segundo enviando. Con todo en movimiento, 4,5 % de un núcleo; en «Ahorro», 0,1 % | Sí |
 | Entrada remota p95 < 20 ms | 0,21 ms, sin Wi-Fi ni pantalla en el medio | Falta el teléfono |
 | Transferencia >= 80 % de iperf3 | 99, 98 y 97 % en enlaces virtuales de 100, 400 y 800 Mbit/s con 4 ms de ida y vuelta. Redmi: 84 a 104 Mbit/s de ida y 83 a 95 de vuelta, contra 92 a 102 de TCP pelado | Sí |
 | Reconexión < 3 s | 40 ms si el otro reinicia, 680 ms si se corta la red. Redmi: 74 a 321 ms al reiniciar la PC, 20 de 20 | Falta cortar el Wi-Fi del teléfono |
 | Resistencia, 8 h | RESISTENCIA | |
 
-La ventana usa 68 a 70 MB, contra 161 de la prueba B.
+La ventana usa 48 a 69 MB (PSS), contra 161 de la prueba B, y abre en 142 ms. El daemon, 3 a 7 MB; `kdeconnectd` en la
+misma PC, 21 MB.
+
+Una noche con el Redmi por Wi-Fi: 2 h 50 min sin perderlo, 10 a 12 MB y 0,02 % de CPU.
 
 ## Fase 0
 

@@ -14,6 +14,9 @@ fn draw_pages(s: State, k: Look, mut v: native.View<Msg>) {
     if s.pages.contains(.Settings) {
         v.screen("settings", page(s.t("Ajustes", "Settings"), k)) { v => v.on_back(.Back); draw_settings(s, k, mut v) }
     }
+    if s.pages.contains(.Add) {
+        v.screen("add", page(s.t("Agregar un equipo", "Add a device"), k)) { v => v.on_back(.Back); draw_add(s, k, mut v) }
+    }
     if s.pages.contains(.Apps) {
         v.screen("apps", page(s.t("Avisos por app", "Notifications by app"), k)) { v => v.on_back(.Back); draw_apps(s, k, mut v) }
     }
@@ -112,6 +115,60 @@ priv fn draw_permits(s: State, k: Look, mut v: native.View<Msg>) {
     }
 }
 
+// Agregar un equipo
+
+priv const RADAR: f32 = 268.0
+
+/// Este teléfono en el medio, anunciándose. Los que contestan aparecen alrededor, y con tocarlos se emparejan.
+priv fn draw_radar(s: State, found: Vec<aesy.model.Device>, k: Look, w: f32, mut v: native.View<Msg>) {
+    let (x, y) = (w * 0.5, RADAR * 0.5)
+    let time = s.clock(v)
+    v.col("radar", native.Style { height: RADAR, width: w }) { v =>
+        let places = [{
+            let up = v.spring_from("up${found[i].id}", 0.0, 1.0, JELLY)
+            // Cada uno en su lado: repartidos, y a lo ancho, que es donde hay lugar.
+            let a = TAU * (i.to_f32() / std.num.max(found.len(), 3).to_f32() - 0.08) + 0.05 * std.f32.sin(time * 0.6 + i.to_f32())
+            (x + (w * 0.5 - 50.0) * std.f32.cos(a) * up, y + (RADAR * 0.5 - 50.0) * std.f32.sin(a) * up, up)
+        } for i in 0..found.len()]
+        let c = Ink {}
+        for i in 0u64..3 {
+            let t = time * 0.28 + i.to_f32() / 3.0
+            let t = t - std.f32.floor(t)
+            c.ring(x, y, mix(30.0, RADAR * 0.5 - 3.0, t), k.primary.fade(0.6 * (1.0 - t)), 3.0 * (1.0 - t) + 0.6)
+        }
+        for p in places { c.fill(ribbon([Knot { x, y, half: 1.3 }, Knot { x: p.0, y: p.1, half: 1.3 }]), k.line) }
+        c.fill(body_path(x, y, 25.0, 41.0, 0.0, 1.2, time), k.tint)
+        for i in 0..places.len() { let p = places[i]; c.fill(body_path(p.0, p.1, 34.0 * unit(p.2) + 1.0, 26.0 * unit(p.2) + 1.0, 0.0, 1.0, time + i.to_f32()), k.primary) }
+        c.icon(.Phone, 22.0, k.on_tint, Spot { x, y })
+        c.show(mut v, "waves", w, RADAR, native.Style { position: .Absolute, left: 0.0, top: 0.0 })
+        for i in 0..places.len() {
+            let (d, p) = (found[i].clone(), places[i])
+            v.col("e${d.id}", native.Style { position: .Absolute, left: p.0 - 50.0, top: p.1 - 26.0, width: 100.0, height: 76.0, align: .Center, gap: 6.0, opacity: unit(p.2) }) { v =>
+                v.on_press(.Pair(d.id.clone()))
+                v.label(s.t("Emparejar con ${d.name}", "Pair with ${d.name}"))
+                v.role(.Button)
+                v.col("c", native.Style { height: 52.0, justify: .Center }) { v => draw_icon(mut v, "i", device_icon(d), 24.0, k.on_primary) }
+                v.lines("n", d.name, 1, native.Style { color: k.ink, font_size: 13.0, line_height: 17.0, weight: .Medium, text_align: .Center })
+            }
+        }
+    }
+}
+
+priv fn draw_add(s: State, k: Look, mut v: native.View<Msg>) {
+    let w = v.env.width - v.env.left - v.env.right - SIDE * 2.0
+    // Más de estos no entran alrededor sin taparse. Al emparejar uno, aparece el siguiente.
+    let found = [d.clone() for d in s.model.devices if d.online && !d.paired]
+    found.truncate(6)
+    draw_sheet(mut v, k) { v =>
+        draw_radar(s, found, k, w, mut v)
+        v.text("lead", if found.is_empty() { s.t("Buscando en esta red. Abrí Aesy o KDE Connect en el otro equipo.", "Looking on this network. Open Aesy or KDE Connect on the other device.") } else { s.t("Tocá uno para emparejarlo. Los dos van a mostrar el mismo código.", "Tap one to pair it. Both will show the same code.") }, native.Style { text_align: .Center, ..body_type(k.soft) })
+        draw_address(s, k, mut v)
+        card(mut v, "tailscale", s.t("Fuera de casa, con Tailscale", "Away from home, with Tailscale"), k) { v =>
+            v.text("d", s.t("Con Tailscale en los dos equipos, usá “Conectar por IP” con la dirección 100.x de la PC. Una PC con Aesy también busca sola a este teléfono en tu red de Tailscale.", "With Tailscale on both devices, use “Connect by IP” with the PC's 100.x address. A PC running Aesy also looks for this phone on your Tailscale network by itself."), body_type(k.soft))
+        }
+    }
+}
+
 // Ajustes
 
 priv fn choice(mut v: native.View<Msg>, key: str, label: str, on: bool, k: Look, msg: Msg) {
@@ -176,10 +233,14 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
                 choice(mut v, "still", s.t("Quieto", "Still"), s.prefs.motion is .Still, k, .Motion(.Still))
             }
             v.text("d", match s.prefs.motion {
-                .Full => s.t("La línea late mientras mirás la app.", "The line beats while you look at the app."),
-                .Saver => s.t("Sin latido. Las transiciones siguen.", "No beat. Transitions stay."),
-                .Still => s.t("Sin latido ni ondas.", "No beat and no waves."),
+                .Full => s.t("Todo está vivo mientras mirás la app.", "Everything is alive while you look at the app."),
+                .Saver => s.t("Se mueve solo cuando pasa algo.", "Things move only when something happens."),
+                .Still => s.t("Sin gotas ni ondas.", "No drops and no waves."),
             }, small_type(k.soft))
+        }
+        card(mut v, "sound", s.t("Sonido y música", "Sound and music"), k) { v =>
+            draw_toggle(mut v, s, "cues", s.t("Sonidos de Aesy", "Aesy's sounds"), s.t("Uno distinto para cada cosa. Con el teléfono en silencio no suenan.", "A different one for each thing. They stay quiet when the phone is muted."), s.prefs.sound, k, .Sound(!s.prefs.sound))
+            draw_toggle(mut v, s, "remote", s.t("La música de la PC en este teléfono", "The PC's music on this phone"), s.t("Lo que suena allá se ve y se maneja desde los avisos y la pantalla bloqueada.", "What plays there shows up, with controls, in the notifications and on the lock screen."), s.status.remote_media, k, .RemoteMedia(!s.status.remote_media))
         }
         card(mut v, "speed", s.t("Velocidad del mouse", "Mouse speed"), k) { v =>
             v.row("m", WRAP) { v =>
@@ -200,7 +261,12 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
             v.text("a", s.t("Portapapeles: desde Android 10, una app en segundo plano no puede leerlo. Con Aesy abierta, lo que copiás se manda solo. Con Aesy cerrada, usá el mosaico “Enviar portapapeles” de los ajustes rápidos o el botón de su notificación.", "Clipboard: since Android 10 a background app cannot read it. With Aesy open, what you copy is sent by itself. With Aesy closed, use the “Send clipboard” quick settings tile or the button in its notification."), body_type(k.ink))
             v.text("b", s.t("Códigos: desde Android 15, el sistema oculta los códigos de un solo uso en los avisos. A la PC llegan ocultos, a propósito.", "Codes: since Android 15 the system hides one-time codes in notifications. They reach the PC hidden, on purpose."), body_type(k.ink))
         }
-        v.text("about", s.t("Aesy es experimental, nadie la auditó y depende de un compilador en desarrollo. GPL-3.0-or-later.", "Aesy is experimental, unaudited and depends on a compiler still in development. GPL-3.0-or-later."), small_type(k.soft))
+        card(mut v, "about", s.t("Acerca de Aesy", "About Aesy"), k) { v =>
+            v.text("version", s.t("Versión ${aesy.core.RELEASE}", "Version ${aesy.core.RELEASE}"), native.Style { weight: .Medium, ..body_type(k.ink) })
+            v.text("what", s.t("Une este teléfono con tu PC directo, por tu propia red. No usa cuentas ni servidores, y no manda estadísticas.", "Links this phone and your PC directly, over your own network. No accounts, no servers and no statistics."), body_type(k.ink))
+            v.text("how", s.t("Escrita en Blood. Habla el protocolo de KDE Connect, con código propio.", "Written in Blood. It speaks KDE Connect's protocol, with its own code."), body_type(k.soft))
+            v.text("care", s.t("Es experimental, nadie la auditó y depende de un compilador en desarrollo. Software libre, GPL-3.0-or-later.", "It is experimental, unaudited and depends on a compiler still in development. Free software, GPL-3.0-or-later."), body_type(k.soft))
+        }
     }
 }
 

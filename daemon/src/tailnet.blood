@@ -1,0 +1,94 @@
+namespace aesy.daemon
+
+// Los equipos de la persona en su red de Tailscale. El anuncio general no cruza una VPN: a esos se les manda de a uno, y
+// así el teléfono se une igual desde cualquier lado. A `tailscaled` solo se le pregunta; nunca se le cambia nada.
+
+priv const TAILNET_MS: u64 = 10000
+/// Sin Tailscale no hay a quién preguntarle.
+priv const NO_TAILNET_MS: u64 = 60000
+priv const MAX_STATUS: u64 = 1048576
+priv const MAX_PEERS: u64 = 24
+
+@derive(Eq, Show)
+struct Peer { name: str, kind: str, ip: std.sys.Ipv4Addr, online: bool }
+
+/// La respuesta de `/localapi/v0/status`. `.None` si Tailscale está apagado o no se entiende. Solo los de la misma persona:
+/// en una red compartida, los demás no tienen por qué enterarse de que acá hay un Aesy.
+fn tailnet_answer(b: [u8]) -> Option<Vec<Peer>> {
+    let text = b.to_str() ?? return .None
+    let cut = text.find("\r\n\r\n") ?? return .None
+    if !text.starts_with("HTTP/1.0 200 ") && !text.starts_with("HTTP/1.1 200 ") { return .None }
+    let root = aesy.core.parse_json(b[cut + 4..], MAX_STATUS) ?? return .None
+    if aesy.core.text(root, "BackendState") != .Some("Running") { return .None }
+    let me = aesy.core.count(root.get_view("Self") ?? return .None, "UserID") ?? return .None
+    let out: Vec<Peer> = []
+    // Los pares vienen en un objeto, con su clave pública de nombre.
+    if root.get_view("Peer") is .Some(peers) && peers is .Object { values, .. } {
+        for i in 0..values.len() {
+            if out.len() == MAX_PEERS { break }
+            let p = values.get(i)
+            if aesy.core.count(p, "UserID") != .Some(me) { continue }
+            for text in aesy.core.strings(p, "TailscaleIPs") {
+                if (try std.sys.Ipv4Addr.parse(text)) is .Ok(ip) {
+                    let kind = match aesy.core.text(p, "OS") ?? "" { "android" | "iOS" => "phone", _ => "desktop" }
+                    out.push(Peer { name: aesy.core.clean_line(aesy.core.text(p, "HostName") ?? "", 32), kind, ip, online: aesy.core.yes(p, "Online") })
+                    break
+                }
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Solo cuando sirve: falta alguien, o hay una ventana que lo puede mostrar.
+fn Daemon.ask_tailnet(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    if at.mono < d.desk.tail_at { return }
+    d.drop_tail()
+    let watched = false
+    for i in 0..d.clients.len_linear() { if d.clients[i].watching { watched = true } }
+    if !watched && d.missing_since is .None { return }
+    d.desk.tail_at = at.mono + NO_TAILNET_MS
+    let path = std.sys.Env.var("AESY_TAILSCALE") ?? "/run/tailscale/tailscaled.sock"
+    try {
+        d.desk.tail_wire.push_linear(d.plug(path, TAIL)?)
+        // Con 1.0 cierra al terminar y no la manda en pedazos. El nombre es el que exige `tailscaled`.
+        d.desk.tail_wire[0].push(std.bytes.of_str("GET /localapi/v0/status HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n"))?
+        d.desk.tail_wire[0].flush(mut d.poller)?
+        d.desk.tail_at = at.mono + TAILNET_MS
+    } catch { _ => { d.drop_tail(); d.know_tailnet(.None) } }
+}
+
+priv fn Daemon.drop_tail(mut d: Daemon) needs { World } {
+    d.desk.tail_text.clear()
+    let wire = d.desk.tail_wire.pop_linear() ?? return
+    wire.free(mut d.poller)
+}
+
+fn Daemon.tail_ready(mut d: Daemon) needs { World } {
+    let open: Option<()> = try d.desk.tail_wire[0].receive(mut d.desk.tail_text)
+    let more = open is .Some(_)
+    if more && d.desk.tail_text.len() <= MAX_STATUS { return }
+    let found: Option<Vec<Peer>> = if more { .None } else { tailnet_answer(d.desk.tail_text) }
+    d.drop_tail()
+    d.know_tailnet(found)
+}
+
+priv fn Daemon.know_tailnet(mut d: Daemon, move found: Option<Vec<Peer>>) needs { World } {
+    if found == d.desk.tailnet { return }
+    d.desk.tailnet = move found
+    d.publish(d.tailnet_line())
+    // Se acaba de encender alguno: puede ser el que falta, o uno nuevo.
+    d.announce_at = 0
+}
+
+fn Daemon.tailnet_line(d: Daemon) -> Vec<u8> {
+    line { mut w =>
+        w.field_str("event", "tailnet")
+        w.field_bool("on", d.desk.tailnet is .Some(_))
+        w.field_array("peers", { mut a =>
+            if d.desk.tailnet is .Some(peers) {
+                for p in peers { a.object { mut o => o.field_str("name", p.name); o.field_str("kind", p.kind); o.field_str("ip", p.ip.text()); o.field_bool("online", p.online) } }
+            }
+        })
+    }
+}

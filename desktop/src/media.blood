@@ -44,8 +44,9 @@ fn media(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
                 v.row("top", ui.Box { h: .Fixed(THUMB), gap: 14.0, align: .Center }) { v =>
                     thumb(s, art, playing, k, dye, mut v)
                     v.col("c", ui.Box { w: .Fill, gap: 3.0 }) { v =>
-                        v.text_box("t", if title.is_empty() { p.name } else { title }, .Fill, .Fixed(21.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(16.0, MEDIUM) }))
-                        if p.artist is .Some(artist) && !artist.is_empty() { v.text_box("a", artist, .Fill, .Fixed(18.0), v.style(ui.Style { color: .Some(k.soft), font: ui.Font.sized(13.0, PLAIN) })) }
+                        let room = w - 46.0 - THUMB - (if tight { 0.0 } else { 175.0 })
+                        rich(s, mut v, "t", if title.is_empty() { p.name } else { title }, 16.0, MEDIUM, k.ink, room, 1)
+                        if p.artist is .Some(artist) && !artist.is_empty() { rich(s, mut v, "a", artist, 13.0, PLAIN, k.soft, room, 1) }
                     }
                     if !tight { controls(s, d, p, playing, k, dye, mut v) }
                 }

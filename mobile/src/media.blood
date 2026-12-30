@@ -1,0 +1,125 @@
+namespace app
+
+// Multimedia y volumen de la PC
+
+/// Se arrastra desde donde está: apoyar el dedo no la hace saltar. Mientras se arrastra, ondula.
+priv fn draw_slider(mut v: native.View<Msg>, key: str, label: str, what: Slide, value: f32, w: f32, swell: f32, s: State, k: Look) {
+    let held = s.held is .Some(h) && h.what == what
+    let part = if s.held is .Some(h) && h.what == what { h.part } else { value }
+    v.col(key, native.Style { width: w, height: 48.0, justify: .Center }) { v =>
+        v.label("$label, ${(part * 100.0 + 0.5).to_u64()} %")
+        v.on_drag { d => .Slid { what, by: d.x / w, phase: d.phase } }
+        let grab = v.spring("grab", if held { 1.0 } else { 0.0 }, JELLY)
+        draw_wave(mut v, "w", w, 24.0, part, std.num.max<f32>(swell, 4.0 * grab), s.clock(v) * 0.45, k)
+    }
+}
+
+priv const THUMB: f32 = 64.0
+
+fn draw_media(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    if !d.allows("media") { return }
+    let p = d.current() ?? return
+    let title = p.title ?? ""
+    let playing = p.playing == .Some(true)
+    if title.is_empty() && !playing { return }
+    let id = d.id.clone()
+    let name = p.name.clone()
+    let art = s.art(p.art ?? "")
+    let open = s.spilled && art is .Some(_)
+    let k = k.dyed(.Media)
+    let box = native.Style { background: k.high, radius: 30.0, padding: 18.0, gap: 14.0, overflow: .Hidden }
+    v.col("media", arrive(mut v, "media", box)) { v =>
+        let part = v.spring("spill", if open { 1.0 } else { 0.0 }, SPILL)
+        if part > 0.002 && art is .Some(url) {
+            v.image("wide", url, .Cover, native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 })
+            // Velada, para que se lea lo que va encima con cualquier carátula.
+            v.space("veil", native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, background: k.high.fade(VEIL) })
+            if part < 0.998 {
+                let c = Ink {}
+                c.mask(spill_path(w, 300.0, w - 18.0 - THUMB * 0.5, 18.0 + THUMB * 0.5, part), k.high)
+                c.show(mut v, "ink", w, 600.0, native.Style { position: .Absolute, left: 0.0, top: 0.0 })
+            }
+        }
+        // Sobre la carátula, todo con la tinta que más contrasta.
+        let k = if open { Look { soft: k.ink, ..k } } else { k }
+        v.row("top", native.Style { gap: 14.0, min_height: THUMB }) { v =>
+            v.col("t", native.Style { gap: 2.0, grow: 1.0, shrink: 1.0, basis: 0.0 }) { v =>
+                v.lines("from", s.t("Sonando en $name", "Playing on $name"), 1, small_type(k.soft))
+                v.lines("title", if title.is_empty() { name } else { title }, 2, native.Style { color: k.ink, font_size: 19.0, line_height: 25.0, weight: .Semibold })
+                if p.artist is .Some(artist) && !artist.is_empty() { v.lines("artist", artist, 1, body_type(k.soft)) }
+            }
+            draw_thumb(s, art, open, playing, k, mut v)
+        }
+        if p.length is .Some(len) && len > 0 {
+            let at = position(d, p, v.time())
+            let swell = v.spring("swell", if playing { 3.6 } else { 0.0 }, native.SMOOTH)
+            draw_slider(mut v, "seek", s.t("Posición", "Position"), .Seek, at.to_f32() / len.to_f32(), w - 36.0, swell, s, k)
+            v.row("times", native.Style { justify: .Between, margin_top: -14.0 }) { v =>
+                let shown = if s.held is .Some(h) && h.what is .Seek { (len.to_f64() * h.part.to_f64()).to_u64() } else { at }
+                v.text("a", aesy.model.time_text(shown / 1000), native.Style { tabular: true, ..small_type(k.soft) })
+                v.text("b", aesy.model.time_text(len / 1000), native.Style { tabular: true, ..small_type(k.soft) })
+            }
+        }
+        v.row("keys", native.Style { gap: 18.0, align: .Center, justify: .Center }) { v =>
+            let bare = Skin { bg: k.high.fade(0.0), ink: k.ink }
+            if p.can_previous != .Some(false) { round(mut v, "prev", .Previous, s.t("Anterior", "Previous"), 52.0, bare, .Send { id: id.clone(), message: .PlayerDo { player: name.clone(), control: .Previous } }) }
+            // Suena: cuadrado blando. En pausa: círculo.
+            let shape = v.spring("shape", if playing { 22.0 } else { 34.0 }, HONEY)
+            v.col("play", native.Style { width: 68.0, height: 68.0, radius: shape, align: .Center, justify: .Center, background: k.primary, press_scale: 0.9, press_opacity: 0.86 }) { v =>
+                v.on_press(.Send { id: id.clone(), message: .PlayerDo { player: name.clone(), control: .Toggle } })
+                v.label(if playing { s.t("Pausar", "Pause") } else { s.t("Reproducir", "Play") })
+                v.role(.Button)
+                draw_icon(mut v, "i", if playing { .Pause } else { .Play }, 30.0, k.on_primary)
+            }
+            if p.can_next != .Some(false) { round(mut v, "next", .Next, s.t("Siguiente", "Next"), 52.0, bare, .Send { id: id.clone(), message: .PlayerDo { player: name.clone(), control: .Next } }) }
+        }
+    }
+}
+
+/// Lo que la tarjeta tapa de la carátula. Con menos, sobre una blanca o una negra, el texto deja de llegar a 4,5:1.
+const VEIL: f32 = 0.72
+
+/// La carátula. Al tocarla se derrama sobre la tarjeta y en su lugar queda la música.
+priv fn draw_thumb(s: State, art: Option<str>, open: bool, playing: bool, k: Look, mut v: native.View<Msg>) {
+    v.col("thumb", native.Style { width: THUMB, height: THUMB, radius: 18.0, overflow: .Hidden, background: k.high.mix(k.primary, 0.22), press_scale: 0.92 }) { v =>
+        if art is .Some(_) {
+            v.on_press(.Spill)
+            v.label(if open { s.t("Achicar la carátula", "Shrink the cover") } else { s.t("Agrandar la carátula", "Enlarge the cover") })
+            v.role(.Button)
+        }
+        if art is .Some(url) && !open { v.image("small", url, .Cover, native.Style { width: THUMB, height: THUMB }); return }
+        let swell = v.spring("swell", if playing { 1.0 } else { 0.0 }, native.SMOOTH)
+        let time = s.clock(v)
+        // Barras que bailan mientras suena y se acuestan en pausa.
+        let c = Ink {}
+        for i in 0u64..4 {
+            let f = i.to_f32()
+            let dance = 0.5 + 0.28 * std.f32.sin(time * (4.1 + f * 0.9) + f * 1.7) + 0.22 * std.f32.sin(time * (6.7 - f * 0.6) + f)
+            let tall = THUMB * mix(0.05, 0.10 + 0.26 * dance, swell)
+            let x = THUMB * (0.26 + 0.16 * f)
+            c.bar(x, THUMB * 0.5 - tall, x, THUMB * 0.5 + tall, k.primary, 6.0)
+        }
+        c.show(mut v, "bars", THUMB, THUMB, native.Style {})
+    }
+}
+
+fn draw_volume(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    if !d.allows("volume") { return }
+    let sink = sink_of(d) ?? return
+    let k = k.dyed(.Screen)
+    card(mut v, "volume", "", k) { v =>
+        v.row("top", native.Style { gap: 10.0, align: .Center }) { v =>
+            v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0 }) { v =>
+                v.text("a", s.t("Volumen de la PC", "PC volume"), head_type(k.ink))
+                if !sink.label.is_empty() { v.lines("b", sink.label, 1, small_type(k.soft)) }
+            }
+            round(mut v, "mute", if sink.muted { .Mute } else { .Volume }, if sink.muted { s.t("Volver a oír", "Unmute") } else { s.t("Silenciar", "Mute") }, 48.0, if sink.muted { k.filled() } else { k.tonal() }, .Mute)
+        }
+        v.row("bar", native.Style { gap: 6.0, align: .Center }) { v =>
+            let bare = Skin { bg: k.high, ink: k.soft }
+            round(mut v, "less", .Minus, s.t("Bajar", "Lower"), 44.0, bare, .Louder(-5))
+            draw_slider(mut v, "slide", s.t("Volumen", "Volume"), .Volume, volume_part(sink), w - 36.0 - 100.0, 0.0, s, k)
+            round(mut v, "plus", .Plus, s.t("Subir", "Raise"), 44.0, bare, .Louder(5))
+        }
+    }
+}

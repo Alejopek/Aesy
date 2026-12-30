@@ -7,6 +7,7 @@ priv const BUS: u64 = 0
 priv const SOUND: u64 = 1
 priv const SEAT: u64 = 2
 priv const SHELL: u64 = 3
+priv const TAIL: u64 = 4
 priv const RETRY_MS: u64 = 5000
 
 linear struct Desk {
@@ -22,6 +23,11 @@ linear struct Desk {
     /// Los sockets donde puede estar Caelestia. El último es el que se usa.
     shells: Vec<str> = []
     shell_at: u64 = 0
+    tail_wire: Vec<Wire>
+    tail_text: std.bytes.Bytes
+    tail_at: u64 = 0
+    /// `.None`: no hay Tailscale, o está apagado.
+    tailnet: Option<Vec<Peer>> = .None
     /// Se le pidió algo al asiento en esta vuelta.
     seat_busy: bool = false
     /// Quién tiene apretado el botón. Si se va o pierde el permiso, se lo suelta.
@@ -33,12 +39,13 @@ fn Desk.new(uid: u32) -> Desk {
     Desk {
         bus_wire: Vec.new_linear<Wire>(), bus: aesy.dbus.Bus.new(uid), players: aesy.mpris.Mpris.new(), notes: aesy.notify.Notify.new()
         sound_wire: Vec.new_linear<Wire>(), sound: aesy.pulse.Pulse.new([], ""), seat: Vec.new_linear<aesy.wayland.Seat>()
-        shell_wire: Vec.new_linear<Wire>()
+        shell_wire: Vec.new_linear<Wire>(), tail_wire: Vec.new_linear<Wire>(), tail_text: std.bytes.Bytes.new()
     }
 }
 
 fn Desk.free(move k: Desk, mut poller: std.sys.Poller) needs { World } {
-    let Desk { bus_wire, sound_wire, seat, shell_wire, .. } = move k
+    let Desk { bus_wire, sound_wire, seat, shell_wire, tail_wire, .. } = move k
+    tail_wire.drain_with { move w => w.free(mut poller) }
     shell_wire.drain_with { move w => w.free(mut poller) }
     bus_wire.drain_with { move w => w.free(mut poller) }
     sound_wire.drain_with { move w => w.free(mut poller) }
@@ -134,6 +141,7 @@ fn Daemon.side_ready(mut d: Daemon, no: u64, event: std.sys.PollEvent, at: aesy.
     match no {
         BUS => if !d.desk.bus_wire.is_empty_linear() { d.bus_ready(event, at, mut queue) },
         SHELL => if !d.desk.shell_wire.is_empty_linear() { d.shell_ready(at, mut queue) },
+        TAIL => if !d.desk.tail_wire.is_empty_linear() { d.tail_ready() },
         SOUND => if !d.desk.sound_wire.is_empty_linear() { d.sound_ready(event, at, mut queue) },
         _ => if !d.desk.seat.is_empty_linear() { d.seat_ready(at, mut queue) },
     }

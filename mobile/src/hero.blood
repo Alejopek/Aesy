@@ -1,0 +1,296 @@
+namespace app
+
+// La escena: este teléfono y la PC son dos cuerpos unidos por un hilo elástico. Lo que se puede mandar cuelga del hilo, y
+// lo que cruza de un lado al otro se ve cruzar.
+
+/// Algo que está cruzando. `bead`: de qué cuenta salió, si salió de una.
+@derive(Copy, Eq)
+struct Flight { tone: aesy.theme.Tone, incoming: bool, bead: Option<u64>, at: i64 }
+
+/// Milisegundos que tarda en llegar, y hasta que se va la onda.
+const FLIGHT: i64 = 640
+const LANDED: i64 = 1400
+priv const MAX_FLIGHTS: u64 = 6
+
+fn State.fly(mut s: State, tone: aesy.theme.Tone, incoming: bool, bead: Option<u64>, now: i64) {
+    if !(s.prefs.motion is .Full) || !s.awake || !s.pages.is_empty() { return }
+    s.flights.retain { f => now < f.at + LANDED }
+    if s.flights.len() < MAX_FLIGHTS { s.flights.push(Flight { tone, incoming, bead, at: now }) }
+}
+
+/// Lo que cuelga del hilo. `name` lo dice entero, para el lector de pantalla.
+struct Bead { key: str, icon: aesy.model.Icon, tone: aesy.theme.Tone, label: str, name: str, on: bool, lit: bool, msg: Msg }
+
+const BEADS: [aesy.theme.Tone; 5] = [.Files, .Screen, .Text, .Ring, .Ping]
+
+fn beads_of(s: State, d: aesy.model.Device) -> Vec<Bead> {
+    let id = d.id.clone()
+    let ring = if d.ringing { s.t("Parar", "Stop") } else { s.t("Sonar", "Ring") }
+    [
+        Bead { key: "files", icon: .Send, tone: BEADS[0], label: s.t("Archivos", "Files"), name: s.t("Enviar archivos", "Send files"), on: d.allows("files"), lit: false, msg: .Do(.Files) }
+        Bead { key: "clip", icon: .Copy, tone: BEADS[1], label: s.t("Copiado", "Copied"), name: s.t("Enviar lo copiado", "Send what I copied"), on: d.allows("clipboard"), lit: false, msg: .Do(.Clip) }
+        Bead { key: "text", icon: .Text, tone: BEADS[2], label: s.t("Texto", "Text"), name: s.t("Enviar un texto o un enlace", "Send some text or a link"), on: d.allows("text"), lit: s.typing is .Text { .. }, msg: if s.typing is .Text { .. } { .Type(.None) } else { .Do(.Text) } }
+        Bead { key: "ring", icon: .Bell, tone: BEADS[3], label: ring, name: if d.ringing { s.t("Hacer que la PC deje de sonar", "Make the PC stop ringing") } else { s.t("Hacer sonar la PC", "Ring the PC") }, on: true, lit: d.ringing, msg: .Send { id: id.clone(), message: .Ring(!d.ringing) } }
+        Bead { key: "ping", icon: .Ping, tone: BEADS[4], label: "Ping", name: s.t("Mandar un aviso de prueba", "Send a test notice"), on: true, lit: false, msg: .Send { id, message: .Ping { text: "" } } }
+    ]
+}
+
+/// Cómo está la escena. Todo lo que va de 0 a 1 se anima por fuera.
+@derive(Copy)
+struct Pulse {
+    join: f32 = 0.0
+    fuse: f32 = 0.0
+    lit: f32 = 0.0
+    /// Cuánto se ven las gotas de una transferencia, y por dónde van.
+    moving: f32 = 0.0
+    flow: f32 = 0.0
+    incoming: bool = false
+    level: f32 = 0.0
+    charging: bool = false
+    low: f32 = 0.0
+    empty: f32 = 0.0
+    /// Segundos. Quieto: siempre el mismo.
+    time: f32 = 0.0
+}
+
+@derive(Copy)
+struct Body { x: f32, y: f32, a: f32, b: f32 }
+
+/// Las medidas. Lo que se dibuja y lo que se toca salen de acá, así coinciden.
+struct Scene { w: f32, p: Pulse, mine: Body, theirs: Body, pulls: Vec<f32> }
+
+priv const MIDDLE: f32 = 62.0
+priv const BEAD_Y: f32 = 158.0
+const BEAD: f32 = 27.0
+
+fn scene_tall(beads: bool) -> f32 { if beads { 216.0 } else { 128.0 } }
+
+fn Scene.new(w: f32, p: Pulse, mobile: bool, move pulls: Vec<f32>) -> Scene {
+    // Flotan, cada uno a su ritmo.
+    let (up, down) = (2.2 * std.f32.sin(p.time * 0.9), 2.6 * std.f32.sin(p.time * 0.75 + 1.7))
+    let ball: f32 = 38.0
+    let (a, b): (f32, f32) = if mobile { (27.0, 46.0) } else { (50.0, 36.0) }
+    // Al fundirse, los dos se vuelven gotas iguales que se tocan.
+    Scene {
+        w, p, pulls: move pulls
+        mine: Body { x: mix(32.0, w * 0.5 - ball * 0.66, p.fuse), y: MIDDLE + up, a: mix(27.0, ball, p.fuse), b: mix(46.0, ball, p.fuse) }
+        theirs: Body { x: mix(w - a - 6.0, w * 0.5 + ball * 0.66, p.fuse), y: MIDDLE + down, a: mix(a, ball, p.fuse), b: mix(b, ball, p.fuse) }
+    }
+}
+
+priv fn Scene.step(n: Scene) -> f32 { n.w / n.pulls.len().to_f32() }
+
+/// En qué parte del hilo cuelga cada cuenta: casi encima de ella, un poco más al medio.
+priv fn Scene.knot(n: Scene, i: u64) -> f32 {
+    let (from, to) = (n.mine.x + n.mine.a * 0.9, n.theirs.x - n.theirs.a * 0.9)
+    let x = n.w * 0.5 + n.step() * 0.78 * (i.to_f32() + 0.5 - n.pulls.len().to_f32() * 0.5)
+    std.num.clamp<f32>((x - from) / (to - from), 0.1, 0.9)
+}
+
+/// Un punto del hilo, de 0 (este teléfono) a 1.
+fn Scene.thread(n: Scene, t: f32) -> (f32, f32) {
+    let x = mix(n.mine.x + n.mine.a * 0.9, n.theirs.x - n.theirs.a * 0.9, t)
+    let free = swing(t)
+    let y = mix(n.mine.y, n.theirs.y, t) + 15.0 * free
+    // Cortado, cada mitad cuelga de su lado.
+    y += (1.0 - n.p.join) * 26.0 * hump(t, 0.5, 0.5)
+    y += 1.5 * free * std.f32.sin(TAU * (t * 1.6 - n.p.time * 0.32))
+    for i in 0..n.pulls.len() { y += n.pulls[i] * 10.0 * hump(t, n.knot(i), 0.2) }
+    (x, y)
+}
+
+/// El centro de cada cuenta. Se hamacan un poco.
+fn Scene.bead(n: Scene, i: u64) -> (f32, f32) {
+    (n.step() * (i.to_f32() + 0.5) + 1.5 * std.f32.sin(n.p.time * 1.1 + i.to_f32() * 1.3), BEAD_Y + 3.0 * n.pulls[i])
+}
+
+/// Por dónde va algo que cruza, de 0 a 1.
+priv fn Scene.course(n: Scene, f: Flight, part: f32) -> (f32, f32) {
+    if f.incoming { return n.thread(1.0 - part) }
+    if f.bead is .Some(i) && i < n.pulls.len() {
+        // Primero sube por su hebra.
+        let start = n.knot(i)
+        if part < 0.3 {
+            let (a, b, t) = (n.bead(i), n.thread(start), part / 0.3)
+            return (mix(a.0, b.0, t * t), mix(a.1, b.1, t))
+        }
+        return n.thread(mix(start, 1.0, (part - 0.3) / 0.7))
+    }
+    n.thread(part)
+}
+
+/// Lo que se sacude el cuerpo que recibe: de golpe, y se va calmando.
+fn jolt(flights: [Flight], incoming: bool, now: i64) -> f32 {
+    let sum: f32 = 0.0
+    for f in flights {
+        if f.incoming != incoming || now < f.at + FLIGHT || now > f.at + LANDED { continue }
+        let t = (now - f.at - FLIGHT).to_f32() / (LANDED - FLIGHT).to_f32()
+        sum += std.f32.exp(-4.5 * t) * (1.0 - t)
+    }
+    unit(sum)
+}
+
+/// El hilo, en uno o dos pedazos según esté unido o cortado.
+fn Scene.thread_path(n: Scene) -> str {
+    let gap = (1.0 - n.p.join) * 0.16
+    // Un latido chico que va y vuelve: está vivo aunque no pase nada.
+    let trip = n.p.time * 0.24
+    let beat = trip - std.f32.floor(trip)
+    let beat = if std.f32.floor(trip) % 2.0 < 1.0 { beat } else { 1.0 - beat }
+    let out = ""
+    let run: Vec<Knot> = []
+    for i in 0u64..45 {
+        let t = i.to_f32() / 44.0
+        if std.f32.abs(t - 0.5) < gap { out.push(ribbon(run)); run.clear(); continue }
+        let torn = unit((std.f32.abs(t - 0.5) - gap) / 0.10)
+        let wide = (3.4 + 4.4 * n.p.join * hump(t, beat, 0.06)) * mix(torn, 1.0, n.p.join)
+        if n.p.moving > 0.02 {
+            for drop in 0u64..3 {
+                let at = n.p.flow + drop.to_f32() / 3.0
+                let at = at - std.f32.floor(at)
+                wide += n.p.moving * 12.0 * hump(t, if n.p.incoming { 1.0 - at } else { at }, 0.09)
+            }
+        }
+        let (x, y) = n.thread(t)
+        run.push(Knot { x, y, half: std.num.max<f32>(wide, 0.6) * 0.5 })
+    }
+    out.push(ribbon(run))
+    out
+}
+
+/// De cada cuerpo sale una gota que se estira y termina en el hilo.
+priv fn Scene.roots_path(n: Scene) -> str {
+    let out = ""
+    for end in [0.0f32, 1.0] {
+        let run: Vec<Knot> = []
+        for i in 0u64..12 {
+            let t = i.to_f32() / 11.0
+            let (x, y) = n.thread(std.f32.abs(end - 0.17 * t))
+            run.push(Knot { x, y, half: 13.0 * std.f32.pow(1.0 - t, 1.9) + 0.4 })
+        }
+        out.push(ribbon(run))
+    }
+    out
+}
+
+/// Las hebras de las que cuelgan las cuentas.
+priv fn Scene.strands_path(n: Scene) -> str {
+    let d = ""
+    for i in 0..n.pulls.len() {
+        let (a, b) = (n.thread(n.knot(i)), n.bead(i))
+        let (bend, end) = ((mix(a.0, b.0, 0.12), mix(a.1, b.1, 0.72)), (b.0, b.1 - BEAD * 0.8))
+        d.push(ribbon([{
+            let t = step.to_f32() / 9.0
+            Knot { x: mix(mix(a.0, bend.0, t), mix(bend.0, end.0, t), t), y: mix(mix(a.1, bend.1, t), mix(bend.1, end.1, t), t), half: 1.4 }
+        } for step in 0..10]))
+    }
+    d
+}
+
+/// Una gota que corre: la cola va atrás y se afina.
+priv fn Scene.drop_path(n: Scene, f: Flight, part: f32) -> str {
+    let knots: Vec<Knot> = []
+    for tail in 0u64..12 {
+        let (x, y) = n.course(f, std.num.max<f32>(part - (11 - tail).to_f32() * 0.012, 0.0))
+        let t = tail.to_f32() / 11.0
+        knots.push(Knot { x, y, half: 8.0 * t })
+    }
+    ribbon(knots)
+}
+
+/// Quién está del otro lado y cómo está. `now` es la hora de los vuelos.
+fn draw_scene(s: State, d: Option<aesy.model.Device>, p: Pulse, k: Look, w: f32, mut v: native.View<Msg>) {
+    let linked = d is .Some(x) && x.online && x.paired
+    let beads: Vec<Bead> = if d is .Some(x) && linked { beads_of(s, x) } else { [] }
+    let mobile = d is .Some(x) && (x.kind == "phone" || x.kind == "tablet")
+    let tall = scene_tall(linked)
+    let now = v.time()
+    v.col("scene", native.Style { height: tall, width: w }) { v =>
+        // Las cuentas tiran del hilo, y el hilo se dibuja antes que ellas.
+        let pulls = [v.spring("pull${b.key}", if v.id("b${b.key}") == v.pressed { 1.0 } else { 0.0 }, JELLY) for b in beads]
+        let n = Scene.new(w, p, mobile, pulls)
+        let (here, there) = (jolt(s.flights, true, now), jolt(s.flights, false, now))
+        let line = k.line.mix(k.primary, p.lit)
+        let body = k.high.mix(k.tint, p.lit)
+        let charge = k.dye(.Good).fill.mix(k.dye(.Low).fill, p.low).mix(k.dye(.Empty).fill, p.empty)
+        // Con poca, late: se nota sin tener que leer el número.
+        let throb = 0.14 * p.empty * (0.5 + 0.5 * std.f32.sin(p.time * 4.2))
+        // Todo lo que se mueve va en un solo dibujo: por cuadro cambia un dato, y nada se vuelve a acomodar.
+        let c = Ink {}
+        if p.fuse < 0.6 {
+            c.fill(n.strands_path(), line)
+            c.fill(n.thread_path(), line)
+            c.fill(n.roots_path(), body)
+        }
+        for f in s.flights {
+            let ink = k.dye(f.tone).fill
+            let gone = now - f.at
+            if gone < 0 || gone >= LANDED { continue }
+            if gone < FLIGHT {
+                let t = gone.to_f32() / FLIGHT.to_f32()
+                let t = t * t * (3.0 - 2.0 * t)
+                let head = n.course(f, t)
+                c.fill(n.drop_path(f, t), ink)
+                c.dot(head.0, head.1, 8.0, ink)
+            } else {
+                let t = (gone - FLIGHT).to_f32() / (LANDED - FLIGHT).to_f32()
+                let at = if f.incoming { n.mine } else { n.theirs }
+                c.ring(at.x, at.y, std.num.max<f32>(at.a, at.b) * 0.9 + 26.0 * (1.0 - (1.0 - t) * (1.0 - t)), ink.fade(0.8 * (1.0 - t)), 4.5 * (1.0 - t) + 0.5)
+            }
+        }
+        let waist = 38.0 * 1.62 * unit(p.fuse * 1.6 - 0.55)
+        if p.fuse > 0.02 { c.fill(neck_path(n.mine.x, n.theirs.x, n.mine.y, n.theirs.y, 38.0, waist), body) }
+        let rim = body.mix(line, 0.22 * (1.0 - p.fuse))
+        let mine = body_path(n.mine.x, n.mine.y, n.mine.a * (1.0 + 0.10 * here), n.mine.b * (1.0 - 0.06 * here), p.fuse, 0.8 + 3.4 * here, p.time)
+        let theirs = body_path(n.theirs.x, n.theirs.y, n.theirs.a * (1.0 + 0.10 * there), n.theirs.b * (1.0 - 0.06 * there), p.fuse, 0.8 + 3.4 * there, p.time + 2.0)
+        for shape in [mine, theirs] { c.fill(shape, rim, 0.75); c.fill(shape, body) }
+        let (a, b) = (n.theirs.a * (1.0 + 0.10 * there) - 4.5, n.theirs.b * (1.0 - 0.06 * there) - 4.5)
+        let crest = (if p.charging { 3.2 } else { 1.9 }) + 4.0 * there
+        c.fill(fill_path(n.theirs.x, n.theirs.y, a, b, p.level * (1.0 - p.fuse), crest, p.time), charge.mix(k.tint, 0.40 + throb))
+        if p.charging && p.fuse < 0.1 { n.bubbles(a, b, charge, mut c) }
+        if p.fuse < 0.4 {
+            let ink = k.soft.mix(k.on_tint, p.lit)
+            c.icon(.Phone, 22.0, ink, Spot { x: n.mine.x, y: n.mine.y })
+            c.icon(if p.charging { .Bolt } else if mobile { .Phone } else { .Computer }, 28.0, ink, Spot { x: n.theirs.x, y: n.theirs.y, scale: if p.charging { 1.0 + 0.07 * std.f32.sin(p.time * 2.6) } else { 1.0 } })
+        }
+        let icons = Ink {}
+        for i in 0..beads.len() {
+            let b = beads[i]
+            let (x, y) = n.bead(i)
+            let dye = k.dye(b.tone)
+            let on = unit(v.spring("on${b.key}", if b.on { 1.0 } else { 0.0 }, native.SMOOTH))
+            // Prendida, como cuando está sonando: late hasta que la apaguen.
+            let scale = 1.0 + 0.12 * n.pulls[i] + (if b.lit { 0.05 * std.f32.sin(p.time * 9.0) } else { 0.0 })
+            let turn = if s.prefs.motion is .Full { (p.time * 11.0) % 360.0 + 30.0 * n.pulls[i] } else { 0.0 }
+            c.fill_at(s.cookie, k.high.mix(dye.fill, on), Spot { x, y, scale: scale * (BEAD + 5.0) * 0.02, turn })
+            // Los íconos van después de todas: así las cinco viajan juntas a la placa.
+            icons.icon(b.icon, 23.0, k.soft.mix(dye.ink, on), Spot { x, y, scale, turn: if b.lit { 16.0 * std.f32.sin(p.time * 14.0) } else { 0.0 } })
+        }
+        c.art.push(icons.art)
+        // Las ondas llegan hasta el borde de la pantalla: la vista no recorta.
+        c.show(mut v, "live", w, tall, native.Style { position: .Absolute, left: 0.0, top: 0.0 })
+        for i in 0..beads.len() { touch_bead(beads[i], w / beads.len().to_f32(), i, k, mut v) }
+    }
+}
+
+priv fn Scene.bubbles(n: Scene, a: f32, b: f32, ink: native.Color, mut c: Ink) {
+    let surface = n.theirs.y + b - n.p.level * b * 2.0
+    for i in 0u64..5 {
+        let f = i.to_f32()
+        let up = f * 0.37 + n.p.time * (0.16 + 0.05 * (i % 3).to_f32())
+        let part = up - std.f32.floor(up)
+        let y = mix(n.theirs.y + b * 0.8, surface + 5.0, part)
+        if y <= surface + 4.0 { continue }
+        c.dot(n.theirs.x + a * 0.6 * std.f32.sin(f * 2.4) + 2.0 * std.f32.sin(n.p.time * 2.0 + f), y, mix(1.0, 2.6, part), ink.fade(0.8 * (1.0 - part * part)))
+    }
+}
+
+/// Lo que se toca de una cuenta, con su nombre. El dibujo está en la escena.
+priv fn touch_bead(b: Bead, wide: f32, i: u64, k: Look, mut v: native.View<Msg>) {
+    v.col("b${b.key}", native.Style { position: .Absolute, left: wide * i.to_f32(), top: BEAD_Y - BEAD - 5.0, width: wide, height: BEAD * 2.0 + 32.0, padding_top: BEAD * 2.0 + 10.0, align: .Center }) { v =>
+        v.on_press(b.msg.clone())
+        v.label(b.name)
+        v.role(.Button)
+        v.lines("t", b.label, 1, native.Style { color: if b.on { k.ink } else { k.soft }, font_size: 12.0, line_height: 16.0, weight: .Medium, text_align: .Center })
+    }
+}

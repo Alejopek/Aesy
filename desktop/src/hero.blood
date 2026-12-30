@@ -18,6 +18,22 @@ fn State.fly(mut s: State, tone: aesy.theme.Tone, incoming: bool, bead: Option<u
     if s.flights.len() < MAX_FLIGHTS { s.flights.push(Flight { tone, incoming, bead, at: s.now }) }
 }
 
+/// Lo que acaba de mandar el otro equipo cruza hacia acá. Lo que se repite al conectar viene callado, y no.
+fn State.see_arrive(mut s: State, e: std.json.Value) {
+    if aesy.core.text(e, "event") != .Some("packet") || !(s.device() is .Some(d) && aesy.core.text(e, "id") == .Some(d.id.clone())) { return }
+    let packet = e.get_view("packet") ?? return
+    let message = aesy.core.parse_message(aesy.core.text(packet, "type") ?? "", packet) ?? return
+    let tone: aesy.theme.Tone = match message {
+        .Ping(_) => .Ping
+        .Text(_) | .Link(_) => .Text
+        .Clipboard { at, .. } => if at == 0 { .Screen } else { return }
+        .Find | .Ring(_) => .Ring
+        .Notice(n) => if n.silent { return } else { .Notices }
+        _ => return
+    }
+    s.fly(tone, true, .None)
+}
+
 fn State.land(mut s: State) { let now = s.now; s.flights.retain { f => now < f.at + LANDED } }
 
 /// Las medidas de la escena. Lo que se dibuja y lo que se toca salen de acá, así coinciden.

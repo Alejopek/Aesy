@@ -1,0 +1,43 @@
+namespace app
+
+// Qué suena con cada cosa. Los sonidos salen de `sound/` al compilar y los reproduce el servicio.
+
+fn State.cue(s: State, cue: aesy.sound.Cue, mut cmds: native.Cmds<Msg>) {
+    if s.prefs.sound && s.awake && s.model.ready { cmds.call("Aesy", "request", argument("{\"do\":\"cue\",\"cue\":\"${cue.name()}\"}")) }
+}
+
+/// Se mira antes de hacerlo: así se sabe si algo se abre o se cierra.
+fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
+    match msg {
+        .Pick(id) => if s.device() is .Some(d) && d.id == id { .None } else { .Some(.Page) },
+        .Open(_) => .Some(.Page),
+        .Back => .Some(.Close),
+        .Do(act) => if act is .Clip && s.device() is .Some(d) && d.allows("clipboard") { .Some(.Send) } else { .Some(.Open) },
+        .Send { message, .. } => match message { .Ping { .. } => .Some(.Ping), .Ring(on) => .Some(if on { .Ring } else { .Hush }), _ => .None },
+        .Submit => if s.draft.trim().is_empty() { .None } else { .Some(if s.typing is .Text { .. } { .Text } else { .On }) },
+        .Type(what) => .Some(if what is .None { .Close } else { .Open }),
+        .Spill => .Some(if s.spilled { .Close } else { .Spill }),
+        .Forget(_) | .Clear => .Some(.Drop),
+        .Allow { on, .. } | .Filter { on, .. } | .RemoteMedia(on) => .Some(if on { .On } else { .Off }),
+        .Pair(_) | .Confirm { .. } | .AllowThen { .. } | .Paint(_) | .Motion(_) | .Language(_) | .Speed(_) => .Some(.On),
+        .Reject(_) | .Cancel(_) => .Some(.Close),
+        .HushMe => .Some(.Hush),
+        _ => .None,
+    }
+}
+
+/// Lo que pasó solo: alguien llegó o se fue, o terminó una transferencia. La primera vez no suena nada.
+fn State.sound_changes(mut s: State, first: bool, mut cmds: native.Cmds<Msg>) {
+    let present = [d.id.clone() for d in s.model.devices if d.paired && d.online]
+    let moving = [t.no for t in s.model.transfers if t.progress is .Active]
+    let cue: Option<aesy.sound.Cue> = .None
+    if present.any({ id => !s.present.contains(id) }) { cue = .Some(.Join) }
+    else if s.present.any({ id => !present.contains(id) }) { cue = .Some(.Leave) }
+    if moving.any({ no => !s.moving.contains(no) }) { cue = .Some(.Send) }
+    for t in s.model.transfers {
+        if s.moving.contains(t.no) && !(t.progress is .Active) { cue = .Some(if t.progress is .Done { .Done } else { .Fail }) }
+    }
+    s.present = present
+    s.moving = moving
+    if !first && cue is .Some(c) { s.cue(c, mut cmds) }
+}

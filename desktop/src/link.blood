@@ -2,7 +2,7 @@ namespace aesy.desktop
 
 // Las dos puntas que la ventana escucha: el daemon y el bus de la sesión. Nada acá espera, así que ninguno la traba.
 
-bundle World = { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Watch }
+bundle World = { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, Watch }
 
 priv const READ_MAX: u64 = 65536
 priv const MAX_BACKLOG: u64 = 4194304

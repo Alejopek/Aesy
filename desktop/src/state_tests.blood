@@ -118,6 +118,20 @@ test "PE-2: lo escrito para un aviso no sale hacia el que ocupó su lugar" {
     }
 }
 
+test "PE-2: descartar un aviso cierra la respuesta que se le escribía" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    let _ = hear(mut s, notice_json("Ana", ",\"isClearable\":true,\"requestReplyId\":\"r1\""), 0)
+    press(mut s, .Type(.Reply { device: A, notice: "aviso-1", to: "r1" }))
+    for draft in ["", "voy"] {
+        let t = s.clone()
+        press(mut t, .Draft(draft.clone()))
+        press(mut t, .Sweep { id: A, app: .Some("x") })
+        assert t.notice(A, "aviso-1") is .None && t.typing is .None && t.draft.is_empty()
+        assert t.toast.is_empty() == draft.is_empty()
+    }
+}
+
 test "al cortarse la conexión no queda nada viejo del equipo" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
@@ -203,7 +217,7 @@ test "Escape cierra de a una cosa" {
 
 test "las preferencias rotas vuelven a lo de fábrica y las buenas se guardan enteras" {
     for motion in [Motion.Full, Motion.Saver, Motion.Still] { for spanish in [true, false] {
-        let p = Prefs { motion, spanish, sound: spanish }
+        let p = Prefs { motion, spanish, sound: spanish, glass: !spanish, rail: !spanish, screens: ["a"] }
         assert Prefs.parse(p.encode(), !spanish) == p
     } }
     for bad in ["", "{", "[]", "{\"motion\":\"otra\"}"] { assert Prefs.parse(bad, true) == Prefs { spanish: true } }
@@ -253,13 +267,42 @@ test "lo que cruza llega, deja su onda y se olvida; quieta no vuela nada" {
     assert s.flights.is_empty()
 }
 
+test "lo que llega del equipo que se mira cruza hacia acá; lo repetido al conectar, no" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)},${device_json(B, true, true)}]}", 0)
+    let steps: Vec<(str, str, u64)> = [
+        (A, "{\"type\":\"kdeconnect.ping\",\"body\":{}}", 1)
+        (B, "{\"type\":\"kdeconnect.ping\",\"body\":{}}", 1)
+        (A, "{\"type\":\"kdeconnect.battery\",\"body\":{\"currentCharge\":50,\"isCharging\":false,\"thresholdEvent\":0}}", 1)
+        (A, "{\"type\":\"kdeconnect.clipboard.connect\",\"body\":{\"content\":\"x\",\"timestamp\":5}}", 1)
+        (A, "{\"type\":\"kdeconnect.clipboard\",\"body\":{\"content\":\"x\"}}", 2)
+        (A, "{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"n\",\"appName\":\"x\",\"title\":\"t\",\"text\":\"m\",\"silent\":true}}", 2)
+        (A, "{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"n\",\"appName\":\"x\",\"title\":\"t\",\"text\":\"m\"}}", 3)
+    ]
+    for (id, packet, flights) in steps {
+        s.see_arrive(std.json.Value.parse("{\"event\":\"packet\",\"id\":\"$id\",\"packet\":$packet}")?)
+        assert s.flights.len() == flights
+    }
+    assert s.flights.all { f => f.incoming }
+}
+
+test "TS-1: los equipos de Tailscale se ven, y desaparecen si se apaga" {
+    let s = fresh()
+    press(mut s, .Open(.Add))
+    assert s.orders.len() == 1 && s.orders[0].line == order("seek", { mut _o => }).line
+    let _ = hear(mut s, "{\"event\":\"tailnet\",\"on\":true,\"peers\":[{\"name\":\"redmi\",\"kind\":\"phone\",\"ip\":\"100.64.0.2\",\"online\":true}]}", 0)
+    assert s.model.tailnet is .Some(peers) && peers.len() == 1 && peers[0].name == "redmi" && peers[0].online
+    let _ = hear(mut s, "{\"event\":\"tailnet\",\"on\":false,\"peers\":[]}", 0)
+    assert s.model.tailnet is .None
+}
+
 test "cada acción pide su sonido, y apagado no pide ninguno" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
     s.prefs.sound = true
     s.sound_changes(true)
     assert s.orders.is_empty()
-    let steps: Vec<(Msg, str)> = [(.Open(.Settings), "page"), (.Open(.Device), "page"), (.Permits, "open"), (.Permits, "close"), (.Fold, "close"), (.Fold, "open"), (.Sound(true), "on"), (.Type(.Address), "open")]
+    let steps: Vec<(Msg, str)> = [(.Open(.Settings), "page"), (.Open(.Device), "page"), (.Permits, "open"), (.Permits, "close"), (.Fold, "close"), (.Fold, "open"), (.Sound(true), "on"), (.Rail, "close"), (.Rail, "open"), (.Type(.Address), "open")]
     for (msg, cue) in steps {
         s.orders = []
         press(mut s, msg.clone())
@@ -274,4 +317,35 @@ test "cada acción pide su sonido, y apagado no pide ninguno" {
     s.orders = []
     press(mut s, .Fold)
     assert s.orders.is_empty()
+}
+
+test "SC-1: la pantalla del teléfono empieza apagada y solo abre lo que adb ve" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    press(mut s, .Watch(.Screen))
+    assert s.wishes.is_empty()
+    press(mut s, .Screens { id: A, on: true })
+    press(mut s, .Watch(.Back))
+    assert s.wishes == [Wish.Prefs, .Adb(.Back)] && Prefs.parse(s.prefs.encode(), false).screens == [A]
+    s.wishes = []
+    let listed = "* daemon started successfully\nList of devices attached\na1b2c3d4               device usb:1-2 product:x model:Redmi_Note_12 device:y transport_id:1\n"
+    s.found(.Screen, plugged(listed))
+    assert s.wishes == [Wish.Mirror { show: .Screen, phone: Plugged { serial: "a1b2c3d4", model: "Redmi Note 12", state: "device" } }]
+    s.wishes = []
+    // Dos: se pregunta. Ninguno o sin permiso: se dice qué falta.
+    s.found(.Screen, plugged("${listed}192.168.1.9:5555  device model:Otro\n"))
+    assert s.wishes.is_empty() && s.mirror is .Choose { phones, .. } && phones.len() == 2
+    s.found(.Screen, plugged("List of devices attached\n\n"))
+    assert s.mirror is .Trouble(_)
+    s.found(.Screen, plugged("a1b2c3d4\tunauthorized usb:1-2\n"))
+    assert s.mirror is .Trouble(why) && why.contains("Accept")
+    // Lo que se le pasa a otro programa no puede ser una opción.
+    for bad in ["", "-e", "a b", "a;b", "a/b", "ñ"] { assert !valid_serial(bad) }
+    assert plugged("--help device\n").is_empty()
+    let args = mirror_args(.Front, "a1b2c3d4", "x\ny")
+    assert args[0] == "--serial=a1b2c3d4" && args.contains("--no-clipboard-autosync") && args.contains("--no-audio") && args.contains("--max-size=1920") && args.contains("--window-title=xy")
+    // Al apagarlo se cierra lo que estaba abierto.
+    press(mut s, .Screens { id: A, on: false })
+    assert s.wishes.contains(.Unmirror) && s.prefs.screens.is_empty()
+    assert complaint("INFO: x\nERROR: Camera mirroring is not supported\nWARN: y\nERROR: Demuxer error") == "Camera mirroring is not supported"
 }

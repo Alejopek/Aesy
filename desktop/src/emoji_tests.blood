@@ -1,0 +1,29 @@
+namespace aesy.desktop
+
+test "un emoji de varios caracteres es un solo dibujo, y los números siguen siendo texto" {
+    provide { std.sys.Host } {
+        // Sin la fuente instalada los emojis quedan como estaban: no hay nada que probar.
+        let .Some(font) = Emoji.open() else { return }
+        let seen: Vec<u64> = []
+        for text in ["🌄", "❤️", "🇦🇷", "👍🏽", "👨‍👩‍👧", "1️⃣", "👩🏽‍💻"] {
+            let found = font.pieces("a $text b")
+            assert found.len() == 3 && found[0] == .Words("a ") && found[2] == .Words(" b")
+            let .Face(glyph) = found[1].clone() else { assert false; continue }
+            seen.push(glyph)
+            assert font.draw(glyph) is .Some(p) && p.w == 45 && p.h == 42 && p.pixels.len() == 45 * 42 * 4
+        }
+        for i in 1..seen.len() { assert seen[i] != seen[i - 1] }
+        assert font.pieces("Son 10 → 20 €, ¿vamos? © Año") == [.Words("Son 10 → 20 €, ¿vamos? © Año")]
+        assert font.pieces("uno\n\ndos") == [.Words("uno"), .Line, .Line, .Words("dos")]
+        assert font.pieces("🇦🇷🇧🇷").len() == 2 && font.pieces("") == []
+    }
+}
+
+test "LI-1: una fuente rota no hace caer la ventana" {
+    let junk = [255u8 for _ in 0..40]
+    let e = Emoji { path: "/no/existe", cmap: junk.clone(), gsub: junk.clone(), cblc: junk, data: 1 }
+    assert e.pieces("hola 🌄").len() > 0 && e.place(3) is .None
+    let empty = Emoji { path: "", cmap: [], gsub: [], cblc: [], data: 0 }
+    let same = empty.pieces("🌄")
+    assert same.len() == 1 && same[0] == .Words("🌄") && empty.place(3) is .None
+}

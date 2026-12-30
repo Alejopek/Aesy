@@ -4,8 +4,17 @@ namespace aesy.desktop
 enum Motion { Full, Saver, Still }
 
 /// Lo que recuerda la ventana. Los colores van aparte porque también los lee el daemon.
-@derive(Copy, Eq, Show)
-struct Prefs { motion: Motion = .Full, spanish: bool = false, sound: bool = true, glass: bool = false }
+@derive(Eq, Show)
+struct Prefs {
+    motion: Motion = .Full
+    spanish: bool = false
+    sound: bool = true
+    glass: bool = false
+    /// La barra de los equipos está a la vista.
+    rail: bool = true
+    /// Los equipos cuya pantalla se puede abrir desde acá. PE-1: ninguno hasta que se enciende.
+    screens: Vec<str> = []
+}
 
 fn Prefs.parse(text: str, spanish: bool) -> Prefs {
     let doc = std.json.Value.parse(text) catch { _ => return Prefs { spanish } }
@@ -14,12 +23,14 @@ fn Prefs.parse(text: str, spanish: bool) -> Prefs {
         spanish: match aesy.core.text(doc, "language") ?? "" { "es" => true, "en" => false, _ => spanish }
         sound: aesy.core.flag(doc, "sound") ?? true
         glass: aesy.core.yes(doc, "glass")
+        rail: aesy.core.flag(doc, "rail") ?? true
+        screens: aesy.core.strings(doc, "screens")
     }
 }
 
 fn Prefs.encode(p: Prefs) -> str {
     let motion = match p.motion { .Full => "full", .Saver => "saver", .Still => "still" }
-    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass}}\n"
+    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass},\"rail\":${p.rail},\"screens\":${std.json.encode(p.screens)}}\n"
 }
 
 /// Lo único que se escribe a la vez. Abrir uno cierra el otro. Lo que es para un equipo lo lleva adentro: así no
@@ -37,7 +48,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source }
+enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb(Feed), Mirror { show: Feed, phone: Plugged }, Unmirror }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -83,10 +94,18 @@ enum Msg {
     /// Agranda o achica la carátula.
     Spill
     Player { id: str, name: str }
+    /// Abre o cierra la tarjeta de la pantalla del teléfono.
+    Mirroring
+    Screens { id: str, on: bool }
+    Watch(Feed)
+    Unmirror
+    Tend
     Motion(Motion)
     Spanish(bool)
     Sound(bool)
     Glass(bool)
+    /// Esconde o trae la barra de los equipos.
+    Rail
     Source(aesy.theme.Source)
     Toast(str)
     Hush(u64)
@@ -119,10 +138,18 @@ struct State {
     /// Cuándo se descartaron todas.
     swept: u64 = 0
     spilled: bool = false
+    mirroring: bool = false
+    mirror: Mirror = .Idle
+    /// Es hora de mirar cómo le va a `scrcpy`.
+    mirror_due: bool = false
     pictures: Vec<Picture> = []
     /// Las que ya se pidieron, y las que llegaron y todavía no están en la placa.
     asked: Vec<str> = []
     arrived: Vec<Arrived> = []
+    emoji: Option<Emoji> = .None
+    emoji_tried: bool = false
+    faces: Vec<Face> = []
+    faces_wanted: Vec<u64> = []
     /// Quiénes estaban y qué transferencias seguían, para que lo que cambia suene.
     present: Vec<str> = []
     moving: Vec<u64> = []
@@ -170,9 +197,13 @@ fn State.device(s: State) -> Option<aesy.model.Device> {
 fn State.let_go(mut s: State) {
     if !s.picked.is_empty() && s.model.at(s.picked) is .None { s.picked = "" }
     if s.typing.device() is .Some(id) && !(s.device() is .Some(d) && d.id == id) { s.write_in(.None) }
-    if s.typing.clone() is .Reply { device, notice, to } && s.notice(device, notice) is .Some(n) && n.reply_id != .Some(to) {
+    if s.typing.clone() is .Reply { device, notice, to } {
+        let n = s.notice(device, notice)
+        if n is .Some(n) && n.reply_id == .Some(to) { return }
+        let wrote = !s.draft.trim().is_empty()
         s.write_in(.None)
-        s.say(s.t("Ese aviso cambió: lo que escribiste no se mandó.", "That notification changed: what you wrote was not sent."))
+        // Descartarlo sin haber escrito nada no pierde nada.
+        if n is .Some(_) || wrote { s.say(if n is .Some(_) { s.t("Ese aviso cambió: lo que escribiste no se mandó.", "That notification changed: what you wrote was not sent.") } else { s.t("Ese aviso ya no está: lo que escribiste no se mandó.", "That notification is gone: what you wrote was not sent.") }) }
     }
 }
 
@@ -235,7 +266,11 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Dropped => s.drop_ready = true
         .Window { focused } => s.focused = focused
         .Pick(id) => { s.picked = move id; s.page = .Device; s.let_go() }
-        .Open(page) => { s.page = page; s.typing = .None }
+        .Open(page) => {
+            s.page = page
+            s.typing = .None
+            if page is .Add { s.orders.push(order("seek", { mut _o => })) }
+        }
         .Pair(id) => s.orders.push(order_for("pair", id))
         .Confirm { id, code } => s.orders.push(order("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) }))
         .Reject(id) => { s.typing = .None; s.orders.push(order_for("reject", id)) }
@@ -247,7 +282,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .PlayerDo { .. } => {}
                 _ => {}
             }
-            if message is .NoticeDismiss(gone) && s.model.at(id) is .Some(i) { s.model.devices[i].notices.retain { n => n.id != gone } }
+            if message is .NoticeDismiss(gone) && s.model.at(id) is .Some(i) { s.model.devices[i].notices.retain { n => n.id != gone }; s.let_go() }
             s.orders.push(send(id, message))
         }
         .Wish(wish) => s.wishes.push(wish)
@@ -272,11 +307,21 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Hint => if s.now > s.swept + 1500000000 { s.say(s.t("Mantené apretado para descartar todas.", "Press and hold to dismiss all.")) }
         .Spill => s.spilled = !s.spilled
         .Player { id, name } => if s.model.at(id) is .Some(i) { s.model.devices[i].player = move name }
+        .Mirroring => s.mirroring = !s.mirroring
+        .Screens { id, on } => {
+            s.prefs.screens.retain { x => x != id }
+            if on { s.prefs.screens.push(id) } else { s.wishes.push(.Unmirror) }
+            s.wishes.push(.Prefs)
+        }
+        .Watch(show) => if s.device() is .Some(d) && s.prefs.screens.contains(d.id) { s.wishes.push(.Adb(show)) }
+        .Unmirror => s.wishes.push(.Unmirror)
+        .Tend => s.mirror_due = true
         .Forget(host) => s.orders.push(order("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) }))
         .Motion(motion) => { s.prefs.motion = motion; s.wishes.push(.Prefs) }
         .Spanish(on) => { s.prefs.spanish = on; s.wishes.push(.Prefs) }
         .Sound(on) => { s.prefs.sound = on; s.wishes.push(.Prefs); if on { s.sound(.On) } }
         .Glass(on) => { s.prefs.glass = on; s.wishes.push(.Prefs) }
+        .Rail => { s.prefs.rail = !s.prefs.rail; s.wishes.push(.Prefs) }
         .Source(source) => { s.source = source; s.wishes.push(.Source) }
         .Toast(text) => s.say(text)
         .Hush(no) => if no == s.toast_no { s.toast = "" }
@@ -293,6 +338,7 @@ fn State.sweep(mut s: State, id: str, app: Option<str>) {
     for n in s.model.devices[i].notices { if n.clearable && (app is .None || app == .Some(n.app.clone())) { gone.push(n.id.clone()) } }
     for notice in gone { s.orders.push(send(id, .NoticeDismiss(notice.clone()))) }
     s.model.devices[i].notices.retain { n => !gone.any({ g => g == n.id }) }
+    s.let_go()
     s.swept = s.now
 }
 

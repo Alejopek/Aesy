@@ -1,0 +1,30 @@
+namespace aesy.sound.wav
+
+priv fn put(mut b: Vec<u8>, n: u32, bytes: u64) { for i in 0..bytes { b.push(((n >> (i * 8).to_u32()) & 0xff).to_u8()) } }
+
+/// WAV de 16 bits y un canal.
+priv fn wav(samples: Vec<i16>) -> Vec<u8> {
+    let size = (samples.len() * 2).to_u32()
+    let rate = aesy.sound.RATE.to_u32()
+    let b: Vec<u8> = []
+    b.append_copy(std.bytes.of_str("RIFF"))
+    put(mut b, 36 + size, 4)
+    b.append_copy(std.bytes.of_str("WAVEfmt "))
+    for (n, bytes) in [(16u32, 4u64), (1, 2), (1, 2), (rate, 4), (rate * 2, 4), (2, 2), (16, 2)] { put(mut b, n, bytes) }
+    b.append_copy(std.bytes.of_str("data"))
+    put(mut b, size, 4)
+    for s in samples { put(mut b, (s.to_i32() + 65536).to_u32() & 0xffff, 2) }
+    b
+}
+
+priv fn run(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for c in aesy.sound.CUES { std.sys.Fs.write("$dir/${c.name()}.wav", wav(aesy.sound.render(c)))? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("uso: aesy.sound.wav CARPETA"); return 2 }
+        try { run(args[0])?; 0 } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("No se pudo escribir en ${args[0]}."); 1 } }
+    }
+}

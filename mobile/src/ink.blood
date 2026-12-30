@@ -1,0 +1,73 @@
+namespace app
+
+// Un dibujo es una lista de contornos con su color, en el orden en que se pintan. Se calculan acá y los pinta la placa de
+// video (`InkView.kt`), lo que se mueve como triángulos: react-native-svg arma con el procesador una imagen nueva por
+// cuadro, y con la escena en movimiento gastaba un núcleo entero.
+
+struct Ink {
+    art: str = ""
+    /// El contorno recién rellenado: si va de nuevo, viaja como `=`.
+    last: str = ""
+}
+
+priv fn Ink.start(mut c: Ink, letter: str, ink: native.Color) {
+    if letter != "F" { c.last = "" }
+    c.art.push(letter)
+    c.art.push("${ink.argb}")
+}
+
+/// Rellena contornos de `liquid`. `grow` lo agranda parejo, en puntos de pantalla.
+fn Ink.fill(mut c: Ink, path: str, ink: native.Color, grow: f32 = 0.0) { if !path.is_empty() { c.start("F", ink); c.number(grow); c.outline(path) } }
+priv fn Ink.outline(mut c: Ink, path: str) {
+    if path == c.last { c.art.push("="); return }
+    c.art.push(path)
+    // De un dibujo con varios contornos, `=` repetiría solo el último.
+    c.last = if path[1..].contains("M") { "" } else { path.clone() }
+}
+/// Relleno donde los contornos se cruzan un número impar de veces: así se hace un agujero.
+fn Ink.mask(mut c: Ink, path: str, ink: native.Color) { c.start("E", ink); c.art.push(path) }
+/// Una barra de puntas redondas, vertical u horizontal.
+fn Ink.bar(mut c: Ink, x0: f32, y0: f32, x1: f32, y1: f32, ink: native.Color, wide: f32) {
+    let r = wide * 0.5
+    c.start("R", ink)
+    put(mut c.art, x0 - r, y0 - r)
+    put(mut c.art, x1 + r, y1 + r)
+    c.number(r)
+}
+fn Ink.dot(mut c: Ink, x: f32, y: f32, r: f32, ink: native.Color) { c.ring(x, y, r, ink, 0.0) }
+fn Ink.ring(mut c: Ink, x: f32, y: f32, r: f32, ink: native.Color, wide: f32) { c.start("O", ink); c.number(wide); put(mut c.art, x, y); c.number(r) }
+
+/// Lo mismo que `fill` y los trazos, con el punto `pivot`, `pivot` del contorno llevado a `x`, `y`, a escala y girado.
+@derive(Copy)
+struct Spot { x: f32, y: f32, scale: f32 = 1.0, turn: f32 = 0.0, pivot: f32 = 0.0 }
+
+fn Ink.fill_at(mut c: Ink, path: str, ink: native.Color, at: Spot) { c.start("F", ink); c.number(0.0); c.place(at); c.outline(path) }
+
+/// Un ícono con su centro en `at`, de `size` de lado.
+fn Ink.icon(mut c: Ink, icon: aesy.model.Icon, size: f32, ink: native.Color, at: Spot) {
+    c.start("S", ink)
+    c.number(icon.weight())
+    c.place(Spot { scale: at.scale * size / 24.0, pivot: 12.0, ..at })
+    c.art.push(icon_path(icon))
+}
+
+priv fn Ink.place(mut c: Ink, at: Spot) {
+    c.art.push("T")
+    put(mut c.art, at.x, at.y)
+    c.number(at.scale)
+    c.number(at.turn)
+    c.number(at.pivot)
+}
+
+/// Con tres decimales: un ícono de 24 llevado a 11 no se deforma.
+priv fn Ink.number(mut c: Ink, x: f32) {
+    let n = (std.num.clamp<f32>(x, -9999.0, 9999.0) * 1000.0).to_i32()
+    let m = if n < 0 { -n } else { n }
+    c.art.push(if n < 0 { " -" } else { " " })
+    c.art.push("${m / 1000}.${m % 1000 / 100}${m % 100 / 10}${m % 10}")
+}
+
+fn Ink.show(c: Ink, mut v: native.View<Msg>, key: str, w: f32, h: f32, style: native.Style) {
+    // Adentro solo hay letras mayúsculas, números, puntos y espacios: no hace falta escapar nada.
+    v.native(key, "Aesy.AesyInk", "{\"art\":\"${c.art}\"}", native.Style { width: w, height: h, ..style }) { _ => }
+}

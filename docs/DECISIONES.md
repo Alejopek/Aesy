@@ -138,6 +138,9 @@ El filtro de OpenAI cortó la revisión adversarial de Codex. No se reformula el
 regla pide otro proveedor distinto del que escribe, y Antigravity cumple. Alternativa si hace falta Codex:
 que Ale pida el acceso para trabajo de seguridad que ofrece el mensaje de error.
 
+2026-12-30: pasó también con una revisión de corrección, sin nada ofensivo en el pedido. Tampoco se reformuló. Con
+Antigravity sin cuota hasta el 6 de enero, lo escrito desde `350c82d` queda **sin revisar por otro proveedor**.
+
 ## 2026-12-29 · El latido lo inicia la PC
 
 HyperOS congeló el proceso de Android 25 s después de sacarlo de recientes, con servicio en primer plano y
@@ -249,3 +252,53 @@ Con un teléfono de verdad la lista de la ventana medía varias pantallas. Ahora
 avisó, se abre de a una, y pasando cinco apps las demás quedan detrás de un botón. Se agrupa por el nombre de la app
 porque es lo único que el protocolo garantiza. «Descartar» una app o todas manda un pedido por aviso, igual que hacerlo
 a mano: KDE Connect no tiene uno para varios. No pide confirmar, como el botón del propio Android.
+
+## 2026-12-30 · La interfaz es una escena, no un panel
+
+La primera versión se parecía demasiado a KDE Connect. Ahora la PC y el teléfono son dos cuerpos unidos por un hilo, lo
+que se puede hacer cuelga de él y lo que cruza se ve cruzar, en los dos lados. Todo se mueve con resortes, así que se
+puede interrumpir. El costo tiene tope: 30 cuadros por segundo si nadie toca nada, 60 si algo responde a la mano, cero sin
+foco. «Ahorro» deja solo lo que responde y «Quieto» no mueve nada.
+
+## 2026-12-30 · scrcpy lo abre la ventana
+
+El daemon no puede ejecutar programas, y así se queda. La ventana pregunta a `adb` qué hay enchufado y lanza `scrcpy` en
+una sesión propia: cerrar Aesy no cierra la pantalla del teléfono. Si hay más de un teléfono, elige la persona: no hay
+forma segura de saber cuál es el emparejado. Se descartó mostrarla adentro de Aesy: obliga a decodificar video, y
+scrcpy ya lo hace bien. Usar la cámara como webcam pide el módulo `v4l2loopback`, que no se instala sin permiso.
+
+## 2026-12-30 · Tailscale: preguntar, no configurar
+
+El daemon lee qué equipos hay y se anuncia solo a los de la misma persona que están en línea. No hay nada que tocar: si
+los dos tienen Tailscale, se encuentran. En «Agregar» se ve cuáles son.
+
+## 2026-12-30 · Los emojis se dibujan aparte
+
+`pkg/ui` no usa fuentes a color en Linux. La ventana lee Noto Color Emoji, saca el PNG de cada emoji y lo pone entre las
+palabras, cortando los renglones a mano. Solo en avisos y en lo que suena; si la fuente no está, quedan como antes. En el
+campo para responder todavía salen como cuadraditos.
+
+## 2026-12-30 · La barra se esconde contra el borde
+
+Con Ctrl+B o tocando la marca. Se recuerda. Queda una gota asomando para traerla con el mouse, y los atajos Ctrl+1 a
+Ctrl+9 siguen andando con la barra escondida.
+
+## 2026-12-30 · La app del teléfono manda triángulos
+
+En el Redmi, el inicio gastaba un núcleo entero y la memoria subía sola hasta 546 MB. El motivo no era Blood:
+`react-native-svg` arma con el procesador una imagen nueva del tamaño de la vista en cada cuadro. Se reemplazó por una vista
+propia, `AesyInk` (Kotlin). Blood sigue calculando todas las formas y la vista solo las pinta.
+
+- **Triángulos y no trazos.** Una forma que cambia en cada cuadro obliga a Android a pintarla con el procesador y subirla.
+  Las nuestras tienen los puntos enfrentados de a pares o se ven enteras desde el centro, así que los triángulos salen
+  directo. El borde se desvanece en un píxel porque la placa no suaviza triángulos.
+- **Viaja poco.** De cada punto va cuánto se mueve, en décimas; un contorno repetido es un `=`; la curva entre puntos la
+  completa la vista; los íconos se calculan una vez.
+- **Veinte cuadros por segundo si nadie toca nada, sesenta cuando algo se mueve.** Lo que queda es el costo fijo de
+  presentar un cuadro: con más, la batería lo paga y la escena, que respira despacio, no gana.
+
+Alternativas: dibujar la escena entera en Kotlin (gasta algo menos, pero lo visible dejaría de estar en Blood) o Skia
+(suma 8 MB). `react-native-svg` se sacó del proyecto.
+
+El servicio, además, guardaba cada aviso entero con sus fotos. Ahora guarda solo las acciones, que es lo que hace falta para
+responder.

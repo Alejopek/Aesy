@@ -325,6 +325,12 @@ object LoopbackTest {
             .put("payloadSize", 3)
             .put("payloadTransferInfo", JsonObj().put("port", 1740))
             .put("body", JsonObj().put("filename", "$side.txt").put("aesySum", true))
+        // Con el motor ocupado más de lo que se espera: si se dice que no salió, no puede salir después.
+        val busy = CountDownLatch(1)
+        hostA.scheduler.post { busy.await() }
+        check(!engA.sendPacket(idB.id, filePacket("late"), 50), "AR-3: a send nobody waited for reports false")
+        busy.countDown()
+        check(!gotB.await(500, TimeUnit.MILLISECONDS), "AR-3: and it is not sent afterwards")
         engA.sendPacket(idB.id, filePacket("from-a"))
         engB.sendPacket(idA.id, filePacket("from-b"))
         check(gotA.await(5, TimeUnit.SECONDS) && gotB.await(5, TimeUnit.SECONDS), "share.request reached Engine.runAction packet in both directions")
@@ -356,11 +362,13 @@ object LoopbackTest {
             media: Boolean = false,
             minimum: Boolean = false,
             conversation: Any = title,
+            ticker: String = "ticker",
+            clearable: Boolean = true,
             badge: String? = null,
             photo: String? = null,
             picture: String? = null,
         ) = NotificationInput(
-            key, app, "Example Chat", title, text, "ticker", "123", true, silent,
+            key, app, "Example Chat", title, text, ticker, "123", clearable, silent,
             ongoing, groupSummary, media, minimum, actions, canReply, badge, photo, picture, conversation,
         )
 
@@ -383,6 +391,10 @@ object LoopbackTest {
         imagePolicy.posted(input())
         val imageUpdate = imagePolicy.posted(input(picture = "0123456789abcdef0123456789abcdef")).payload
         check(imageUpdate?.silent == true && imageUpdate.pictureKey == "0123456789abcdef0123456789abcdef", "RE-1: image-only update reuses notification without alerting again")
+        val bare = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
+        bare.posted(input(text = "", ticker = "one"))
+        check(bare.posted(input(text = "", ticker = "two")).payload?.ticker == "two", "RE-1: without text the ticker is what is shown, so a new one is sent")
+        check(bare.posted(input(text = "", ticker = "two", clearable = false)).payload?.let { it.silent && !it.clearable } == true, "RE-1: no longer clearable reaches the PC, quietly")
         check(policy.posted(input(title = "Changed title")).payload?.title == "Changed title", "same text from someone else is resent")
         val changedText = policy.posted(input(title = "Changed title", text = "Updated")).payload
         val other = policy.current().single { it.key == first.key }.replyId
@@ -423,8 +435,8 @@ object LoopbackTest {
         val heavy = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
         val quotes = "\u0001".repeat(NotificationPolicy.MAX_FIELD_CHARS)
         for (i in 1..NotificationPolicy.MAX_NOTIFICATIONS) heavy.posted(input(key = "h$i", title = quotes, text = quotes + "$i", actions = List(8) { quotes }))
-        // `core` escribe el título y el texto dos veces: también en `ticker`.
-        fun wire(batch: List<NotificationPayload>) = batch.sumOf { n -> (listOf(n.title, n.text, n.title, n.text) + n.actions).sumOf { JsonStr(it).toJson().toByteArray().size } }
+        // `core` escribe dos veces lo que se muestra: también en `ticker`.
+        fun wire(batch: List<NotificationPayload>) = batch.sumOf { n -> (listOf(n.title, n.shown, n.title, n.shown) + n.actions).sumOf { JsonStr(it).toJson().toByteArray().size } }
         val batch = heavy.sync("device-a", 0)
         check(batch.isNotEmpty() && batch.last().key == "h${NotificationPolicy.MAX_NOTIFICATIONS}" && wire(batch) < LinkConnection.MAX_OUT_QUEUE_BYTES / 2, "LI-1: a full sync keeps the newest and fits in the connection (${wire(batch)})")
         for (text in listOf("\u0001", "\"", "\u20ac", "a")) {
@@ -434,6 +446,9 @@ object LoopbackTest {
             val sent = plain.sync("device-a", 0)
             check(wire(sent) < LinkConnection.MAX_OUT_QUEUE_BYTES / 2 && sent.last().key == "p1", "LI-1: long texts fit too, and an updated notice counts as the newest (${wire(sent)})")
         }
+        val bareHeavy = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
+        for (i in 1..NotificationPolicy.MAX_NOTIFICATIONS) bareHeavy.posted(input(key = "t$i", title = "t", text = "", ticker = quotes))
+        check(wire(bareHeavy.sync("device-a", 0)) < LinkConnection.MAX_OUT_QUEUE_BYTES / 2, "LI-1: notices with only a ticker count too")
         println("OK RE-1 (filtro, deduplicación, respuesta, cancelación y límites de notificaciones)")
     }
 

@@ -24,7 +24,7 @@ fn notices(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>)
         for i in 0..apps.len() {
             let open = s.app == .Some(apps[i].clone())
             if many && !s.all_apps && i >= APPS && !open { continue }
-            app_group(s, d, apps[i], open, k, dye, mut v)
+            app_group(s, d, apps[i], open, k, dye, w - 28.0, mut v)
         }
         if many { pill(mut v, "apps", .Some(if s.all_apps { .Up } else { .Down }), if s.all_apps { s.t("Ver menos", "Show less") } else { s.t("Ver las ${apps.len()} apps", "Show all ${apps.len()} apps") }, k.inside(dye), .Apps) }
     }
@@ -74,7 +74,7 @@ priv fn app_badge(s: State, d: aesy.model.Device, app: str, size: f32, k: Look, 
     }
 }
 
-priv fn app_group(s: State, d: aesy.model.Device, app: str, open: bool, k: Look, dye: Dye, mut v: ui.View<Msg>) {
+priv fn app_group(s: State, d: aesy.model.Device, app: str, open: bool, k: Look, dye: Dye, w: f32, mut v: ui.View<Msg>) {
     let count: u64 = 0
     let loose = false
     let last = ""
@@ -95,7 +95,7 @@ priv fn app_group(s: State, d: aesy.model.Device, app: str, open: bool, k: Look,
                 app_badge(s, d, app, 34.0 + 1.5 * near, k, mut v)
                 v.col("c", ui.Box { w: .Fill, gap: 1.0 }) { v =>
                     write(mut v, "a", name, if open { 13.5 } else { 12.0 }, if open { MEDIUM } else { PLAIN }, if open { k.ink } else { k.soft })
-                    if !open { v.text_box("t", last, .Fill, .Fixed(18.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(13.5, MEDIUM), fade_enter: true })) }
+                    if !open { rich(s, mut v, "t", last, 13.5, MEDIUM, k.ink, w - (if loose { 142.0 } else { 98.0 }), 1) }
                 }
                 // Un solo trazo que se cruza o se acuesta: más y menos son la misma forma.
                 v.canvas("d", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ => paint_fold(mut c, 16.0, wet, near, k.soft) }
@@ -104,7 +104,7 @@ priv fn app_group(s: State, d: aesy.model.Device, app: str, open: bool, k: Look,
             if loose { round(mut v, "x", .Close, s.t("Descartar lo de $app", "Dismiss everything from $app"), 34.0, k.bare(), .Sweep { id: d.id.clone(), app: .Some(app.clone()) }) }
         }
         if !open { return }
-        for n in d.notices { if n.app == app { notice(s, d, n, k, dye, mut v) } }
+        for n in d.notices { if n.app == app { notice(s, d, n, k, dye, w - 22.0, mut v) } }
         v.spacer("low", .Fill, .Fixed(6.0))
     }
 }
@@ -118,14 +118,15 @@ priv fn paint_fold(mut c: ui.canvas.Ctx, size: f32, open: f32, near: f32, ink: u
     c.line(ui.canvas.Pt.new(mid - x, mid - y), ui.canvas.Pt.new(mid + x, mid + y), stroke(2.0, ink))
 }
 
-priv fn notice(s: State, d: aesy.model.Device, n: aesy.core.Notice, k: Look, dye: Dye, mut v: ui.View<Msg>) {
+priv fn notice(s: State, d: aesy.model.Device, n: aesy.core.Notice, k: Look, dye: Dye, w: f32, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: -18.0, transition: .Curve(HONEY.enter), pad: ui.Insets { left: 14.0, right: 8.0, top: 6.0, bottom: 8.0 } })
     v.col("n${n.id}", ui.Box { style: st, w: .Fill, gap: 8.0 }) { v =>
         v.row("r", ui.Box { gap: 12.0 }) { v =>
             if s.picture(n.photo) is .Some(face) { portrait(mut v, "face", face.small, 36.0, 18.0) }
+            let room = w - (if s.picture(n.photo) is .Some(_) { 48.0 } else { 0.0 }) - (if n.clearable { 46.0 } else { 0.0 })
             v.col("c", ui.Box { w: .Fill, gap: 2.0 }) { v =>
-                write(mut v, "t", if n.title.is_empty() { n.text } else { n.title }, 14.0, MEDIUM, k.ink)
-                if !n.title.is_empty() && !n.text.is_empty() { write(mut v, "x", n.text, 13.0, PLAIN, k.ink) }
+                rich(s, mut v, "t", if n.title.is_empty() { n.text } else { n.title }, 14.0, MEDIUM, k.ink, room, 0)
+                if !n.title.is_empty() && !n.text.is_empty() { rich(s, mut v, "x", n.text, 13.0, PLAIN, k.ink, room, 0) }
             }
             if n.clearable { round(mut v, "x", .Close, s.t("Descartar", "Dismiss"), 34.0, k.bare(), .Send { id: d.id.clone(), message: .NoticeDismiss(n.id.clone()) }) }
         }

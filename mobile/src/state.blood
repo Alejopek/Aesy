@@ -1,7 +1,7 @@
 namespace app
 
 @derive(Copy, Eq)
-enum Page { Pad, Permits, Settings, Apps }
+enum Page { Pad, Permits, Settings, Apps, Add }
 
 @derive(Copy, Eq)
 enum Motion { Full, Saver, Still }
@@ -27,6 +27,7 @@ struct Prefs {
     /// Vacío: el del sistema.
     language: str = ""
     speed: u64 = 100
+    sound: bool = true
     /// Los últimos colores de la PC, para no arrancar con otros.
     pc: Option<aesy.core.Theme> = .None
 }
@@ -38,6 +39,8 @@ struct Status {
     notifications: bool = false
     post: bool = false
     battery: bool = false
+    /// Lo que suena en la PC también se maneja desde los avisos y la pantalla bloqueada.
+    remote_media: bool = false
     maker: str = ""
     language: str = ""
     accent: Option<u32> = .None
@@ -47,8 +50,8 @@ struct Status {
 struct App { id: str, name: str, on: bool }
 
 /// Qué se hace con la respuesta del servicio.
-@derive(Copy, Eq)
-enum Question { Snapshot, Status, Apps, Order }
+@derive(Eq)
+enum Question { Snapshot, Status, Apps, Order, Picture, Ring(str) }
 
 @derive(Eq)
 struct Ask { no: u64, body: str, what: Question }
@@ -85,11 +88,27 @@ pub struct State {
     toast_no: u64 = 0
     awake: bool = true
     ticks: u64 = 0
+    was: aesy.theme.Tones
+    tones: aesy.theme.Tones
+    /// La galleta de las cuentas: no cambia, así que se arma una sola vez.
+    cookie: str
+    flights: Vec<Flight> = []
+    /// La carátula cubre la tarjeta de lo que suena.
+    spilled: bool = false
+    /// Las últimas carátulas, listas para dibujar, y las que ya se pidieron.
+    arts: Vec<(str, str)> = []
+    arts_asked: Vec<str> = []
+    /// Este teléfono está sonando porque lo buscan.
+    ringing: bool = false
+    /// Quién estaba y qué se movía: lo que cambió, suena.
+    present: Vec<str> = []
+    moving: Vec<u64> = []
 }
 
 pub fn init() -> State {
     let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true).layered()
-    State { from: p, to: p }
+    let tones = p.tones()
+    State { from: p, to: p, was: tones, tones, cookie: cookie_path() }
 }
 
 @derive(Eq)
@@ -134,6 +153,11 @@ pub enum Msg {
     Filter { id: str, on: bool }
     Access(str)
     Hush(u64)
+    Spill
+    Sound(bool)
+    RemoteMedia(bool)
+    /// Que este teléfono deje de sonar.
+    HushMe
 }
 
 fn State.spanish(s: State) -> bool {
@@ -182,7 +206,7 @@ priv fn request(name: str, body: (mut std.json.Writer) -> ()) -> str {
 /// El módulo recibe un texto con el pedido adentro.
 fn argument(body: str) -> str { "[${std.json.encode(body)}]" }
 
-priv fn State.ask(mut s: State, what: Question, move body: str) {
+priv fn State.ask(mut s: State, move what: Question, move body: str) {
     s.asked += 1
     s.asks.push(Ask { no: s.asked, body: move body, what })
 }
@@ -215,6 +239,8 @@ priv fn State.repaint(mut s: State) {
     if s.to == p { return }
     s.from = s.to
     s.to = p
+    s.was = s.tones
+    s.tones = p.tones()
     s.themes += 1
 }
 
@@ -230,6 +256,7 @@ fn Prefs.encode(p: Prefs) -> str {
         o.field_str("motion", match p.motion { .Full => "full", .Saver => "saver", .Still => "still" })
         o.field_str("language", p.language)
         o.field_u64("speed", p.speed)
+        o.field_bool("sound", p.sound)
         if p.pc is .Some(t) { o.field_raw("pc", (aesy.core.Message.Theme(t.clone()).encode(0).to_str() ?? "{}").trim()) ?? () }
     }
     (try w.finish_bytes().to_str()).ok() ?? "{}"
@@ -251,6 +278,7 @@ fn Prefs.parse(text: str) -> Prefs {
         motion: match aesy.core.text(o, "motion") ?? "" { "saver" => .Saver, "still" => .Still, _ => .Full }
         language: match aesy.core.text(o, "language") ?? "" { "es" => "es", "en" => "en", _ => "" }
         speed: std.num.clamp(aesy.core.count(o, "speed") ?? 100, 40, 300)
+        sound: aesy.core.flag(o, "sound") ?? true
     }
 }
 
@@ -274,6 +302,11 @@ priv fn State.reason(s: State, why: str) -> str {
 priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) {
     let linked = [(d.id.clone(), d.link) for d in s.model.devices if d.paired && d.online]
     let running = [t.no for t in s.model.transfers if t.progress is .Active]
+    match aesy.core.text(e, "event") ?? "" {
+        "ringing" => { s.ringing = aesy.core.yes(e, "on"); return }
+        "picture" => { s.keep_art(aesy.core.text(e, "key") ?? "", aesy.core.text(e, "data") ?? ""); return }
+        _ => {}
+    }
     let news = s.model.apply(e, cmds.time().to_u64() * 1000000)
     for d in s.model.devices {
         // Nada de esto se guarda: al unirse, y al abrir la app, se pregunta de nuevo.
@@ -289,6 +322,7 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
         s.pages.retain { p => !(p is .Pad) && !(p is .Permits) }
     }
     s.let_go()
+    s.ask_art()
     if s.device() is .Some(d) && !(d.online && d.paired) && s.pages.contains(.Pad) { s.pages.retain { p => !(p is .Pad) }; s.keyboard = false }
     match news {
         .None | .Some(.Reply { .. }) => {}
@@ -317,6 +351,43 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
     }
 }
 
+/// Una carátula llega en base64 y pesa poco: con las últimas alcanza.
+priv const MAX_ARTS: u64 = 4
+
+fn State.art(s: State, key: str) -> Option<str> {
+    for a in s.arts { if a.0 == key { return .Some(a.1.clone()) } }
+    .None
+}
+
+priv fn State.keep_art(mut s: State, key: str, data: str) {
+    // Solo las que se pidieron.
+    if data.is_empty() || !s.arts_asked.contains(key) || s.art(key) is .Some(_) { return }
+    let kind = if data.starts_with("iVBOR") { "png" } else { "jpeg" }
+    s.arts.push((key.clone(), "data:image/$kind;base64,$data"))
+}
+
+priv fn State.ask_art(mut s: State) {
+    let d = s.device() ?? return
+    let key = (d.current() ?? return).art ?? return
+    if key.is_empty() || s.arts_asked.contains(key) || !d.allows("media") { return }
+    if s.arts_asked.len() >= MAX_ARTS {
+        let gone = s.arts_asked[0].clone()
+        s.arts_asked.retain { k => k != gone }
+        s.arts.retain { a => a.0 != gone }
+    }
+    s.arts_asked.push(key.clone())
+    s.ask(.Picture, request("picture", { mut o => o.field_str("id", d.id); o.field_str("of", "player"); o.field_str("key", key) }))
+}
+
+/// Lo que acaba de llegar cruza la escena. Lo viejo, que viene junto al abrir, no.
+priv fn State.see_arrive(mut s: State, e: std.json.Value, now: i64) {
+    if aesy.core.text(e, "event") != .Some("packet") || !(s.device() is .Some(d) && aesy.core.text(e, "id") == .Some(d.id.clone())) { return }
+    let tone: aesy.theme.Tone = match aesy.core.text(e.get_view("packet") ?? return, "type") ?? "" {
+        "kdeconnect.ping" => .Ping, "kdeconnect.share.request" => .Text, "kdeconnect.clipboard" => .Screen, "kdeconnect.findmyphone.request" | "aesy.ring" => .Ring, _ => return,
+    }
+    s.fly(tone, true, .None, now)
+}
+
 /// Lo que se escribía para un equipo se cierra si ya no es el que se mira.
 priv fn State.let_go(mut s: State) {
     if s.typing.clone() is .Text { device } && !(s.device() is .Some(d) && d.id == device) { s.typing = .None; s.draft = "" }
@@ -332,11 +403,16 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
             // Recién arrancado, el servicio tarda un momento en contestar.
             s.tries += 1
             if s.tries < MAX_TRIES { cmds.after(200.0, .Look) } else { s.broken = why }
-        } else if ask.what is .Order { s.say(s.reason(why), mut cmds) }
+        } else if ask.what.clone() is .Ring(id) && why == "unsupported" {
+            // KDE Connect solo sabe empezar a sonar.
+            s.ask(.Order, packet(id, .Find))
+        } else if ask.what is .Order | .Ring(_) { s.say(s.reason(why), mut cmds) }
         return
     }
     match ask.what {
-        .Order => {}
+        .Order | .Ring(_) => {}
+        // Si no estaba guardada llega después, como novedad.
+        .Picture => s.keep_art(aesy.core.text(o, "key") ?? "", aesy.core.text(o, "data") ?? ""),
         .Snapshot => {
             s.tries = 0
             s.broken = ""
@@ -344,10 +420,11 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
             s.ask(.Status, request("status", { mut _ => }))
             let events = o.get_view("events") ?? return
             for i in 0..events.len() { if events.at_view(i) is .Some(e) { s.hear(e.to_owned(), mut cmds) } }
+            s.sound_changes(true, mut cmds)
         }
         .Status => {
             s.status = Status {
-                known: true, notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
+                known: true, remote_media: aesy.core.yes(o, "remote_media"), notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
                 maker: aesy.core.text(o, "maker") ?? "", language: aesy.core.text(o, "language") ?? ""
                 accent: if aesy.core.count(o, "accent") is .Some(rgb) && rgb <= 0xffffff { .Some(rgb.to_u32()) } else { .None }
             }
@@ -432,6 +509,7 @@ priv fn State.submit(mut s: State, mut cmds: native.Cmds<Msg>) {
             let d = s.model.devices[s.model.at(device) ?? return].clone()
             // El borrador queda: se puede mandar cuando vuelva.
             if !d.online || !d.paired { s.say(s.reason(if d.online { "unpaired" } else { "offline" }), mut cmds); return }
+            s.fly(.Text, false, .Some(2), cmds.time())
             s.ask(.Order, packet(d.id, if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }))
         }
         .Address => s.ask(.Order, request("connect", { mut o => o.field_str("host", text) })),
@@ -452,6 +530,7 @@ priv fn State.submit(mut s: State, mut cmds: native.Cmds<Msg>) {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    if s.cue_for(msg) is .Some(c) { s.cue(c, mut cmds) }
     match move msg {
         .Loaded(body) => {
             s.prefs = Prefs.parse(body)
@@ -463,7 +542,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Event(body) => {
             let o = aesy.core.parse_json(std.bytes.of_str(body), 8388608) ?? return
             let line = aesy.core.text(o, "line") ?? return
-            s.hear(aesy.core.parse_json(std.bytes.of_str(line), 4194304) ?? return, mut cmds)
+            let e = aesy.core.parse_json(std.bytes.of_str(line), 4194304) ?? return
+            s.see_arrive(e, cmds.time())
+            let first = !s.model.ready
+            s.hear(e, mut cmds)
+            s.sound_changes(first, mut cmds)
         }
         .Answer { no, ok, body } => for i in 0..s.asks.len() {
             if s.asks[i].no != no { continue }
@@ -472,7 +555,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.answered(ask, ok, body, mut cmds)
             return
         }
-        .Leave => { s.awake = false; s.held = .None }
+        .Leave => {
+            // Escondida no gasta: ni gotas a medio camino ni carátulas en memoria.
+            s.awake = false
+            s.held = .None
+            s.flights.clear()
+            s.arts.clear()
+            s.arts_asked.clear()
+        }
         .Return => { s.awake = true; s.tries = 0; s.refresh() }
         .Tick => s.ticks += 1,
         .Dark(dark) => { s.dark = dark; s.repaint() }
@@ -481,6 +571,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.pages.push(page)
             s.typing = .None
             if page is .Permits && s.device() is .Some(d) { s.picked = d.id.clone() }
+            // Anunciarse de nuevo hace que los demás contesten.
+            if page is .Add { cmds.call("Aesy", "start", "[]") }
             if page is .Apps { s.ask(.Apps, request("apps", { mut _ => })) }
         }
         .Back => { let _ = s.pages.pop() ?? Page.Pad; s.typing = .None; s.keyboard = false }
@@ -488,7 +580,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             let d = s.device() ?? return
             // Fija el equipo: si mientras tanto se une otro, nada cambia de destino.
             s.picked = d.id.clone()
-            if d.allows(feature_of(act)) { s.run(act, d.id); return }
+            if d.allows(feature_of(act)) {
+                if act is .Clip { s.fly(.Screen, false, .Some(1), cmds.time()) }
+                s.run(act, d.id)
+                return
+            }
             let name = aesy.model.feature_name(s.spanish(), feature_of(act))
             cmds.ask(s.t("$name está apagado para ${d.name}", "$name is off for ${d.name}"), permit_detail(s, feature_of(act)), [
                 native.Choice<Msg> { label: s.t("Ahora no", "Not now"), msg: .Tick, cancel: true }
@@ -502,7 +598,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.ask(.Order, request("allow", { mut o => o.field_str("id", d.id); o.field_str("feature", feature_of(act)); o.field_bool("on", true) }))
             s.run(act, d.id)
         }
-        .Pair(id) => { s.picked = id.clone(); s.let_go(); s.order("pair", id) }
+        .Pair(id) => { s.pages.clear(); s.picked = id.clone(); s.let_go(); s.order("pair", id) }
         .Confirm { id, code } => s.ask(.Order, request("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) })),
         .Reject(id) => { s.pages.clear(); s.order("reject", id) }
         .Unpair(id) => {
@@ -518,7 +614,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 if feature == "volume" { s.ask(.Order, packet(id, .SinksAsk)) }
             }
         }
-        .Send { id, message } => s.ask(.Order, packet(id, message)),
+        .Send { id, message } => {
+            if message is .Ping { .. } { s.fly(.Ping, false, .Some(4), cmds.time()) }
+            if message is .Ring(on) && on { s.fly(.Ring, false, .Some(3), cmds.time()) }
+            s.ask(if message is .Ring(on) && on { .Ring(id.clone()) } else { .Order }, packet(id, message))
+        }
         .Cancel(no) => s.ask(.Order, request("cancel", { mut o => o.field_u64("transfer", no) })),
         .Clear => { cmds.animate(); s.model.transfers.retain { t => t.progress is .Active } }
         .Type(what) => { s.typing = what; s.draft = "" }
@@ -561,6 +661,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .Access(what) => s.ask(.Order, request("open", { mut o => o.field_str("what", what) })),
         .Hush(no) => if no == s.toast_no { s.toast = "" }
+        .Spill => s.spilled = !s.spilled,
+        .Sound(on) => { s.prefs.sound = on; cmds.save("prefs", s.prefs.encode()); if on { s.cue(.On, mut cmds) } }
+        .RemoteMedia(on) => { s.status.remote_media = on; s.ask(.Order, request("remote_media", { mut o => o.field_bool("on", on) })) }
+        .HushMe => { s.ringing = false; s.ask(.Order, request("hush", { mut _ => })) }
     }
 }
 

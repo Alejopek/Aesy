@@ -12,6 +12,9 @@ mkdir -p "$out"
 rm -f workspace.blood
 bash compartir.sh
 (cd bridge && blood build . --emit cdylib --target android-arm64 -o "$out/libaesy.so")
+sonidos="$PWD/modules/aesy/android/src/main/assets/aesy"
+mkdir -p "$sonidos"
+(cd .. && blood run sound/wav -- "$sonidos")
 npx expo prebuild -p android --no-install --no-clean
 cd android
 ./gradlew -I ../sdk.gradle --no-daemon --no-parallel -Dorg.gradle.workers.max=4 -Dorg.gradle.jvmargs=-Xmx3g \

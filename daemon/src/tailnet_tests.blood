@@ -1,0 +1,20 @@
+namespace aesy.daemon
+
+priv fn status(code: str, body: str) -> Vec<u8> { std.bytes.of_str("HTTP/1.0 $code\r\nContent-Type: application/json\r\n\r\n$body") }
+
+test "de Tailscale entran solo los equipos de la misma persona" {
+    let mine = "{\"HostName\":\"Redmi\",\"OS\":\"android\",\"UserID\":7,\"Online\":true,\"TailscaleIPs\":[\"fd7a::1\",\"100.64.0.2\"]}"
+    let off = "{\"HostName\":\"casa\\u202e\",\"OS\":\"linux\",\"UserID\":7,\"Online\":false,\"TailscaleIPs\":[\"100.64.0.3\"]}"
+    let theirs = "{\"HostName\":\"ajeno\",\"OS\":\"android\",\"UserID\":8,\"Online\":true,\"TailscaleIPs\":[\"100.64.0.4\"]}"
+    let body = "{\"BackendState\":\"Running\",\"Self\":{\"UserID\":7},\"Peer\":{\"nodekey:a\":$mine,\"nodekey:b\":$theirs,\"nodekey:c\":$off}}"
+    let good = status("200 OK", body)
+    let .Some(peers) = tailnet_answer(good) else { assert false; return }
+    assert peers.len() == 2
+    assert peers[0].name == "Redmi" && peers[0].kind == "phone" && peers[0].online && peers[0].ip.text() == "100.64.0.2"
+    assert peers[1].name == "casa" && peers[1].kind == "desktop" && !peers[1].online
+    // Apagado, sin permiso, cortada a la mitad o sin pares.
+    assert tailnet_answer(status("200 OK", body.replace("Running", "Stopped"))) is .None
+    assert tailnet_answer(status("403 Forbidden", body)) is .None
+    assert tailnet_answer(good[0..good.len() - 1]) is .None && tailnet_answer([]) is .None
+    assert tailnet_answer(status("200 OK", "{\"BackendState\":\"Running\",\"Self\":{\"UserID\":7},\"Peer\":null}")) is .Some(none) && none.is_empty()
+}

@@ -1,0 +1,195 @@
+namespace app
+
+// Las formas líquidas, como contornos. Cada parte es un solo trazo relleno: un cuadro le cuesta a Android unas pocas
+// formas y no cientos de líneas. No saben qué muestran; eso está en `hero` y en las pantallas.
+
+const TAU: f32 = 6.2831853
+
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn unit(x: f32) -> f32 { std.num.clamp<f32>(x, 0.0, 1.0) }
+
+/// Una loma de altura 1 centrada en `at`, y 0 fuera de `half`.
+fn hump(t: f32, at: f32, half: f32) -> f32 {
+    let d = (t - at) / half
+    if d <= -1.0 || d >= 1.0 { return 0.0 }
+    let q = 1.0 - d * d
+    q * q
+}
+
+/// Con un decimal alcanza, y el teléfono lee cada trazo en cada cuadro.
+fn put(mut d: str, x: f32, y: f32) { tenth(mut d, x); tenth(mut d, y) }
+
+priv fn tenths(x: f32) -> i32 { std.f32.round(std.num.clamp<f32>(x, -9999.0, 9999.0) * 10.0).to_i32() }
+priv fn tenth(mut d: str, x: f32) {
+    let n = tenths(x)
+    let m = if n < 0 { -n } else { n }
+    d.push(if n < 0 { " -" } else { " " })
+    digits(mut d, (m / 10).to_u32())
+    d.push_byte(46)
+    digits(mut d, (m % 10).to_u32())
+}
+/// A mano: se escriben unos mil por cuadro.
+priv fn digits(mut d: str, n: u32) {
+    let place: u32 = 1
+    while n / place >= 10 { place *= 10 }
+    while place > 0 { d.push_byte((48 + n / place % 10).to_u8()); place /= 10 }
+}
+
+/// Escribe un contorno cerrado: de cada punto, cuánto se mueve desde el anterior, en décimas. El primero, desde el cero. `M`
+/// tiene los puntos enfrentados de a pares y `C` se ve entero desde su centro.
+priv struct Pen { d: str = "M", x: i32 = 0, y: i32 = 0 }
+priv fn Pen.to(mut p: Pen, x: f32, y: f32) {
+    let (a, b) = (tenths(x), tenths(y))
+    for n in [a - p.x, b - p.y] { p.d.push(if n < 0 { "-" } else { " " }); digits(mut p.d, (if n < 0 { -n } else { n }).to_u32()) }
+    p.x = a
+    p.y = b
+}
+priv fn Pen.close(p: Pen) -> str { "${p.d}Z" }
+
+@derive(Copy)
+struct Knot { x: f32, y: f32, half: f32 }
+
+/// El contorno de una línea con grosor propio en cada punto.
+fn ribbon(knots: Vec<Knot>) -> str {
+    let n = knots.len()
+    if n < 2 { return "" }
+    let pen = Pen {}
+    let below: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let a = knots[if i == 0 { 0 } else { i - 1 }]
+        let b = knots[if i + 1 == n { i } else { i + 1 }]
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        let len = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+        let k = knots[i]
+        let (nx, ny) = (dy / len * k.half, -dx / len * k.half)
+        pen.to(k.x + nx, k.y + ny)
+        below.push((k.x - nx, k.y - ny))
+    }
+    for i in 0..n {
+        let p = below[n - 1 - i]
+        pen.to(p.0, p.1)
+    }
+    pen.close()
+}
+
+/// Llega, se pasa y vuelve: lo que tiene peso y es blando. `HONEY`, para lo grande.
+const JELLY: native.Motion = native.Motion { stiffness: 300.0, damping: 13.0 }
+const HONEY: native.Motion = native.Motion { stiffness: 130.0, damping: 13.0 }
+/// Lo que se derrama no rebota.
+const SPILL: native.Motion = native.Motion { stiffness: 26.0, damping: 11.0 }
+
+/// Nace y muere en cero mientras `x` va de 0 a 1.
+fn swing(x: f32) -> f32 { 4.0 * x * (1.0 - x) }
+
+/// Un contorno cerrado que se ve entero desde su centro. `reach` da el radio en cada ángulo.
+priv fn round_path(x: f32, y: f32, steps: u64, reach: |f32| -> f32) -> str {
+    let pen = Pen { d: "C" }
+    for i in 0..steps {
+        let a = TAU * i.to_f32() / steps.to_f32()
+        let r = reach(a)
+        pen.to(x + r * std.f32.cos(a), y + r * std.f32.sin(a))
+    }
+    pen.close()
+}
+
+/// Radio de un cuadrado blando de medio ancho `a` y medio alto `b`.
+priv fn soft_reach(angle: f32, a: f32, b: f32) -> f32 {
+    let (x, y) = (std.f32.cos(angle) / a, std.f32.sin(angle) / b)
+    let (xx, yy) = (x * x, y * y)
+    1.0 / std.f32.sqrt(std.f32.sqrt(xx * xx + yy * yy))
+}
+
+/// Una galleta de borde ondulado en una grilla de 100 con el centro en 0. No cambia: se gira al pintarla.
+fn cookie_path() -> str { round_path(0.0, 0.0, 72) { a => 46.0 + 2.4 * std.f32.cos(9.0 * a) } }
+
+/// Un cuerpo que respira. `ball` de 0 a 1 lo vuelve una gota redonda; `live`, cuánto se mueve el borde.
+fn body_path(x: f32, y: f32, a: f32, b: f32, ball: f32, live: f32, time: f32) -> str {
+    round_path(x, y, 44) { t => mix(soft_reach(t, a, b), (a + b) * 0.5, ball) + live * (std.f32.sin(3.0 * t + time * 1.3) + 0.6 * std.f32.sin(2.0 * t - time * 0.9)) }
+}
+
+/// El líquido adentro de un cuerpo, hasta donde llega y con olas arriba. Nunca se sale.
+fn fill_path(x: f32, y: f32, a: f32, b: f32, level: f32, crest: f32, time: f32) -> str {
+    if level <= 0.01 { return "" }
+    let surface = y + b - unit(level) * b * 2.0
+    let crest = crest * unit(swing(unit(level)) * 2.5)
+    let pen = Pen {}
+    let bottom: Vec<(f32, f32)> = []
+    let n: u64 = 28
+    for i in 0..(n + 1) {
+        // Más juntos en los costados, donde el borde cae a pique.
+        let q = -std.f32.cos(TAU * 0.5 * i.to_f32() / n.to_f32())
+        let qq = q * q
+        let half = b * std.f32.sqrt(std.f32.sqrt(std.num.max<f32>(1.0 - qq * qq, 0.0)))
+        let wave = surface + crest * (std.f32.sin(q * 3.4 + time * 2.2) + 0.45 * std.f32.sin(q * 6.1 - time * 3.1))
+        pen.to(x + a * q, std.num.clamp<f32>(wave, y - half, y + half))
+        bottom.push((x + a * q, y + half))
+    }
+    for i in 0..(n + 1) { let p = bottom[n - i]; pen.to(p.0, p.1) }
+    pen.close()
+}
+
+/// El cuello que une dos gotas cuando se acercan: en las puntas mide casi como ellas, y en el medio `waist`.
+fn neck_path(x0: f32, x1: f32, y0: f32, y1: f32, r: f32, waist: f32) -> str {
+    if x1 - x0 < 1.0 || waist <= 0.4 { return "" }
+    ribbon([{
+        let t = i.to_f32() / 14.0
+        let near = 1.0 - swing(t)
+        Knot { x: mix(x0, x1, t), y: mix(y0, y1, t), half: mix(waist, r * 1.64, near * near * near) * 0.5 }
+    } for i in 0..15])
+}
+
+/// Todo menos una mancha que crece desde `x`, `y`: tinta que se derrama y destapa lo de atrás. Va con `Ink.mask`. Tapa el
+/// doble de `h`, por si con letra grande lo de atrás es más alto.
+fn spill_path(w: f32, h: f32, x: f32, y: f32, part: f32) -> str {
+    // Hasta la punta más lejana y ni un poco más: lo que sobra es tiempo en que no se ve nada.
+    let (dx, dy) = (std.num.max<f32>(x, w - x), std.num.max<f32>(y, h - y))
+    let far = std.f32.sqrt(dx * dx + dy * dy) * 1.04
+    let pen = Pen {}
+    for (a, b) in [(0.0f32, 0.0f32), (w + 1.0, 0.0), (w + 1.0, h * 2.0), (0.0, h * 2.0)] { pen.to(a, b) }
+    let d = pen.close()
+    // Lóbulos que se adelantan y después se alcanzan.
+    d.push(round_path(x, y, 64) { a =>
+        let lobes = 0.16 * std.f32.sin(3.0 * a + 0.7) + 0.10 * std.f32.sin(5.0 * a + 2.1) + 0.06 * std.f32.sin(9.0 * a)
+        far * part * (1.0 + lobes * swing(unit(part)) * 1.4)
+    })
+    d
+}
+
+/// Avance, volumen y tiempo: lo hecho ondula, lo que falta queda quieto.
+fn wave_path(w: f32, h: f32, part: f32, swell: f32, phase: f32) -> str {
+    let (x0, x1) = (3.0f32, w - 3.0)
+    let at = mix(x0, x1, unit(part))
+    let steps = std.num.clamp(((at - x0) / 4.0).to_u64(), 1, 120)
+    let knots: Vec<Knot> = []
+    for i in 0..(steps + 1) {
+        let x = mix(x0, at, i.to_f32() / steps.to_f32())
+        // Las puntas quedan sobre la línea, así no salta al empezar ni al terminar.
+        let calm = unit((x - x0) / 14.0) * unit((at - x) / 14.0)
+        knots.push(Knot { x, y: h * 0.5 + swell * calm * std.f32.sin(x / 34.0 * TAU - phase * TAU), half: 2.0 })
+    }
+    ribbon(knots)
+}
+
+/// Trazos de un ícono.
+fn icon_path(icon: aesy.model.Icon) -> str {
+    let d = ""
+    for s in icon.strokes() {
+        match s {
+            .Line(a, b, x, y) => { d.push("M"); put(mut d, a, b); d.push("L"); put(mut d, x, y) }
+            .Arc(x, y, r, from, to) => {
+                // Un arco de vuelta entera empieza y termina en el mismo punto: van dos medios.
+                let half = (to - from) * 0.5
+                d.push("M")
+                put(mut d, x + r * std.f32.cos(from * TAU), y + r * std.f32.sin(from * TAU))
+                for i in 1..3 {
+                    let a = (from + half * i.to_f32()) * TAU
+                    d.push("A")
+                    put(mut d, r, r)
+                    d.push(" 0 0 1")
+                    put(mut d, x + r * std.f32.cos(a), y + r * std.f32.sin(a))
+                }
+            }
+        }
+    }
+    d
+}

@@ -2,7 +2,7 @@
 Package {
     name: "aesy.desktop"
     entry: "aesy.desktop.main"
-    caps: [.Net, .Env, .Fs, .Clock, .Stdio]
+    caps: [.Net, .Env, .Fs, .Clock, .Stdio, .Process]
     ffi: Ffi { symbols: ["inotify_*"] }
     deps: [
         Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }

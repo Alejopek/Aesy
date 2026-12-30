@@ -329,7 +329,7 @@ class AesyService : Service() {
             val key = parsed.str("key") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
             if (onlinePairedDevices().none { it.first == id }) return JsonObj().put("ok", false).put("why", "offline").toJson()
             val bytes = picturePlugin.cached(of, key) ?: picturePlugin.request(id, of, key)
-            return JsonObj().put("ok", true).apply { bytes?.let { put("data", java.util.Base64.getEncoder().encodeToString(it)) } }.toJson()
+            return JsonObj().put("ok", true).put("key", key).apply { bytes?.let { put("data", java.util.Base64.getEncoder().encodeToString(it)) } }.toJson()
         }
         if (parsed.str("do") == "hush") {
             FindMyPhonePlugin.instance?.stopAlarm()

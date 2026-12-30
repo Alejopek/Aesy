@@ -1,0 +1,7 @@
+/// Escribe los sonidos como WAV en la carpeta que se le dé. Los usa la app de Android, que no puede sintetizarlos a tiempo.
+Package {
+    name: "aesy.sound.wav"
+    entry: "aesy.sound.wav.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "aesy.sound", source: .Path { path: ".." }, caps: [] }]
+}

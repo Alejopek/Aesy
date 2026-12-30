@@ -582,3 +582,18 @@ Al probar en el emulador aparecieron además, y se corrigieron: avisos con `com.
 importancia leída de un canal equivocado, los avisos viejos saltando de nuevo al prender la PC, y nada de batería,
 colores ni avisos si el teléfono volvía antes de que la PC notara su ausencia. El instalador tiene su prueba:
 `pruebas/instalador.sh`.
+
+### Tercera comprobación (Astra), incompleta
+
+Un filtro de seguridad de OpenAI la cortó a los tres minutos, antes del informe. No se volvió a lanzar ni se reformuló el
+pedido (`docs/DECISIONES.md`). **Los puntos 1 a 10 del encargo no quedan aprobados.** Antes de cortarse corrió todas las
+pruebas de `etapa-1` sin fallas (`core` 71, `model` 5, `desktop` 14, `daemon` 4, app 14, JVM, archivos, convivir, otro
+usuario, instalador y velocidad: 94 de 95, 374 de 380 y 730 de 760 Mbit/s) y dejó cuatro casos comprobados. Se
+verificaron en el código y se corrigieron, cada uno con su prueba:
+
+| Falla | Qué le pasaba a una persona | Corrección |
+|---|---|---|
+| `Engine.sendPacket` se rinde a los 2 s, pero el paquete sale igual después | La app dice «no salió», se manda de nuevo y llega dos veces | Quien se cansa de esperar se queda con el paquete: ya no sale |
+| La tanda de avisos no cuenta `ticker` cuando es lo único que hay | Con 200 avisos así, 9,8 MB contra un tope de 2: la conexión se corta al entrar | Se cuenta lo que se muestra |
+| Un aviso que solo trae `ticker` cambia y la PC no se entera. Tampoco si deja de poder descartarse | Se ve el texto viejo | Se manda de nuevo, sin volver a sonar en el segundo caso |
+| Descartar una app deja abierta la respuesta que se escribía, sin campo a la vista | Lo escrito queda escondido | Se cierra, y si había algo escrito lo dice |

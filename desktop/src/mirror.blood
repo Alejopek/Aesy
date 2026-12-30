@@ -1,0 +1,178 @@
+namespace aesy.desktop
+
+// La pantalla y las cámaras del teléfono, con scrcpy. Es un programa aparte que entra por la depuración de Android, no por
+// Aesy: por eso lo abre la ventana cuando la persona lo pide, nunca el daemon ni un pedido de la red. Los argumentos son
+// fijos, menos el nombre y el número de serie, que se revisa.
+
+@derive(Copy, Eq, Show)
+enum Feed { Screen, Back, Front }
+
+/// Lo que ve `adb`. `state`: `device` es que se puede usar.
+@derive(Eq, Show)
+struct Plugged { serial: str, model: str, state: str }
+
+@derive(Eq, Show)
+enum Mirror { Idle, Looking(Feed), Choose { show: Feed, phones: Vec<Plugged> }, On { show: Feed, model: str }, Trouble(str) }
+
+priv const MAX_PLUGGED: u64 = 8
+priv const MAX_SAID: u64 = 65536
+
+/// SC-1: va como argumento de un programa. Con esto no puede ser otra opción ni otra cosa.
+fn valid_serial(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 || s.byte(0) == '-' { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+/// La salida de `adb devices -l`.
+fn plugged(text: str) -> Vec<Plugged> {
+    let out: Vec<Plugged> = []
+    for line in std.text.split(text, "\n") {
+        let words = [w.clone() for w in std.text.split(line.replace("\t", " "), " ") if !w.is_empty()]
+        if out.len() == MAX_PLUGGED || words.len() < 2 || !valid_serial(words[0]) { continue }
+        // `List of devices attached` y los avisos del servidor también tienen palabras.
+        if !(words[1] == "device" || words[1] == "unauthorized" || words[1] == "offline" || words[1] == "no") { continue }
+        let model = words[0].clone()
+        for w in words { if w.starts_with("model:") { model = aesy.core.clean_line(w[6..].clone().replace("_", " "), 32) } }
+        out.push(Plugged { serial: words[0].clone(), model, state: words[1].clone() })
+    }
+    out
+}
+
+fn mirror_args(show: Feed, serial: str, name: str) -> Vec<str> {
+    // Sin esto scrcpy sincroniza el portapapeles por su cuenta, aunque en Aesy esté apagado.
+    let args: Vec<str> = ["--serial=$serial", "--window-title=${aesy.core.clean_line(name, 32)}", "--no-clipboard-autosync"]
+    match show {
+        .Screen => {}
+        // Con la cámara, lo que se oiría es el micrófono: nadie lo pidió. Y sin tope de tamaño scrcpy pide el del sensor,
+        // que el codificador de un Redmi Note 13 no aguanta.
+        .Back => for a in ["--video-source=camera", "--camera-facing=back", "--no-audio", "--max-size=1920"] { args.push(a.clone()) }
+        .Front => for a in ["--video-source=camera", "--camera-facing=front", "--no-audio", "--max-size=1920"] { args.push(a.clone()) }
+    }
+    args
+}
+
+/// Por qué se rindió scrcpy: su primer error. Los que siguen son consecuencias.
+fn complaint(said: str) -> str {
+    for line in std.text.split(said, "\n") { if line.starts_with("ERROR: ") { return aesy.core.clean_line(line[7..].clone(), 160) } }
+    ""
+}
+
+/// Contestó `adb`: con uno solo se abre, con varios se elige, y si no hay se dice qué falta.
+fn State.found(mut s: State, show: Feed, phones: Vec<Plugged>) {
+    let ready = [p.clone() for p in phones if p.state == "device"]
+    if ready.len() == 1 { s.wishes.push(.Mirror { show, phone: ready[0].clone() }); return }
+    if ready.len() > 1 { s.mirror = .Choose { show, phones: ready }; return }
+    s.mirror = .Trouble(if phones.is_empty() { s.t("La PC no ve ningún teléfono. Conectalo con el cable y encendé la depuración USB en Opciones de desarrollador.", "The PC sees no phone. Plug it in and turn on USB debugging in Developer options.") }
+        else if phones.any({ p => p.state == "unauthorized" }) { s.t("Falta aceptar en el teléfono el permiso de depuración para esta PC.", "Accept the debugging permission for this PC on the phone.") }
+        else { s.t("El teléfono está conectado pero no contesta. Desenchufalo y volvé a enchufarlo.", "The phone is plugged in but does not answer. Unplug it and plug it back in.") })
+}
+
+fn show_name(s: State, show: Feed) -> str {
+    match show { .Screen => s.t("Pantalla", "Screen"), .Back => s.t("Cámara de atrás", "Back camera"), .Front => s.t("Cámara de adelante", "Front camera") }
+}
+
+fn draw_mirror(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
+    let dye = k.dye(.Screen)
+    let allowed = s.prefs.screens.contains(d.id)
+    pool(mut v, "mirror", .Cast, s.t("Pantalla del teléfono", "Phone screen"), .Screen, k, 16.0, { v => if allowed { toggle(mut v, "allow", s.t("Pantalla del teléfono", "Phone screen"), true, k, .Screens { id: d.id.clone(), on: false }) } }) { v =>
+        if !allowed {
+            write(mut v, "why", s.t("Ves y manejás el teléfono desde acá, y también sus cámaras. Lo hace scrcpy, por la depuración USB de Android. Mientras la depuración está encendida, una PC autorizada puede leer los datos del teléfono, instalar apps y manejarlo. Encendela solo para esto y apagala después: Aesy no la toca.", "See and control the phone from here, and use its cameras. scrcpy does it, over Android's USB debugging. While debugging is on, an authorised PC can read the phone's data, install apps and control it. Turn it on only for this and turn it off afterwards: Aesy never touches it."), 13.0, PLAIN, k.ink)
+            v.row("go", ui.Box { gap: 10.0 }) { v => pill(mut v, "on", .Some(.Check), s.t("Entiendo, encender", "I understand, turn on"), k.skin(dye.fill, dye.ink), .Screens { id: d.id.clone(), on: true }) }
+            return
+        }
+        match s.mirror {
+            .On { show, model } => {
+                v.row("on", ui.Box { gap: 12.0, align: .Center }) { v =>
+                    write(mut v, "t", "${show_name(s, show)}: $model", 13.5, MEDIUM, k.ink)
+                    v.space()
+                    pill(mut v, "stop", .Some(.Close), s.t("Cerrar", "Close"), k.inside(dye), .Unmirror)
+                }
+            }
+            .Choose { show, phones } => {
+                write(mut v, "which", s.t("Hay más de un teléfono enchufado. ¿Cuál?", "More than one phone is plugged in. Which one?"), 13.5, PLAIN, k.ink)
+                for p in phones { v.row("p${p.serial}", ui.Box {}) { v => pill(mut v, "b", .Some(.Phone), p.model, k.inside(dye), .Wish(.Mirror { show, phone: p.clone() })) } }
+            }
+            _ => {
+                let busy = s.mirror is .Looking(_)
+                v.row("shows", ui.Box { gap: 8.0 }) { v =>
+                    for show in [Feed.Screen, .Back, .Front] {
+                        let icon: aesy.model.Icon = if show is .Screen { .Cast } else { .Camera }
+                        let mine = s.mirror is .Looking(now) && now == show
+                        pill(mut v, "s${show_name(s, show)}", .Some(icon), if mine { s.t("Abriendo…", "Opening…") } else { show_name(s, show) }, if show is .Screen && !busy || mine { k.skin(dye.fill, dye.ink) } else { k.inside(dye) }, .Watch(show))
+                    }
+                }
+                if s.mirror is .Trouble(why) {
+                    write(mut v, "trouble", why, 13.0, PLAIN, k.ink)
+                    v.describe_live_polite()
+                }
+            }
+        }
+    }
+}
+
+// Los programas
+
+/// Lo que corre afuera: primero `adb`, para saber qué hay enchufado, y después `scrcpy`.
+linear struct Helper { child: std.sys.IoChild, said: std.bytes.Bytes }
+
+priv fn start(program: str, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    // En una sesión propia: cerrar la ventana de Aesy no cierra la del teléfono.
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true })?
+}
+
+fn Helper.free(move h: Helper) needs { std.sys.Process } { let Helper { child, .. } = move h; child.abort() }
+
+/// Se va la ventana: `scrcpy` sigue, y lo que estaba preguntando `adb` ya no le sirve a nadie.
+fn Helper.leave(move h: Helper) needs { std.sys.Process } { 
+    let Helper { child, .. } = move h
+    match move child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; child.abort() } }
+}
+
+fn State.look_for(mut s: State, mut helper: Vec<Helper>, show: Feed) needs { std.sys.Process } {
+    drop_helper(mut helper)
+    s.mirror = .Looking(show)
+    match move (try start("adb", ["devices", "-l"])) {
+        .Ok(child) => helper.push_linear(Helper { child: move child, said: std.bytes.Bytes.new() }),
+        .Err(_) => s.mirror = .Trouble(s.t("Falta adb. En Arch viene en el paquete android-tools.", "adb is missing. On Arch it comes in the android-tools package.")),
+    }
+}
+
+fn State.open_mirror(mut s: State, mut helper: Vec<Helper>, show: Feed, phone: Plugged) needs { std.sys.Process } {
+    drop_helper(mut helper)
+    if !valid_serial(phone.serial) { s.mirror = .Idle; return }
+    match move (try start("scrcpy", mirror_args(show, phone.serial, phone.model))) {
+        .Ok(child) => { helper.push_linear(Helper { child: move child, said: std.bytes.Bytes.new() }); s.mirror = .On { show, model: phone.model.clone() } }
+        .Err(_) => s.mirror = .Trouble(s.t("Falta scrcpy.", "scrcpy is missing.")),
+    }
+}
+
+fn drop_helper(mut helper: Vec<Helper>) needs { std.sys.Process } {
+    let h = helper.pop_linear() ?? return
+    h.free()
+}
+
+/// Mira cómo le va al que está corriendo. Nunca espera. `true` si terminó.
+fn State.tend(mut s: State, mut helper: Vec<Helper>) -> bool needs { std.sys.Process } {
+    if helper.is_empty_linear() { return false }
+    // Hay que leerle siempre: con el tubo lleno se quedaría trabado.
+    loop {
+        let n = helper[0].child.read_stdout_within(mut helper[0].said, 0) ?? 0
+        if n == 0 { break }
+        if helper[0].said.len() > MAX_SAID { helper[0].said.consume(helper[0].said.len() - MAX_SAID / 2) }
+    }
+    let exit = (helper[0].child.try_wait() ?? .Some(.Unknown)) ?? return false
+    let said = std.text.from_utf8_lossy(helper[0].said)
+    drop_helper(mut helper)
+    match s.mirror.clone() {
+        .Looking(show) => s.found(show, plugged(said)),
+        .On { .. } => s.mirror = if exit is .Code { code } && code == 0 { .Idle } else { .Trouble(s.t("scrcpy se cerró: ${complaint(said)}", "scrcpy closed: ${complaint(said)}")) },
+        _ => {}
+    }
+    true
+}

@@ -26,7 +26,9 @@ import java.util.concurrent.TimeUnit
 class NotificationPlugin(private val context: Context) : FeaturePlugin {
     private val listener get() = AesyNotificationListener.active
     private val policy = NotificationPolicy(context.packageName, PreferencesStore(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)))
-    private val active = ConcurrentHashMap<String, StatusBarNotification>()
+    /** Lo justo para responder. El aviso entero trae sus fotos, y con cien eran decenas de MB todo el día. */
+    private class Live(val time: Long, val actions: List<Notification.Action>)
+    private val active = ConcurrentHashMap<String, Live>()
     private val main = Handler(Looper.getMainLooper())
     private val pictureWorker = ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(NotificationPolicy.MAX_NOTIFICATIONS), { r -> Thread(r, "aesy-notice-picture").apply { isDaemon = true } }, ThreadPoolExecutor.DiscardPolicy())
     private val imageKeys = ConcurrentHashMap<String, Map<String, String>>()
@@ -72,7 +74,7 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
                     photoKey = imageKeys[sbn.key]?.get("photo"),
                     pictureKey = imageKeys[sbn.key]?.get("picture"),
                 ),
-            ).also { active[sbn.key] = sbn }
+            ).also { active[sbn.key] = Live(sbn.postTime, actions.asList()) }
         }
         sendCancellations(result.cancellations)
         pruneActive()
@@ -101,8 +103,8 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
             "kdeconnect.notification.reply" -> {
                 val replyId = body.str("requestReplyId") ?: return
                 val message = body.str("message")?.take(NotificationPolicy.MAX_FIELD_CHARS) ?: return
-                val sbn = synchronized(active) { policy.keyForReply(deviceId, replyId)?.let(active::get) } ?: return
-                execute(sbn, null, message)
+                val live = synchronized(active) { policy.keyForReply(deviceId, replyId)?.let(active::get) } ?: return
+                execute(live, null, message)
             }
             "kdeconnect.notification.action" -> {
                 val key = body.str("key") ?: return
@@ -179,7 +181,7 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
             }
             main.post {
                 val current = active[sbn.key]
-                if (current?.postTime != sbn.postTime) return@post
+                if (current?.time != sbn.postTime) return@post
                 if (keys.isNotEmpty()) {
                     imageKeys[sbn.key] = keys
                     posted(sbn)
@@ -269,8 +271,8 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
 
     private fun plain(action: Notification.Action) = action.remoteInputs.isNullOrEmpty()
 
-    private fun execute(sbn: StatusBarNotification, requested: String?, reply: String?) {
-        val action = sbn.notification.actions.orEmpty().firstOrNull { candidate ->
+    private fun execute(live: Live, requested: String?, reply: String?) {
+        val action = live.actions.firstOrNull { candidate ->
             if (reply != null) candidate.remoteInputs?.any { it.allowFreeFormInput } == true
             else plain(candidate) && candidate.title?.toString() == requested
         } ?: return

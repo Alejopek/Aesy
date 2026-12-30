@@ -23,6 +23,8 @@ def transfer(no, name, done, total, state, incoming=False, **more):
 
 
 HOSTS = {"event": "hosts", "hosts": ["192.168.1.77"]}
+TAILNET = {"event": "tailnet", "on": True, "peers": [{"name": "redmi-note-13", "kind": "phone", "ip": "100.101.7.20", "online": True},
+                                                     {"name": "vps", "kind": "desktop", "ip": "100.88.3.4", "online": False}]}
 BATTERY = packet("battery", currentCharge=82, isCharging=False, thresholdEvent=0)
 NOTICES = [
     packet("notification", id="n1", appName="Mensajes", title="Lu", text="¿Llegás a las ocho o te guardamos un plato?", time="1767060000000",
@@ -56,16 +58,16 @@ def with_pictures():
     badge = picture("notice", "-size", "96x96", "xc:#1fae54", "-fill", "white", "-draw", "circle 48,48 48,24")
     shot = picture("notice", "-size", "320x200", "gradient:#8fd3ff-#2f7d4a")
     return [devices(PHONE, LAPTOP), BATTERY, packet("mpris", playerList=["Spotify", "Zen"]),
-            packet("mpris", player="Spotify", title="La grasa de las capitales", artist="Serú Girán", isPlaying=True, canPause=True, canPlay=True, canGoNext=True,
+            packet("mpris", player="Spotify", title="La grasa de las capitales 🔥", artist="Serú Girán", isPlaying=True, canPause=True, canPlay=True, canGoNext=True,
                    canGoPrevious=True, canSeek=True, pos=74000, length=272000, volume=60, aesyArt=cover),
             NOTICES[1],
-            packet("notification", id="w1", appName="WhatsApp", title="Lu", text="Mirá esto 🌄", time="1767060000000", isClearable=True, requestReplyId="r1",
+            packet("notification", id="w1", appName="WhatsApp", title="Lu ❤️", text="Mirá esto 🌄 ¡qué lindo quedó el viaje! 🇦🇷👨‍👩‍👧 Nos vemos a las 8️⃣ en lo de siempre, y si llegás antes avisame 👍🏽\n\nPasame las fotos 📸📸", time="1767060000000", isClearable=True, requestReplyId="r1",
                    aesyBadge=badge, aesyPhoto=face, aesyPicture=shot)]
 
 
 SCENES = {
     "nadie": [devices()],
-    "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, BATTERY, *NOTICES, *MEDIA],
+    "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, TAILNET, BATTERY, *NOTICES, *MEDIA],
     "avisos": [devices(PHONE), BATTERY, *MANY],
     "responder": [devices(PHONE), BATTERY, *MANY, {"event": "reply", "id": PHONE["id"], "notice": "Mensajes5"}],
     "enviando": [devices(PHONE, LAPTOP), BATTERY, transfer(2, "fotos/IMG_2041.jpg", 0, 9000000, "failed", why="integrity"),

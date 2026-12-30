@@ -17,6 +17,10 @@ class AesyModule : Module() {
             Prop("modifiers") { view: AesyTouchpad, value: String? -> view.setModifiers(value) }
         }
 
+        View(AesyInk::class) {
+            Prop("art") { view: AesyInk, value: String? -> view.setArt(value) }
+        }
+
         OnActivityEntersForeground {
             attach()
             AesyService.active?.broadcastAnnouncement()

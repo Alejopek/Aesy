@@ -8,13 +8,14 @@ remoto y pantalla. Habla el protocolo 8 de KDE Connect y está escrito en
 > Aesy no fue auditado y depende de Blood, un compilador pre-alpha que rompe compatibilidad entre
 > versiones y cuyo verificador de ownership todavía acepta algunos programas inseguros.
 
-Estado: primera versión escrita y probada en la PC. **Falta probarla con un teléfono real**, así que todavía no
+Estado: primera versión en uso con un Redmi Note 13 Pro 5G. **Falta terminar de medirla y revisarla**, así que todavía no
 la des por buena. Qué anda y con qué evidencia: [paridad](docs/PARIDAD.md).
 
 ## Qué hace
 
 Entre una PC con Linux y Wayland y un Android 9 o posterior: batería, ping, encontrar el teléfono, archivos y
-carpetas, texto y enlaces, portapapeles, notificaciones con respuesta, mouse y teclado, música y volumen. También
+carpetas, texto y enlaces, portapapeles, notificaciones con respuesta, mouse y teclado, música y volumen. Con scrcpy, la
+pantalla y las cámaras del teléfono; con Tailscale, también fuera de casa. También
 habla con KDE Connect, de los dos lados.
 
 Mouse, teclado, archivos y portapapeles empiezan apagados para cada equipo nuevo.

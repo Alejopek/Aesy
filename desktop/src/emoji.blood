@@ -1,0 +1,289 @@
+namespace aesy.desktop
+
+// Los emojis. En Linux `pkg/ui` no dibuja fuentes a color y salen como cuadraditos. Cada uno es una imagen PNG dentro de
+// Noto Color Emoji: acá se busca cuál toca, se achica y se pone entre las palabras.
+
+priv const FONTS: [str; 3] = ["/usr/share/fonts/noto/NotoColorEmoji.ttf", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf"]
+priv const MAX_TABLE: u64 = 1 << 20
+priv const MAX_EMOJI: u64 = 256
+/// Antes de las flechas, lo que comparte con el texto común (©, ™, los números) queda como texto.
+priv const FIRST: u32 = 0x2190
+
+/// Las tablas que dicen qué dibujo es cada emoji. Los dibujos quedan en el archivo.
+struct Emoji { path: str, cmap: Vec<u8>, gsub: Vec<u8>, cblc: Vec<u8>, data: u64 }
+
+/// Un dibujo ya en la placa. `.None`: no se pudo leer, y no se vuelve a intentar.
+@derive(Copy)
+struct Face { glyph: u64, image: Option<ui.ImageId> }
+
+@derive(Eq, Show)
+enum Piece { Words(str), Face(u64), Line }
+
+priv fn be16(b: Vec<u8>, at: u64) -> u64 { if at + 2 > b.len() { 0 } else { (b[at].to_u64() << 8) | b[at + 1].to_u64() } }
+priv fn be32(b: Vec<u8>, at: u64) -> u64 { (be16(b, at) << 16) | be16(b, at + 2) }
+
+/// Cuál es el dibujo de un carácter. 0: no tiene.
+priv fn Emoji.glyph(e: Emoji, c: u32) -> u64 {
+    let b = e.cmap
+    for i in 0..be16(b, 2) {
+        let t = be32(b, 8 + i * 8)
+        if be16(b, t) != 12 { continue }
+        let (low, high) = (0u64, std.num.min(be32(b, t + 12), b.len() / 12))
+        while low < high {
+            let mid = (low + high) / 2
+            let g = t + 16 + mid * 12
+            if c.to_u64() < be32(b, g) { high = mid } else if c.to_u64() > be32(b, g + 4) { low = mid + 1 }
+            else { return be32(b, g + 8) + c.to_u64() - be32(b, g) }
+        }
+    }
+    0
+}
+
+/// Banderas, tonos de piel y familias son varios caracteres con un solo dibujo. Devuelve el más largo que empieza en
+/// `at`, y cuántos usa.
+priv fn Emoji.join(e: Emoji, glyphs: Vec<u64>, at: u64) -> (u64, u64) {
+    let b = e.gsub
+    let alone = (glyphs[at], 1u64)
+    let lookups = be16(b, 8)
+    let first = lookups + be16(b, lookups + 2)
+    if be16(b, first) != 4 { return alone }
+    let sub = first + be16(b, first + 6)
+    let cover = sub + be16(b, sub + 2)
+    let set = coverage(b, cover, glyphs[at]) ?? return alone
+    let sets = sub + be16(b, sub + 6 + set * 2)
+    let best = alone
+    for i in 0..be16(b, sets) {
+        let lig = sets + be16(b, sets + 2 + i * 2)
+        let n = be16(b, lig + 2)
+        if n <= best.1 || at + n > glyphs.len() { continue }
+        let same = true
+        for j in 1..n { if be16(b, lig + 2 + j * 2) != glyphs[at + j] { same = false; break } }
+        if same { best = (be16(b, lig), n) }
+    }
+    best
+}
+
+priv fn coverage(b: Vec<u8>, at: u64, glyph: u64) -> Option<u64> {
+    let ranges = be16(b, at) == 2
+    for i in 0..be16(b, at + 2) {
+        if ranges {
+            let r = at + 4 + i * 6
+            if glyph >= be16(b, r) && glyph <= be16(b, r + 2) { return .Some(be16(b, r + 4) + glyph - be16(b, r)) }
+        } else if be16(b, at + 4 + i * 2) == glyph { return .Some(i) }
+    }
+    .None
+}
+
+/// Dónde está el PNG de un dibujo: posición en el archivo y largo, con sus nueve bytes de encabezado.
+fn Emoji.place(e: Emoji, glyph: u64) -> Option<(u64, u64)> {
+    let b = e.cblc
+    let list = be32(b, 8)
+    for i in 0..std.num.min(be32(b, 16), 64) {
+        let entry = list + i * 8
+        if glyph < be16(b, entry) || glyph > be16(b, entry + 2) { continue }
+        let sub = list + be32(b, entry + 4)
+        // El único formato que usa esta fuente: posiciones de 32 bits y PNG con medidas cortas.
+        if be16(b, sub) != 1 || be16(b, sub + 2) != 17 { return .None }
+        let k = sub + 8 + (glyph - be16(b, entry)) * 4
+        let (start, end) = (be32(b, k), be32(b, k + 4))
+        if end < start + 10 || end - start > MAX_TABLE { return .None }
+        return .Some((e.data + be32(b, sub + 4) + start, end - start))
+    }
+    .None
+}
+
+/// Parte un texto en palabras, dibujos y saltos de renglón. Sin emojis, una sola pieza.
+fn Emoji.pieces(e: Emoji, text: str) -> Vec<Piece> {
+    let chars: Vec<u32> = []
+    // El que pide «dibujalo a color» no se ve: sobra.
+    for c in text.chars() { let n: u32 = c; if n != 0xFE0F { chars.push(n) } }
+    let glyphs = [e.glyph(c) for c in chars]
+    let out: Vec<Piece> = []
+    let words = ""
+    let i: u64 = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if c == 10 { if !words.is_empty() { out.push(.Words(std.mem.take(mut words))) }; out.push(.Line); i += 1; continue }
+        let (glyph, used) = if glyphs[i] == 0 { (0u64, 1u64) } else { e.join(glyphs, i) }
+        // Un número solo es texto; con su recuadro, un emoji.
+        if glyph == 0 || (c < FIRST && used == 1) { if c != 0x200D { std.text.push_scalar(mut words, c) }; i += 1; continue }
+        if !words.is_empty() { out.push(.Words(std.mem.take(mut words))) }
+        out.push(.Face(glyph))
+        i += used
+    }
+    if !words.is_empty() { out.push(.Words(words)) }
+    out
+}
+
+/// Si vale la pena buscar: casi ningún texto tiene.
+fn has_emoji(text: str) -> bool {
+    // En UTF-8, de la flecha para arriba todos empiezan con 0xE2 o más.
+    for i in 0..text.len() { if text.byte(i) >= 0xE2 { return true } }
+    false
+}
+
+fn Emoji.open() -> Option<Emoji> needs { std.sys.Fs } {
+    for path in FONTS { if move (try Emoji.read(path)) is .Ok(e) { return e } }
+    .None
+}
+
+priv fn Emoji.read(path: str) -> Option<Emoji> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = range(fd, 0, 12 + 64 * 16)?
+    let e = Emoji { path: path.clone(), cmap: [], gsub: [], cblc: [], data: 0 }
+    for i in 0..std.num.min(be16(head, 4), 64) {
+        let at = 12 + i * 16
+        let (start, len) = (be32(head, at + 8), std.num.min(be32(head, at + 12), MAX_TABLE))
+        // cmap, GSUB, CBLC y CBDT, leídos como números.
+        let tag = be32(head, at)
+        if tag == 0x636D6170 { e.cmap = range(fd, start, len)? } else if tag == 0x47535542 { e.gsub = range(fd, start, len)? }
+        else if tag == 0x43424C43 { e.cblc = range(fd, start, len)? } else if tag == 0x43424454 { e.data = start }
+    }
+    if e.data == 0 || e.cblc.is_empty() || e.cmap.is_empty() { .None } else { .Some(e) }
+}
+
+priv fn range(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, at, len, mut into)?
+    into.view_of().to_vec()
+}
+
+/// El dibujo, a un tercio de su tamaño: en pantalla mide unos veinte puntos.
+fn Emoji.draw(e: Emoji, glyph: u64) -> Option<image.Image> needs { std.sys.Fs } {
+    let (at, len) = e.place(glyph)?
+    let fd = move (try std.sys.Fs.open(e.path, .Read)).ok()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = (try range(fd, at + 9, len - 9)).ok()?
+    let whole = (try image.decode(bytes, image.Caps { max_pixels: 1 << 16 })).ok()?
+    .Some(third(whole))
+}
+
+/// Promedia de a nueve puntos, pesando el color por lo que tapa: si no, los bordes quedan negros.
+priv fn third(p: image.Image) -> image.Image {
+    let (w, h) = (p.w / 3, p.h / 3)
+    let out: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    for y in 0..h.to_u64() { for x in 0..w.to_u64() {
+        let sum: [u64; 4] = [0; 4]
+        for dy in 0..3u64 { for dx in 0..3u64 {
+            let at = ((y * 3 + dy) * p.w.to_u64() + x * 3 + dx) * 4
+            let a = p.pixels[at + 3].to_u64()
+            for c in 0..3u64 { sum[c] += p.pixels[at + c].to_u64() * a }
+            sum[3] += a
+        } }
+        for c in 0..3u64 { out.push((sum[c] / std.num.max(sum[3], 1)).to_u8()) }
+        out.push((sum[3] / 9).to_u8())
+    } }
+    image.Image { w, h, pixels: out }
+}
+
+/// Los textos ajenos que pueden traer emojis.
+priv fn State.texts(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in s.model.devices {
+        for n in d.notices { for t in [n.title.clone(), n.text.clone()] { if has_emoji(t) { out.push(t.clone()) } } }
+        if d.current() is .Some(p) { for t in [p.title.clone() ?? "", p.artist.clone() ?? ""] { if has_emoji(t) { out.push(t.clone()) } } }
+    }
+    out
+}
+
+/// Qué dibujos hacen falta. La fuente se lee la primera vez que llega uno.
+fn State.want_faces(mut s: State) needs { std.sys.Fs } {
+    let texts = s.texts()
+    if texts.is_empty() { return }
+    if !s.emoji_tried { s.emoji_tried = true; s.emoji = Emoji.open() }
+    let .Some(font) = s.emoji else { return }
+    let wanted: Vec<u64> = []
+    for t in texts { for p in font.pieces(t) { if p is .Face(g) && !wanted.contains(g) && wanted.len() < MAX_EMOJI { wanted.push(g) } } }
+    s.faces_wanted = wanted
+}
+
+fn State.hang_faces(mut s: State, mut w: ui.Window) needs { ui.WindowHost, std.sys.Fs } {
+    let wanted = std.mem.take(mut s.faces_wanted)
+    let .Some(font) = s.emoji else { return }
+    if s.faces.len() + wanted.len() > MAX_EMOJI {
+        for f in s.faces { if !wanted.contains(f.glyph) && f.image is .Some(i) { w.release_image(i) } }
+        s.faces.retain { f => wanted.contains(f.glyph) }
+    }
+    for g in wanted {
+        if s.faces.any({ f => f.glyph == g }) { continue }
+        let drawn: Option<ui.ImageId> = if font.draw(g) is .Some(p) { .Some(w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())) } else { .None }
+        s.faces.push(Face { glyph: g, image: drawn })
+    }
+}
+
+priv fn State.face(s: State, glyph: u64) -> Option<ui.ImageId> {
+    for f in s.faces { if f.glyph == glyph { return f.image } }
+    .None
+}
+
+/// Un texto ajeno en renglones de hasta `w`. Con emojis los corta a mano, porque `pkg/ui` no mezcla dibujos y palabras.
+/// `lines`: 1 para un renglón que termina en «…», 0 si entra entero.
+fn rich(s: State, mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color, w: f32, lines: u64) {
+    let font = ui.Font.sized(size, face)
+    let st = v.style(ui.Style { color: .Some(ink), font })
+    let tall = std.f32.ceil(size * 1.36)
+    if s.emoji is .None || !has_emoji(text) {
+        if lines == 1 { v.text_box(key, text, .Fill, .Fixed(tall), st) } else { v.text(key, text, st) }
+        return
+    }
+    let .Some(emoji) = s.emoji else { return }
+    let side = std.f32.ceil(size * 1.3)
+    let rows: Vec<Vec<Piece>> = [[]]
+    let x: f32 = 0.0
+    let cut = false
+    for p in emoji.pieces(text) {
+        if cut { break }
+        match p {
+            .Line => { if lines == 1 { x += 4.0 } else { rows.push([]); x = 0.0 } }
+            .Face(_) => {
+                if x + side > w && x > 0.0 { if lines == 1 { cut = true; break }; rows.push([]); x = 0.0 }
+                rows[rows.len() - 1].push(p.clone())
+                x += side + 1.0
+            }
+            .Words(all) => {
+                let run = ""
+                let at: u64 = 0
+                while at < all.len() {
+                    let end = at
+                    while end < all.len() && all.byte(end) != 32 { end += 1 }
+                    let word = v.measure_text(all[at..end], font)
+                    // Una dirección más larga que el renglón se parte donde llegue.
+                    if word > w && end > at + 1 {
+                        end = all.floor_char_boundary(at + std.num.max(((end - at).to_f32() * w / word * 0.9).to_u64(), 4))
+                        word = v.measure_text(all[at..end], font)
+                    }
+                    if x + word > w && x > 0.0 {
+                        if lines == 1 { cut = true; break }
+                        if !run.is_empty() { rows[rows.len() - 1].push(.Words(std.mem.take(mut run))) }
+                        rows.push([])
+                        x = 0.0
+                    }
+                    while end < all.len() && all.byte(end) == 32 { end += 1 }
+                    run.push(all[at..end])
+                    x += v.measure_text(all[at..end], font)
+                    at = end
+                }
+                if !run.is_empty() { rows[rows.len() - 1].push(.Words(run)) }
+            }
+        }
+    }
+    if cut { rows[0].push(.Words("…")) }
+    v.col(key, ui.Box { w: .Fill }) { v =>
+        for i in 0..rows.len() {
+            v.row("l$i", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center }) { v =>
+                for j in 0..rows[i].len() {
+                    match rows[i][j] {
+                        .Words(t) => v.text("t$j", t, st)
+                        .Face(g) => {
+                            if s.face(g) is .Some(img) { v.image("e$j", ui.Size { w: side, h: side * 0.94 }, img) } else { v.spacer("e$j", .Fixed(side), .Fixed(1.0)) }
+                            v.decorative()
+                            v.spacer("g$j", .Fixed(1.0), .Fixed(1.0))
+                        }
+                        .Line => {}
+                    }
+                }
+            }
+        }
+    }
+}

@@ -13,14 +13,16 @@ fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let h = v.height()
     let flat = w < WIDE
+    let open = std.num.max<f32>(v.spring("rail", if s.prefs.rail { 1.0 } else { 0.0 }, HONEY), 0.0)
+    let bar = mix(SLIM, if flat { STRIP } else { RAIL }, open)
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(k.surface.with_alpha(k.pane)) }) }) { v =>
         // El panel primero: la barra dibuja encima la gota que sale de él.
         if flat {
-            v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: STRIP, left: 8.0, right: 8.0, bottom: 8.0 } }) { v => panel(s, k, w - 16.0, mut v) }
-            v.col("bar", ui.Box { w: .Fill, h: .Fixed(STRIP), pad: ui.Insets { left: 8.0 } }) { v => rail(s, k, w - 16.0, true, mut v) }
+            v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: bar, left: 8.0, right: 8.0, bottom: 8.0 } }) { v => panel(s, k, w - 16.0, mut v) }
+            v.col("bar", ui.Box { w: .Fill, h: .Fixed(STRIP), pad: ui.Insets { left: 8.0 } }) { v => rail(s, k, w - 16.0, bar, open, true, mut v) }
         } else {
-            v.row("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: RAIL, top: 10.0, right: 10.0, bottom: 10.0 } }) { v => panel(s, k, w - RAIL - 10.0, mut v) }
-            v.col("bar", ui.Box { w: .Fixed(RAIL), h: .Fill }) { v => rail(s, k, h, false, mut v) }
+            v.row("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: bar, top: 10.0, right: 10.0, bottom: 10.0 } }) { v => panel(s, k, w - bar - 10.0, mut v) }
+            v.col("bar", ui.Box { w: .Fixed(RAIL), h: .Fill }) { v => rail(s, k, h, bar, open, false, mut v) }
         }
         if s.hovering { drop_hint(s, k, mut v) }
         toast(s, k, h, mut v)
@@ -28,6 +30,7 @@ fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open(.Settings))
     v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Open(.Add))
+    v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .Rail)
     v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
     if s.device() is .Some(d) && d.online && d.paired {
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Wish(.Files { id: d.id.clone(), folder: false }))
@@ -112,6 +115,9 @@ priv fn acts_of(s: State, d: aesy.model.Device) -> Vec<Act> {
         Act { lit: d.ringing, ..act(s, d, "ring", "find", .Bell, .Ring, if d.ringing { s.t("Callar", "Stop") } else { s.t("Sonar", "Ring") }, if d.ringing { s.t("Dejar de sonar", "Stop ringing") } else { s.t("Hacer sonar", "Ring") }, .Send { id: id.clone(), message: .Ring(!d.ringing) }) },
         act(s, d, "ping", "ping", .Ping, .Ping, "Ping", "Ping", .Send { id: id.clone(), message: .Ping { text: "" } }),
     ]
+    if d.kind == "phone" || d.kind == "tablet" {
+        all.push(Act { key: "screen", icon: .Cast, tone: .Screen, label: s.t("Pantalla", "Screen"), name: s.t("Pantalla del teléfono", "Phone screen"), on: s.prefs.screens.contains(id), lit: s.mirror is .On { .. }, msg: .Mirroring })
+    }
     all
 }
 
@@ -138,6 +144,7 @@ priv fn device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<M
         v.row("waiting", ui.Box { w: .Fill, justify: .Center }) { v => write(mut v, "wait", s.t("Se vuelve a unir solo cuando aparezca en la red.", "It will reconnect by itself when it shows up on the network."), 13.5, PLAIN, k.soft) }
     }
     if linked && s.typing is .Text { .. } { compose(s, k, mut v) }
+    if linked && s.mirroring { draw_mirror(s, d, k, mut v) }
     // Los avisos crecen: van en su columna y no empujan a lo demás.
     let news = linked && d.allows("notifications") && !d.notices.is_empty()
     let pair = w >= PAIR && news && (d.current() is .Some(_) || s.model.transfers.any({ t => t.device == d.id }))

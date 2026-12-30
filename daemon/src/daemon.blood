@@ -218,6 +218,7 @@ fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
         d.addresses_at = at.mono + ADDRESSES_MS
         d.follow_theme(at, mut queue)
         d.ask_shell(at)
+        d.ask_tailnet(at)
         if (try std.sys.Net.local_addrs()) is .Ok(found) && found != d.addresses {
             d.addresses = found
             d.announce_at = 0
@@ -245,7 +246,9 @@ fn Daemon.announce(mut d: Daemon, at: aesy.core.Now) needs { World } {
     if d.shout || here.is_empty() {
         let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), DISCOVERY), packet)
     }
-    for ip in d.hosts {
+    let hosts = d.hosts.clone()
+    if d.desk.tailnet is .Some(peers) { for p in peers { if p.online && !hosts.contains(p.ip) { hosts.push(p.ip) } } }
+    for ip in hosts {
         if d.shout || !here.contains(ip.text()) { let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(ip, DISCOVERY), packet) }
     }
     d.shout = false

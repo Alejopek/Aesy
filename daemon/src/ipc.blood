@@ -161,6 +161,8 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
             d.answer(i, .None)
             d.tell(i, d.devices_line(at))
             d.tell(i, d.hosts_line())
+            d.tell(i, d.tailnet_line())
+            d.desk.tail_at = std.num.min(d.desk.tail_at, at.mono)
             for (from, message) in d.replay() { if packet_line(at, from, message) is .Some(bytes) { d.tell(i, bytes) } }
             return
         }
@@ -184,6 +186,8 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
         },
         "cancel" => no_if(!d.cancel(at, aesy.core.count(root, "transfer"), id), "refused"),
         "connect" => d.set_host(aesy.core.text(root, "host") ?? "", aesy.core.flag(root, "on") ?? true),
+        // Salir a buscar ahora: alguien está mirando a ver quién aparece.
+        "seek" => { d.shout = true; d.announce_at = 0; .None }
         _ => .Some("bad"),
     }
     d.answer(i, why)

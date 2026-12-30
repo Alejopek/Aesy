@@ -16,7 +16,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Conexión por IP y reconexión | `identity` | 1 | Falta cortar el Wi-Fi | Redmi: 74 a 321 ms al reiniciar la PC. Entre dos Aesy: 40 ms si el otro reinicia, 680 ms si se corta la red. Emulado: al cortar el Wi-Fi, al reiniciar Android y si la app se cae |
 | Batería | `battery` | 1 | Anda en el Redmi | Redmi, oficial y emulado |
 | Ping | `ping` | 1 | Anda en el Redmi | Redmi, oficial y emulado |
-| Encontrar teléfono, también en silencio | `findmyphone.request` | 1 | Falta oírlo | De la PC, oficial. Emulado en silencio y con No molestar |
+| Encontrar teléfono, también en silencio | `findmyphone.request`, `aesy.ring` | 1 | Anda en el Redmi | Redmi: sonó estando en silencio. De la PC, oficial. Emulado en silencio y con No molestar |
 | Archivos y carpetas | `share.request`, `aesy.files` | 1 | Anda en el Redmi | Redmi: 200 MB en los dos sentidos, con el mismo SHA-256; faltan carpetas. Entre dos Aesy, oficial, arrastrando a la ventana y emulado desde el menú compartir |
 | Texto y enlaces | `share.request` | 1 | Usado en el Redmi | Oficial y emulado |
 | Portapapeles | `clipboard`, `clipboard.connect` | 1 | Usado en el Redmi | De la PC, con compositor de prueba. Emulado con la app abierta y desde el mosaico |
@@ -27,7 +27,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Archivos del teléfono | `sftp.*` | 2 | Pendiente | |
 | Presentaciones | `presenter` | 2 | Pendiente | |
 | Comandos | `runcommand.*` | 2 | Pendiente | |
-| Pantalla del teléfono | scrcpy | 2 | Pendiente | |
+| Pantalla y cámaras del teléfono | scrcpy | 2 | Falta usarla desde la ventana | Con un `adb` de mentira. Redmi: scrcpy entrega las dos cámaras a 1920x1440; sin tope de tamaño falla |
 | SMS | `sms.*` | 2 | Pendiente | |
 | Llamadas | `telephony.*` | 2 | Pendiente | |
 | Señal | `connectivity_report` | 2 | Pendiente | |
@@ -40,6 +40,9 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 
 | Función | Paquete | Para qué |
 |---|---|---|
+| Hacerlo sonar y callarlo | `aesy.ring`, `aesy.ringing` | Los dos lados saben si está sonando, y cualquiera lo apaga |
+| Imágenes | `aesy.picture` | Fotos e íconos de los avisos, y carátulas |
+| Tailscale | ninguno | Encuentra a los equipos propios fuera de casa |
 | Carpetas enteras y confirmación | `aesy.files` | Se conserva la estructura y el que manda sabe que llegó completo |
 | Colores compartidos | `aesy.theme` | El teléfono usa la paleta de la PC y cambia con ella |
 | Latido | `aesy.beat` | Nota una conexión muerta y despierta al teléfono |

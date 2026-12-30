@@ -37,7 +37,10 @@ inseguro. Se reduce con sanitizers, fuzzing y dejando las claves fuera de su mem
 4. TLS con un equipo emparejado: autenticado, **no** confiable (A3).
 5. Socket Unix del IPC.
 6. JNI e intents en Android.
-7. Programas externos: `adb`, `scrcpy`, `sshfs`.
+7. Programas externos: `adb`, `scrcpy`, `sshfs`. Los abre la ventana, nunca el daemon: su unidad de systemd no puede
+   ejecutar nada.
+8. Sockets de otros programas de la PC que se leen: MPRIS, Quickshell (qué reproductor está elegido en Caelestia) y
+   `tailscaled` (qué equipos hay).
 
 ## Reglas
 
@@ -115,6 +118,27 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **EN-2.** El texto ajeno se muestra sin interpretar: ni marcado en las notificaciones del escritorio ni
   secuencias de terminal.
 - **EN-3.** Lo que un gestor de contraseñas marca como secreto en el portapapeles no se envía.
+
+### Imágenes
+
+- **IM-1.** Una imagen ajena (cara, ícono, carátula) pesa a lo sumo 128 KiB y un millón de puntos. Se pide por su
+  suma, y se descarta si no coincide. Se decodifica con ese tope, en la ventana y, si
+  va en un aviso del escritorio, en el daemon.
+- **IM-2.** La PC no baja nada de internet para mostrar una carátula: solo lee archivos locales.
+
+### Pantalla del teléfono
+
+- **SC-1.** Empieza apagada por equipo, y encenderla obliga a leer qué expone la depuración. `adb` y `scrcpy` se lanzan
+  con una lista de argumentos, sin shell. El número de serie lo da `adb` y se valida antes de usarlo; el nombre del
+  equipo solo llega al título de la ventana, limpio. Nada que mande un teléfono puede abrirla.
+- **SC-2.** Se lanza con `--no-clipboard-autosync`: si no, scrcpy pasaría el portapapeles aunque en Aesy esté apagado.
+  Con la cámara, sin sonido: sería el micrófono.
+
+### Tailscale
+
+- **TS-1.** Se pregunta por el socket local, solo para leer. Se llama solo a equipos en línea de la misma persona
+  (mismo `UserID`), nunca a los compartidos por otros. Estar en Tailscale no da ningún permiso: hay que emparejar igual, y
+  valen las mismas reglas. **Límite:** el nombre del equipo lo pone su dueño, así que se muestra como texto ajeno.
 
 ### Archivos
 

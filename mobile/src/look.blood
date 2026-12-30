@@ -17,20 +17,39 @@ struct Look {
     on_tint: native.Color
     error: native.Color
     on_error: native.Color
+    /// El color de cada función, y hacia cuál va.
+    was: aesy.theme.Tones
+    tones: aesy.theme.Tones
+    mixed: f32
 }
+
+/// El relleno, lo que se escribe encima, y la tarjeta de una función.
+@derive(Copy)
+struct Dye { fill: native.Color, ink: native.Color, card: native.Color }
 
 priv fn blend(a: u32, b: u32, t: f32) -> native.Color { native.rgb(a).mix(native.rgb(b), t) }
 
 /// Un cambio de paleta pasa por los tonos del medio.
-fn Look.between(a: aesy.theme.Palette, b: aesy.theme.Palette, t: f32) -> Look {
+fn Look.between(a: aesy.theme.Palette, b: aesy.theme.Palette, was: aesy.theme.Tones, tones: aesy.theme.Tones, t: f32) -> Look {
     Look {
-        dark: b.dark
+        dark: b.dark, was, tones, mixed: t
         surface: blend(a.surface, b.surface, t), low: blend(a.surface_low, b.surface_low, t), high: blend(a.surface_high, b.surface_high, t)
         ink: blend(a.on_surface, b.on_surface, t), soft: blend(a.on_surface_variant, b.on_surface_variant, t), line: blend(a.outline, b.outline, t)
         primary: blend(a.primary, b.primary, t), on_primary: blend(a.on_primary, b.on_primary, t)
         tint: blend(a.primary_container, b.primary_container, t), on_tint: blend(a.on_primary_container, b.on_primary_container, t)
         error: blend(a.error, b.error, t), on_error: blend(a.on_error, b.on_error, t)
     }
+}
+
+fn Look.dye(k: Look, tone: aesy.theme.Tone) -> Dye {
+    let i = tone.at()
+    Dye { fill: blend(k.was.fill[i], k.tones.fill[i], k.mixed), ink: blend(k.was.ink[i], k.tones.ink[i], k.mixed), card: blend(k.was.card[i], k.tones.card[i], k.mixed) }
+}
+
+/// Todo lo que va adentro de la tarjeta de una función usa el color de esa función.
+fn Look.dyed(k: Look, tone: aesy.theme.Tone) -> Look {
+    let d = k.dye(tone)
+    Look { primary: d.fill, on_primary: d.ink, high: d.card, tint: d.card.mix(d.fill, 0.16), on_tint: k.ink, ..k }
 }
 
 @derive(Copy)
@@ -50,8 +69,9 @@ fn body_type(ink: native.Color) -> native.Style { native.Style { color: ink, fon
 fn small_type(ink: native.Color) -> native.Style { native.Style { color: ink, font_size: 13.0, line_height: 18.0 } }
 
 fn draw_icon(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, ink: native.Color) {
-    let shape = native.Shape { fill: .None, stroke: .Solid(ink), stroke_width: icon.weight(), stroke_cap: .Round, stroke_join: .Round }
-    v.svg(key, native.Svg { width: size, height: size, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v => v.path("p", icon_path(icon), shape) }
+    let c = Ink {}
+    c.icon(icon, size, ink, Spot { x: size * 0.5, y: size * 0.5 })
+    c.show(mut v, key, size, size, native.Style {})
 }
 
 /// Un círculo de color con el ícono adentro.
@@ -84,8 +104,14 @@ fn round(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, label: str, s
     }
 }
 
+/// Lo que aparece sube y se asienta.
+fn arrive(mut v: native.View<Msg>, key: str, s: native.Style) -> native.Style {
+    let up = v.spring_from("in$key", 0.0, 1.0, HONEY)
+    native.Style { opacity: unit(up * 1.4), scale: mix(0.95, 1.0, up), move_y: (1.0 - up) * 22.0, ..s }
+}
+
 fn card(mut v: native.View<Msg>, key: str, title: str, k: Look, body: |mut native.View<Msg>| -> ()) {
-    v.col(key, native.Style { background: k.high, radius: 26.0, padding: 18.0, gap: 14.0 }) { v =>
+    v.col(key, arrive(mut v, key, native.Style { background: k.high, radius: 26.0, padding: 18.0, gap: 14.0 })) { v =>
         if !title.is_empty() {
             v.col("head", native.Style {}) { v => v.role(.Header); v.text("t", title, head_type(k.ink)) }
         }

@@ -2,6 +2,7 @@
   "expo": {
     "name": "Aesy",
     "slug": "aesy",
+    "version": "0.1.0",
     "platforms": ["android"],
     "android": {
       "package": "dev.aesy",
