@@ -77,7 +77,7 @@ fn Daemon.serve_picture(mut d: Daemon, at: aesy.core.Now, id: str, of: aesy.core
     if of != .Player { return }
     for c in d.covers {
         if c.key != key { continue }
-        let _ = d.core.send(at, id, .Picture(aesy.core.Picture { of, key: key.clone(), data: c.data.clone() }), mut queue)
+        if d.may_give(at, id, c.data.len()) { let _ = d.core.send(at, id, .Picture(aesy.core.Picture { of, key: key.clone(), data: c.data.clone() }), mut queue) }
         return
     }
 }

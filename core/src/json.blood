@@ -51,6 +51,7 @@ pub fn reason(why: str, spanish: bool) -> str {
         "closed" => ("El otro equipo cortó.", "The other device hung up."),
         "integrity" => ("Lo recibido no coincide con lo enviado.", "What arrived does not match what was sent."),
         "changed" => ("El archivo cambió mientras se enviaba.", "The file changed while it was being sent."),
+        "gone" => ("Eso ya no está en el historial.", "That is no longer in the history."),
         "ignored" => ("El otro equipo no lo aceptó. Fijate que tenga permitidos los archivos.", "The other device did not take it. Check that it allows files."),
         "timeout" => ("El otro equipo no respondió a tiempo.", "The other device did not answer in time."),
         _ => ("Datos inválidos.", "Invalid data."),

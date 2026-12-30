@@ -209,8 +209,8 @@ fn Daemon.note_event(mut d: Daemon, at: aesy.core.Now, event: aesy.notify.Event,
 
 priv fn Daemon.act_note(mut d: Daemon, at: aesy.core.Now, topic: Topic, action: str, mut queue: Vec<aesy.core.Action>) needs { World } {
     match topic {
-        .Text(text) => d.put_clipboard(at, text),
-        .Link(url) => if action == "copy" { d.put_clipboard(at, url) } else { d.open_link(url) },
+        .Text(text) => { let _ = d.put_clipboard(at, text, "") }
+        .Link(url) => if action == "copy" { let _ = d.put_clipboard(at, url, "") } else { d.open_link(url) },
         .Files { path, .. } => d.show_file(path),
         .Blocked { id, feature } => if action == "allow" && d.core.allow(id, feature, true, mut queue) { d.greet(at, id, mut queue) },
         .Notice { id, notice } => {

@@ -34,6 +34,14 @@ fn Daemon.devices_line(d: Daemon, at: aesy.core.Now) -> Vec<u8> {
     }
 }
 
+fn Daemon.clips_line(d: Daemon) -> Vec<u8> {
+    let list = d.clips.list()
+    line { mut w =>
+        w.field_str("event", "clips")
+        aesy.core.put_clips(mut w, list)
+    }
+}
+
 fn Daemon.publish_devices(mut d: Daemon, at: aesy.core.Now) needs { World } { d.publish(d.devices_line(at)) }
 
 fn Daemon.publish_ending(mut d: Daemon, id: str, how: aesy.core.Ending) needs { World } {
@@ -162,6 +170,7 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
             d.tell(i, d.devices_line(at))
             d.tell(i, d.hosts_line())
             d.tell(i, d.tailnet_line())
+            d.tell(i, d.clips_line())
             d.desk.tail_at = std.num.min(d.desk.tail_at, at.mono)
             for (from, message) in d.replay() { if packet_line(at, from, message) is .Some(bytes) { d.tell(i, bytes) } }
             return
@@ -170,6 +179,16 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
         "confirm" => no_if(!d.core.confirm(at, id, aesy.core.text(root, "code") ?? "", mut queue), "refused"),
         "reject" => no_if(!d.core.reject(at, id, mut queue), "refused"),
         "allow" => d.allow(at, id, root, mut queue),
+        // Volver a copiar uno de antes: queda en la PC y va a los teléfonos, como si se copiara recién.
+        "clip" => match d.clips.find(aesy.core.count(root, "no") ?? 0) {
+            .Some(text) => {
+                let done = d.put_clipboard(at, text, "")
+                if done { d.tell_all(at, .Clipboard { text, at: 0 }, mut queue) }
+                no_if(!done, "refused")
+            }
+            .None => .Some("gone"),
+        }
+        "clips_clear" => { d.clips.clear(); d.publish(d.clips_line()); d.tell_all(at, .Clips([]), mut queue); .None }
         "hush" => { d.hush(at, mut queue); .None }
         "picture" => { d.give_picture(at, i, id, aesy.core.text(root, "of") ?? "", aesy.core.text(root, "key") ?? "", mut queue); return }
         "play" => match aesy.sound.Cue.parse(aesy.core.text(root, "cue") ?? "") {
@@ -196,6 +215,8 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
 fn Daemon.allow(mut d: Daemon, at: aesy.core.Now, id: str, root: std.json.Value, mut queue: Vec<aesy.core.Action>) -> Option<str> needs { World } {
     let .Some(feature) = aesy.core.Feature.parse(aesy.core.text(root, "feature") ?? "") else { return .Some("bad") }
     let .Some(on) = aesy.core.flag(root, "on") else { return .Some("bad") }
+    // Lo que ya estaba viendo se le saca de la pantalla mientras todavía se le puede hablar.
+    if !on && feature == .Clipboard { let _ = d.core.send(at, id, .Clips([]), mut queue) }
     if !d.core.allow(id, feature, on, mut queue) { return .Some("unpaired") }
     if on && d.remote_at(id) is .Some(_) { d.greet(at, id, mut queue) }
     .None

@@ -1,0 +1,53 @@
+namespace aesy.core
+
+test "PO-1: lo repetido sube, lo que pasa de treinta se va y lo de ayer se olvida" {
+    let c = Clips {}
+    for n in 0..40u64 { assert c.keep(1000 + n, "texto $n", "") }
+    let list = c.list()
+    assert list.len() == MAX_CLIPS && list[0].peek == "texto 39" && list[29].peek == "texto 10"
+    assert c.keep(2000, "texto 12", "Redmi")
+    let list = c.list()
+    assert list.len() == MAX_CLIPS && list[0].peek == "texto 12" && list[0].from == "Redmi"
+    let same: Vec<u64> = [k.no for k in list if k.peek == "texto 12"]
+    assert same.len() == 1
+    assert !c.expire(1000 + 86400000 - 1) && c.expire(1000 + 86400000 + 38)
+    assert [k.peek.clone() for k in c.list()] == ["texto 12", "texto 39"]
+    c.clear()
+    assert c.list().is_empty() && c.find(list[0].no) is .None
+}
+
+test "PO-1: los números no se repiten, y lo que no está no se encuentra" {
+    let c = Clips {}
+    assert c.keep(1, "uno", "") && c.keep(2, "dos", "")
+    let (dos, uno) = (c.list()[0].no, c.list()[1].no)
+    assert uno != dos && c.find(uno) == .Some("uno") && c.find(dos) == .Some("dos") && c.find(99) is .None
+    c.clear()
+    assert c.keep(3, "tres", "") && c.list()[0].no != uno && c.list()[0].no != dos
+}
+
+test "LI-1: el historial tiene un tope en bytes, y lo vacío o enorme no entra" {
+    let c = Clips {}
+    assert !c.keep(1, "", "") && !c.keep(1, " \n\t", "") && !c.keep(1, std.text.repeat("x", 1048577), "")
+    for n in 0..6u64 { assert c.keep(1, std.text.repeat("$n", 300000), "") }
+    assert c.list().len() == 3 && c.list()[0].peek.starts_with("555")
+    // Esos no entran en el portapapeles de la app.
+    assert c.offered().is_empty() && c.keep(1, "corto", "") && c.offered().len() == 1
+}
+
+test "PO-2: la lista lleva un recorte en un renglón, y el texto entero sale solo al elegirlo" {
+    let c = Clips {}
+    let long = "primera línea\nsegunda ${std.text.repeat("ñ", 4000)}"
+    assert c.keep(1, long, "")
+    let peek = c.list()[0].peek
+    assert check_clean_line_invariants(peek, 240) && !peek.contains("\n") && peek.starts_with("primera línea segunda ñ")
+    assert c.find(c.list()[0].no) == .Some(long)
+}
+
+test "PO-1: atrasar el reloj no alarga las 24 horas ni borra lo recién copiado" {
+    let hour: u64 = 3600000
+    let c = Clips {}
+    assert c.keep(100 * hour, "uno", "") && !c.expire(108 * hour) && !c.expire(106 * hour)
+    assert c.keep(106 * hour, "dos", "") && !c.expire(121 * hour)
+    // Pasaron 24 desde el primero: 8 antes de atrasarlo dos horas y 16 después.
+    assert c.expire(122 * hour) && [k.peek.clone() for k in c.list()] == ["dos"]
+}

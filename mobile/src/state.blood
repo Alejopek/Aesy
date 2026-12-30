@@ -1,7 +1,7 @@
 namespace app
 
 @derive(Copy, Eq)
-enum Page { Pad, Permits, Settings, Apps, Add }
+enum Page { Pad, Permits, Settings, Apps, Add, Clips }
 
 @derive(Copy, Eq)
 enum Motion { Full, Saver, Still }
@@ -228,6 +228,24 @@ priv fn packet(id: str, message: aesy.core.Message) -> str {
     })
 }
 
+/// El historial de la PC no se guarda acá: se pide al abrirlo y cada vez que cambia.
+priv fn State.ask_clips(mut s: State) {
+    if !s.pages.contains(.Clips) { return }
+    let d = s.device() ?? return
+    if d.online && d.paired && d.allows("clipboard") { s.ask(.Order, packet(d.id, .ClipsAsk)) }
+}
+
+/// Solo quedan los de `but`.
+priv fn State.forget_clips(mut s: State, but: str) { for i in 0..s.model.devices.len() { if s.model.devices[i].id != but { s.model.devices[i].clips.clear() } } }
+
+/// Lo que se copió en la PC, o lo que se eligió de su historial, ya está en este teléfono.
+priv fn State.hear_copy(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) {
+    if !s.pages.contains(.Clips) || !(s.device() is .Some(d) && aesy.core.text(e, "id") == .Some(d.id.clone())) { return }
+    if aesy.core.text(e.get_view("packet") ?? return, "type") != .Some("kdeconnect.clipboard") { return }
+    s.say(s.t("Copiado en este teléfono.", "Copied to this phone."), mut cmds)
+    s.ask_clips()
+}
+
 priv fn State.refresh(mut s: State) {
     s.ask(.Snapshot, request("snapshot", { mut _ => }))
 }
@@ -316,6 +334,8 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
         _ => {}
     }
     let news = s.model.apply(e, cmds.time().to_u64() * 1000000)
+    // La respuesta puede llegar cuando ya se salió de la página, o se la abrió para otro equipo.
+    s.forget_clips(if s.awake && s.pages.contains(.Clips) && s.device() is .Some(d) { d.id.clone() } else { "" })
     for d in s.model.devices {
         // Nada de esto se guarda: al unirse, y al abrir la app, se pregunta de nuevo.
         if !d.paired || !d.online || linked.contains((d.id.clone(), d.link)) { continue }
@@ -329,7 +349,7 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
         // Lo que estaba abierto era de ese equipo: no puede pasar a otro.
         s.picked = ""
         s.held = .None
-        s.pages.retain { p => !(p is .Pad) && !(p is .Permits) }
+        s.pages.retain { p => !(p is .Pad) && !(p is .Permits) && !(p is .Clips) }
     }
     s.let_go()
     s.ask_art()
@@ -438,6 +458,7 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
             let events = o.get_view("events") ?? return
             for i in 0..events.len() { if events.at_view(i) is .Some(e) { s.hear(e.to_owned(), mut cmds) } }
             s.sound_changes(true, mut cmds)
+            s.ask_clips()
         }
         .Status => {
             s.status = Status {
@@ -563,6 +584,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.see_arrive(e, cmds.time())
             let first = !s.model.ready
             s.hear(e, mut cmds)
+            s.hear_copy(e, mut cmds)
             s.sound_changes(first, mut cmds)
         }
         .Answer { no, ok, body } => for i in 0..s.asks.len() {
@@ -579,6 +601,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.flights.clear()
             s.arts.clear()
             s.arts_asked.clear()
+            s.forget_clips("")
         }
         .Return => {
             s.awake = true
@@ -593,12 +616,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Open(page) => {
             s.pages.push(page)
             s.typing = .None
-            if page is .Permits && s.device() is .Some(d) { s.picked = d.id.clone() }
+            if page is .Clips { s.forget_clips("") }
+            if (page is .Permits || page is .Clips) && s.device() is .Some(d) { s.picked = d.id.clone() }
             // Anunciarse de nuevo hace que los demás contesten.
             if page is .Add { cmds.call("Aesy", "start", "[]") }
             if page is .Apps { s.ask(.Apps, request("apps", { mut _ => })) }
+            s.ask_clips()
         }
-        .Back => { let _ = s.pages.pop() ?? Page.Pad; s.typing = .None; s.keyboard = false }
+        .Back => { if (s.pages.pop() ?? Page.Pad) is .Clips { s.forget_clips("") }; s.typing = .None; s.keyboard = false }
         .Do(act) => {
             let d = s.device() ?? return
             // Fija el equipo: si mientras tanto se une otro, nada cambia de destino.

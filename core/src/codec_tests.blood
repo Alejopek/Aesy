@@ -25,6 +25,7 @@ test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
         .File(File { name: "x", payload: .Some(Payload { size: .None, port: 1764 }) }),
         .Batch { files: 3, bytes: 99 },
         .Clipboard { text: "x\t\"y\"", at: 0 }, .Clipboard { text: "", at: 7 },
+        .ClipsAsk, .ClipTake(3), .Clips([]), .Clips([Clip { no: 2, peek: "dos", from: "Redmi" }, Clip { no: 1, peek: "uno" }]),
         .Notice(Notice { id: "0|a|1", app: "App", title: "T", text: "l1\nl2", time: 8, clearable: true, silent: true, reply_id: .Some("r"), actions: ["Sí", "No"], icon: .Some(icon) }),
         .NoticeGone("n"), .NoticesAsk, .NoticeDismiss("n"), .NoticeReply { id: "r", text: "ok" }, .NoticeAct { id: "n", action: "Sí" },
         .Input(key.clone()), .InputDone(Input { ack: false, ..key.clone() }),

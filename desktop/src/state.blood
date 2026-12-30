@@ -96,6 +96,10 @@ enum Msg {
     Player { id: str, name: str }
     /// Abre o cierra la tarjeta de la pantalla del teléfono.
     Mirroring
+    /// Abre o cierra el historial del portapapeles.
+    Clipping
+    Clip(u64)
+    ClearClips
     Screens { id: str, on: bool }
     Watch(Feed)
     Unmirror
@@ -141,6 +145,7 @@ struct State {
     swept: u64 = 0
     spilled: bool = false
     mirroring: bool = false
+    clipping: bool = false
     mirror: Mirror = .Idle
     release: aesy.model.Release = .Idle
     news_due: bool = false
@@ -321,6 +326,9 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Spill => s.spilled = !s.spilled
         .Player { id, name } => if s.model.at(id) is .Some(i) { s.model.devices[i].player = move name }
         .Mirroring => s.mirroring = !s.mirroring
+        .Clipping => s.clipping = !s.clipping
+        .Clip(no) => { s.orders.push(order("clip", { mut o => o.field_u64("no", no) })); s.say(s.t("Copiado.", "Copied.")) }
+        .ClearClips => s.orders.push(order("clips_clear", { mut _o => }))
         .Screens { id, on } => {
             s.prefs.screens.retain { x => x != id }
             if on { s.prefs.screens.push(id) } else if s.mirror_of == id { s.wishes.push(.Unmirror) }

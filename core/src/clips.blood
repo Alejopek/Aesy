@@ -1,0 +1,85 @@
+namespace aesy.core
+
+// El historial del portapapeles. PO-1: vive en la memoria del daemon de la PC y en ningún otro lado.
+
+pub const MAX_CLIPS: u64 = 30
+/// LI-1: entre todos. Uno que solo ya no entra no se guarda.
+priv const MAX_CLIPS_BYTES: u64 = 1048576
+priv const CLIPS_MS: u64 = 86400000
+/// Lo que se ve de cada uno. El texto entero sale recién cuando se lo elige.
+priv const CLIP_PEEK: u64 = 240
+/// Lo más largo que acepta el portapapeles de la app. Lo que no entra no se le ofrece.
+pub const MAX_CLIP_OUT: u64 = 262144
+
+/// Uno de la lista. `from` vacío: se copió en el equipo que la manda.
+@derive(Eq, Show)
+pub struct Clip { pub no: u64, pub peek: str, pub from: str = "" }
+
+priv struct Kept { clip: Clip, text: str, at: u64 }
+
+/// `seen`: la última hora que se vio.
+pub struct Clips { kept: Vec<Kept> = [], last: u64 = 0, seen: u64 = 0 }
+
+/// Si el reloj se atrasó, lo guardado se corre con él y conserva su edad.
+priv fn Clips.clock(mut c: Clips, at: u64) {
+    if at < c.seen { for i in 0..c.kept.len() { c.kept[i].at -= std.num.min(c.seen - at, c.kept[i].at) } }
+    c.seen = at
+}
+
+/// Volver a copiar algo lo trae al principio. `false` si no se guardó.
+pub fn Clips.keep(mut c: Clips, at: u64, text: str, from: str) -> bool {
+    if text.trim().is_empty() || text.len() > MAX_CLIPS_BYTES { return false }
+    c.clock(at)
+    c.kept.retain { k => k.text != text }
+    c.last += 1
+    let peek = clean_line(text.trim().replace("\n", " ").replace("\t", " "), CLIP_PEEK)
+    c.kept.insert(0, Kept { clip: Clip { no: c.last, peek, from: from.clone() }, text: text.clone(), at }) ?? ()
+    c.kept.truncate(MAX_CLIPS)
+    let total: u64 = 0
+    let fits: u64 = 0
+    for k in c.kept { total += k.text.len(); if total > MAX_CLIPS_BYTES { break }; fits += 1 }
+    c.kept.truncate(fits)
+    true
+}
+
+/// `true` si algo se olvidó por viejo.
+pub fn Clips.expire(mut c: Clips, at: u64) -> bool {
+    c.clock(at)
+    let before = c.kept.len()
+    c.kept.retain { k => at < k.at + CLIPS_MS }
+    c.kept.len() < before
+}
+
+pub fn Clips.list(c: Clips) -> Vec<Clip> { [k.clip.clone() for k in c.kept] }
+
+/// Lo que se le muestra a otro equipo.
+pub fn Clips.offered(c: Clips) -> Vec<Clip> { [k.clip.clone() for k in c.kept if k.text.len() <= MAX_CLIP_OUT] }
+
+pub fn Clips.find(c: Clips, no: u64) -> Option<str> {
+    for k in c.kept { if k.clip.no == no { return .Some(k.text.clone()) } }
+    .None
+}
+
+pub fn Clips.clear(mut c: Clips) { c.kept.clear() }
+
+pub fn put_clips(mut w: std.json.Writer, list: Vec<Clip>) {
+    w.field_array("clips") { mut a =>
+        for c in list {
+            a.object { mut o =>
+                o.field_u64("no", c.no)
+                o.field_str("text", c.peek)
+                if !c.from.is_empty() { o.field_str("from", c.from) }
+            }
+        }
+    }
+}
+
+pub fn parse_clips(b: std.json.Value) -> Option<Vec<Clip>> {
+    let list = b.get_view("clips")?
+    let out: Vec<Clip> = []
+    for i in 0..std.num.min(list.len(), MAX_CLIPS) {
+        let o = list.at_view(i)?
+        out.push(Clip { no: count(o, "no")?, peek: clean_line(text(o, "text")?, CLIP_PEEK), from: line(o, "from") })
+    }
+    .Some(out)
+}

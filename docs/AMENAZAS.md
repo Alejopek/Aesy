@@ -88,7 +88,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 
 ### Entrada de red
 
-- **LI-1.** Paquete de identidad, o de un equipo sin emparejar: 8 KiB. Paquete normal: 1 MiB. Profundidad JSON: 16. Capacidades: 256.
+- **LI-1.** Lo que un equipo pide y pesa mucho más que el pedido (historial, carátulas): 1 MiB por segundo.
+  Paquete de identidad, o de un equipo sin emparejar: 8 KiB. Paquete normal: 1 MiB. Profundidad JSON: 16. Capacidades: 256.
   El límite se aplica **antes** de reservar memoria o de interpretar. En Android, lo que el motor todavía no
   atendió también tiene tope: 4 lecturas por conexión, 32 llamadas y 32 anuncios de desconocidos, aparte para que
   UDP, que se falsifica, no tape a TCP.
@@ -118,6 +119,17 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **EN-2.** El texto ajeno se muestra sin interpretar: ni marcado en las notificaciones del escritorio ni
   secuencias de terminal.
 - **EN-3.** Lo que un gestor de contraseñas marca como secreto en el portapapeles no se envía.
+
+### Historial del portapapeles
+
+- **PO-1.** Vive en la memoria del daemon de la PC: no se escribe en disco ni en el registro, y se pierde al cerrar la
+  sesión. Son 30 textos y 1 MiB en total, de las últimas 24 horas. Lo de EN-3 tampoco entra. La ventana lo recibe por el
+  IPC (LO-2) y puede borrarlo. Sin nadie emparejado no se guarda.
+- **PO-2.** Se rige por el permiso del portapapeles. A un equipo se le manda solo si lo pide: primero una lista con 240
+  caracteres de cada uno, y el texto entero del que elija. Pedir uno no cambia lo copiado en la PC. El teléfono no lo guarda:
+  lo olvida al salir de esa página, al esconder la app o al cortarse la conexión, y la PC se lo vacía si se borra o se le saca el
+  permiso. **Límite:** con ese permiso, un teléfono robado o comprometido ve
+  también lo que se copió en la PC en el último día mientras no estaba conectado, y lo que mandaron los demás equipos.
 
 ### Imágenes
 

@@ -191,6 +191,10 @@ pub enum Message {
     Batch { files: u64, bytes: u64 }
     /// `at` en milisegundos solo al conectar; en un cambio en vivo es 0.
     Clipboard { text: str, at: u64 }
+    /// Propio de Aesy: el historial del portapapeles de la PC, recortado, y el pedido de uno entero.
+    ClipsAsk
+    Clips(Vec<Clip>)
+    ClipTake(u64)
     Notice(Notice)
     NoticeGone(str)
     NoticesAsk
@@ -237,6 +241,8 @@ pub fn Message.kind(m: Message) -> str {
         .Text(_) | .Link(_) | .File(_) => "kdeconnect.share.request",
         .Batch { .. } => "kdeconnect.share.request.update",
         .Clipboard { at, .. } => if at == 0 { "kdeconnect.clipboard" } else { "kdeconnect.clipboard.connect" },
+        .ClipsAsk | .ClipTake(_) => "aesy.clips.request",
+        .Clips(_) => "aesy.clips",
         .Notice(_) | .NoticeGone(_) => "kdeconnect.notification",
         .NoticesAsk | .NoticeDismiss(_) => "kdeconnect.notification.request",
         .NoticeReply { .. } => "kdeconnect.notification.reply",
@@ -266,7 +272,7 @@ pub fn Message.feature(m: Message) -> Feature {
         .Find | .Ring(_) | .Ringing(_) => .Find,
         .Text(_) | .Link(_) => .Text,
         .File(_) | .Batch { .. } => .Files,
-        .Clipboard { .. } => .Clipboard,
+        .Clipboard { .. } | .ClipsAsk | .Clips(_) | .ClipTake(_) => .Clipboard,
         .Notice(_) | .NoticeGone(_) | .NoticesAsk | .NoticeDismiss(_) | .NoticeReply { .. } | .NoticeAct { .. } => .Notifications,
         .Input(_) | .InputDone(_) | .Keyboard(_) => .Input,
         .Players(_) | .Player(_) | .PlayersAsk | .PlayerAsk(_) | .PlayerDo { .. } => .Media,

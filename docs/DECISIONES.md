@@ -394,3 +394,23 @@ falte alguien; si no, sigue por la VPN hasta la próxima vez que se una. `prueba
 La primera versión del arreglo llamaba a direcciones recordadas para salir de la VPN, y podía llamar a una que ya no era de la
 persona. Lo encontró la revisión, junto con dos huecos de la prueba: contaba como unido un TCP sin saludo, y sin los programas
 pedidos usaba los instalados.
+
+## 2026-12-30 · La historia de Git se agrupó
+
+Los 224 commits anteriores a la 0.1.1 quedaron en 20, uno por cambio, y se subieron otra vez cuando nadie había clonado para
+trabajar encima. El contenido de `v0.1.0` y `v0.1.1` es idéntico al de antes. Los códigos de commit que citan este archivo,
+`docs/revisiones/` y `spikes/a-tls/REVISION.md` son de la historia anterior y ya no se encuentran. No se vuelve a reescribir lo
+publicado.
+
+## 2026-12-30 · El historial del portapapeles es el de la PC
+
+Lo guarda el daemon y lo ven la ventana y el teléfono. Al revés no se puede: Android no deja leer el historial del teléfono, y
+desde Android 10 una app solo lee lo copiado mientras está a la vista. Del teléfono aparece lo que pasó por Aesy.
+
+Se descartó guardarlo en disco, porque dejaría contraseñas sin marcar en un archivo, y apoyarse en `cliphist`, porque dependería
+de otro programa. El teléfono lo pide al abrir la página en vez de recibirlo siempre: así lo que se copia en la PC no viaja si
+nadie lo mira. No se fija cuándo se copió cada uno: el orden alcanza.
+
+La revisión encontró que en una sola lectura entraban cientos de pedidos de un texto grande y el servicio podía quedarse sin
+memoria, y lo mismo valía para las carátulas desde la 0.1.0: ahora hay un tope por segundo. También, que elegir lo último de la lista no
+copiaba nada si en el medio se había copiado una imagen o algo secreto.

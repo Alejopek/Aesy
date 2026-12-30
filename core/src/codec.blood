@@ -231,6 +231,11 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
         if at == 0 { return .None }
         return .Some(.Clipboard { text: text(b, "content")?, at })
     }
+    if kind == "aesy.clips" { return .Some(.Clips(parse_clips(b)?)) }
+    if kind == "aesy.clips.request" {
+        if count(b, "take") is .Some(no) { return .Some(.ClipTake(no)) }
+        return if yes(b, "list") { .Some(.ClipsAsk) } else { .None }
+    }
     if kind == "kdeconnect.notification" {
         let id = key_of(b, "id")?
         if yes(b, "isCancel") { return .Some(.NoticeGone(id)) }
@@ -395,6 +400,9 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_str("content", text)
             if at > 0 { w.field_u64("timestamp", at) }
         }
+        .ClipsAsk => w.field_bool("list", true),
+        .ClipTake(no) => w.field_u64("take", no),
+        .Clips(list) => put_clips(mut w, list),
         .Notice(n) => {
             w.field_str("id", n.id)
             w.field_str("appName", n.app)

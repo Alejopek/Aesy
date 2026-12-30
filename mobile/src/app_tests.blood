@@ -387,3 +387,47 @@ test "al apagar las portadas de internet, la que venía en camino no se muestra"
     t.reply("Aesy", 200, "{\"ok\":true}")
     assert covers_asked(t) == 1
 }
+
+test "PO-2: el historial de la PC se pide al abrirlo, y tocar uno pide solo ese" {
+    let t = open(devices(PC))
+    t.tap("root/nav/home/page/body/clips")
+    assert t.called("Aesy", "request").contains("aesy.clips.request")
+    let body = "root/nav/clips/page/body"
+    assert t.has("$body/none")
+    let list = "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.clips\",\"body\":{\"clips\":[{\"no\":7,\"text\":\"lo último\"},{\"no\":3,\"text\":\"de antes\",\"from\":\"Redmi\"}]}}}"
+    hear(mut t, list)
+    assert t.text("$body/c7/t/p") == "lo último" && t.text("$body/c3/t/f") == "De Redmi" && !t.has("$body/none")
+    t.tap("$body/c3")
+    let asked = t.called("Aesy", "request")
+    assert asked.contains("take") && asked.contains("3")
+    // Llegó: se avisa, y se vuelve a preguntar qué hay.
+    hear(mut t, packet_event("pc", "clipboard", "{\"content\":\"de antes\"}"))
+    assert t.called("Aesy", "request").contains("list")
+    // Lo que llega tarde, con la página de otro equipo o ninguna, no se guarda.
+    t.back()
+    t.settle()
+    hear(mut t, list)
+    assert t.app.state.model.devices[0].clips.is_empty()
+    t.tap("root/nav/home/page/body/clips")
+    hear(mut t, list)
+    assert t.has("$body/c7")
+    // Al volver no queda nada, y al abrirlo de nuevo no aparece lo de antes: pudieron borrarlo o sacarle el permiso.
+    t.back()
+    t.settle()
+    assert t.app.state.model.devices[0].clips.is_empty()
+    t.tap("root/nav/home/page/body/clips")
+    assert t.has("$body/none")
+    hear(mut t, list)
+    // La PC lo borró.
+    hear(mut t, "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.clips\",\"body\":{\"clips\":[]}}}")
+    assert t.has("$body/none")
+    hear(mut t, list)
+    // Sin conexión no queda a la vista.
+    hear(mut t, devices(PC.replace("\"online\":true", "\"online\":false")))
+    assert !t.has("$body/c7") && t.text("$body/none") == "Sin conexión."
+}
+
+test "PE-1: con el portapapeles apagado no se ofrece el historial" {
+    let t = open(devices(PC.replace("\"clipboard\",", "")))
+    assert !t.has("root/nav/home/page/body/clips") && t.has("root/nav/home/page/body/permits")
+}

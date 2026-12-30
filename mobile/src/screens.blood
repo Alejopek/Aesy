@@ -11,6 +11,9 @@ fn draw_pages(s: State, k: Look, mut v: native.View<Msg>) {
     if s.pages.contains(.Permits) {
         v.screen("permits", page(s.t("Permisos", "Permissions"), k)) { v => v.on_back(.Back); draw_permits(s, k, mut v) }
     }
+    if s.pages.contains(.Clips) {
+        v.screen("clips", page(s.t("Copiado en la PC", "Copied on the PC"), k)) { v => v.on_back(.Back); draw_clips(s, k, mut v) }
+    }
     if s.pages.contains(.Settings) {
         v.screen("settings", page(s.t("Ajustes", "Settings"), k)) { v => v.on_back(.Back); draw_settings(s, k, mut v) }
     }
@@ -112,6 +115,33 @@ priv fn draw_permits(s: State, k: Look, mut v: native.View<Msg>) {
             }
         }
         pill(mut v, "unpair", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.low, ink: k.error }, .Unpair(d.id.clone()))
+    }
+}
+
+// El historial del portapapeles de la PC
+
+priv fn draw_clips(s: State, k: Look, mut v: native.View<Msg>) {
+    let d = s.device() ?? return
+    let linked = d.online && d.paired
+    draw_sheet(mut v, k) { v =>
+        v.text("lead", s.t("Tocá uno para copiarlo en este teléfono. Está lo último que se copió en ${d.name} y lo que le mandaste, un día como mucho. Las contraseñas marcadas no entran.", "Tap one to copy it to this phone. It has the last things copied on ${d.name} and what you sent it, for a day at most. Marked passwords are left out."), body_type(k.soft))
+        if d.clips.is_empty() || !linked {
+            v.text("none", if linked { s.t("Todavía no hay nada.", "Nothing yet.") } else { s.t("Sin conexión.", "Offline.") }, body_type(k.ink))
+        } else {
+            for c in d.clips {
+                v.row("c${c.no}", native.Style { min_height: 64.0, padding_x: 18.0, padding_y: 12.0, radius: 24.0, gap: 14.0, align: .Center, background: k.high, press_background: k.low }) { v =>
+                    v.on_press(.Send { id: d.id.clone(), message: .ClipTake(c.no) })
+                    v.label(s.t("Copiar: ${c.peek}", "Copy: ${c.peek}"))
+                    v.role(.Button)
+                    v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 2.0 }) { v =>
+                        v.lines("p", c.peek, 3, body_type(k.ink))
+                        if !c.from.is_empty() { v.text("f", s.t("De ${c.from}", "From ${c.from}"), small_type(k.soft)) }
+                    }
+                    draw_icon(mut v, "i", .Copy, 20.0, k.soft)
+                }
+            }
+        }
+        v.text("why", s.t("Android no deja que una app lea el historial de este teléfono: de acá solo está lo que pasó por Aesy.", "Android does not let an app read this phone's own history: from here you only see what went through Aesy."), small_type(k.soft))
     }
 }
 

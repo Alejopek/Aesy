@@ -444,3 +444,13 @@ test "la cámara no sigue a otro teléfono, y el sensor se apaga cuando nadie lo
     s.found(.Screen, [])
     assert s.orders.is_empty()
 }
+
+test "PO-1: el historial del portapapeles llega entero y tocar uno pide solo su número" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"clips\",\"clips\":[{\"no\":4,\"text\":\"b\"},{\"no\":2,\"text\":\"a\",\"from\":\"Redmi\"}]}", 0)
+    assert s.model.clips == [aesy.core.Clip { no: 4, peek: "b" }, aesy.core.Clip { no: 2, peek: "a", from: "Redmi" }]
+    press(mut s, .Clip(2))
+    assert s.orders.len() == 1 && std.text.from_utf8_lossy(s.orders[0].line).trim() == "{\"do\":\"clip\",\"no\":2}"
+    let _ = hear(mut s, "{\"event\":\"clips\",\"clips\":[]}", 0)
+    assert s.model.clips.is_empty()
+}

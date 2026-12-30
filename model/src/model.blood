@@ -34,6 +34,8 @@ pub struct Device {
     /// Cuándo dijo la posición de lo que suena.
     pub heard: u64 = 0
     pub sinks: Vec<aesy.core.Sink> = []
+    /// El historial de su portapapeles, si lo contó.
+    pub clips: Vec<aesy.core.Clip> = []
 }
 
 @derive(Copy, Eq, Show)
@@ -75,6 +77,8 @@ pub struct Model {
     pub transfers: Vec<Transfer> = []
     /// `.None`: la PC no tiene Tailscale, o está apagado.
     pub tailnet: Option<Vec<Peer>> = .None
+    /// El historial del portapapeles de esta PC. El de otra va con su equipo.
+    pub clips: Vec<aesy.core.Clip> = []
 }
 
 pub fn Model.at(m: Model, id: str) -> Option<u64> {
@@ -115,6 +119,7 @@ pub fn Model.apply(mut m: Model, e: std.json.Value, now: u64) -> Option<News> {
             m.tailnet = if aesy.core.yes(e, "on") { .Some(peers) } else { .None }
         }
         "transfer" => m.put_transfer(e, now),
+        "clips" => m.clips = aesy.core.parse_clips(e)?,
         "packet" => {
             let packet = e.get_view("packet")?
             let message = aesy.core.parse_message(aesy.core.text(packet, "type")?, packet)?
@@ -161,6 +166,7 @@ priv fn Model.put_devices(mut m: Model, list: std.json.Value) {
                 d.ringing = was.ringing
                 d.heard = was.heard
                 d.sinks = was.sinks.clone()
+                d.clips = was.clips.clone()
             }
         }
         m.devices.push(d)
@@ -209,6 +215,7 @@ priv fn Model.put_message(mut m: Model, id: str, message: aesy.core.Message, now
         }
         .Ringing(on) => m.devices[i].ringing = on,
         .Sinks(sinks) => m.devices[i].sinks = sinks.clone(),
+        .Clips(list) => m.devices[i].clips = list.clone(),
         .Sink(change) => for k in 0..m.devices[i].sinks.len() {
             if m.devices[i].sinks[k].name == change.name {
                 if change.volume is .Some(volume) { m.devices[i].sinks[k].volume = volume }

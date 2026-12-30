@@ -167,12 +167,17 @@ priv fn draw_device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: nati
         draw_transfers(s, d, k, w, mut v)
         draw_address(s, k, mut v)
     }
-    let label = s.t("Permisos de ${d.name}", "Permissions for ${d.name}")
-    v.row("permits", native.Style { min_height: 60.0, padding_x: 18.0, radius: 26.0, gap: 12.0, align: .Center, background: k.high, press_background: k.low }) { v =>
-        v.on_press(.Open(.Permits))
+    if linked && d.allows("clipboard") { draw_door(mut v, "clips", .Copy, s.t("Copiado en ${d.name}", "Copied on ${d.name}"), k, .Clips) }
+    draw_door(mut v, "permits", .Shield, s.t("Permisos de ${d.name}", "Permissions for ${d.name}"), k, .Permits)
+}
+
+/// Un renglón que abre otra página.
+priv fn draw_door(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, label: str, k: Look, page: Page) {
+    v.row(key, native.Style { min_height: 60.0, padding_x: 18.0, radius: 26.0, gap: 12.0, align: .Center, background: k.high, press_background: k.low }) { v =>
+        v.on_press(.Open(page))
         v.label(label)
         v.role(.Button)
-        draw_icon(mut v, "i", .Shield, 22.0, k.soft)
+        draw_icon(mut v, "i", icon, 22.0, k.soft)
         v.lines("t", label, 1, native.Style { grow: 1.0, shrink: 1.0, weight: .Medium, ..body_type(k.ink) })
     }
 }

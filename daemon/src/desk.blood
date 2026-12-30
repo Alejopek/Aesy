@@ -232,14 +232,36 @@ priv fn Daemon.seat_ready(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.
     if (try d.desk.seat[0].dispatch()) is .Err(_) { d.drop_seat(); return }
     let .Ok(.Some(text)) = (try d.desk.seat[0].copied()) else { return }
     if text == d.copied { return }
+    d.keep_clip(at, text, "")
     d.copied = text
     d.copied_at = at.wall
     d.tell_all(at, .Clipboard { text: d.copied.clone(), at: 0 }, mut queue)
 }
 
-fn Daemon.put_clipboard(mut d: Daemon, at: aesy.core.Now, text: str) needs { World } {
-    if d.desk.seat.is_empty_linear() || text == d.copied { return }
-    if (try d.desk.seat[0].offer(text)) is .Ok(_) { d.copied = text.clone(); d.copied_at = at.wall; d.desk.seat_busy = true }
+priv fn Daemon.keep_clip(mut d: Daemon, at: aesy.core.Now, text: str, from: str) needs { World } {
+    if d.paired_any(at) && d.clips.keep(at.wall, text, from) { d.publish(d.clips_line()) }
+}
+
+priv fn Daemon.paired_any(d: Daemon, at: aesy.core.Now) -> bool { d.core.views(at).any { v => v.paired } }
+
+/// Sin nadie emparejado, la ventana no tiene dónde mostrar el historial ni borrarlo.
+fn Daemon.recheck_clips(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    if !d.clips.list().is_empty() && !d.paired_any(at) { d.clips.clear(); d.publish(d.clips_line()) }
+}
+
+fn Daemon.tick_clips(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    if d.clips.expire(at.wall) { d.publish(d.clips_line()) }
+}
+
+/// `from`: el equipo que lo mandó; vacío si se copió desde esta PC. Lo copia aunque sea lo último que se vio: después pudo
+/// copiarse una imagen o algo secreto, que acá no se anota.
+fn Daemon.put_clipboard(mut d: Daemon, at: aesy.core.Now, text: str, from: str) -> bool needs { World } {
+    if d.desk.seat.is_empty_linear() || !((try d.desk.seat[0].offer(text)) is .Ok(_)) { return false }
+    d.copied = text.clone()
+    d.copied_at = at.wall
+    d.desk.seat_busy = true
+    d.keep_clip(at, text, from)
+    true
 }
 
 /// La tabla de `specialKey`, en códigos evdev. El 3 no se usa.

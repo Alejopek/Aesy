@@ -101,6 +101,10 @@ SCENES = {
     "cargando": [devices(PHONE), packet("battery", currentCharge=36, isCharging=True, thresholdEvent=0), *NOTICES],
     "baja": [devices(PHONE), packet("battery", currentCharge=9, isCharging=False, thresholdEvent=1), *NOTICES],
     "sonando": [devices(PHONE), BATTERY, {"event": "packet", "id": PHONE["id"], "packet": {"type": "aesy.ringing", "body": {"on": True}}}],
+    "copiado": [devices(PHONE), BATTERY, *NOTICES, *MEDIA, {"event": "clips", "clips": [
+        {"no": 9, "text": "https://github.com/Alejopek/Aesy"}, {"no": 8, "text": "Nos vemos a las 8 en lo de siempre 👍🏽", "from": PHONE["name"]},
+        {"no": 7, "text": "blood build desktop -o build/aesy-ventana && systemctl --user restart aesyd.service, y después abrir la ventana de nuevo para ver los cambios"},
+        *({"no": n, "text": f"Renglón {n}"} for n in range(6, 0, -1))]}],
     "impostor": [devices({**PHONE, "online": False, "impostor": True})],
 }
 

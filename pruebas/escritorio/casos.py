@@ -279,6 +279,85 @@ prueba("EN-3: lo secreto no sale", comp_tel.cinta.ausente("clipboard contraseña
 comp.orden("copy de la PC")
 prueba("portapapeles de la PC al teléfono", comp_tel.cinta.espera("clipboard de la PC") is not None)
 
+# El historial. Lo prohibido, lo viejo y lo secreto de recién no tienen que estar.
+def historial(hallada):
+    e = json.loads(hallada[1]) if hallada else {}
+    return [(c["text"], "from" in c) for c in e.get("packet", {}).get("body", e).get("clips", [])]
+
+
+todo = [("de la PC", False), ("nuevo", True), ("del teléfono", True)]
+desde = tel.cinta.marca()
+tel.manda("aesy.clips.request", list=True)
+hallada = tel.paquete("aesy.clips", desde)
+prueba("PO-1, EN-3: el teléfono ve lo que se copió, sin lo secreto", historial(hallada) == todo, str(historial(hallada)))
+numeros = {c["text"]: c["no"] for c in json.loads(hallada[1])["packet"]["body"]["clips"]}
+desde, aca = comp_tel.cinta.marca(), comp.cinta.marca()
+tel.manda("aesy.clips.request", take=numeros["del teléfono"])
+prueba("PO-2: elige uno y llega entero", comp_tel.cinta.espera("clipboard del teléfono", desde) is not None)
+prueba("PO-2: sin tocar lo copiado en la PC", comp.cinta.ausente("clipboard", aca))
+desde, aca, novedades = comp_tel.cinta.marca(), comp.cinta.marca(), pc.cinta.marca()
+pc.pedir("clip", no=numeros["nuevo"])
+prueba("desde la ventana se vuelve a copiar en los dos", comp.cinta.espera("clipboard nuevo", aca) is not None and comp_tel.cinta.espera("clipboard nuevo", desde) is not None)
+hallada = pc.evento(novedades, event="clips")
+prueba("y pasa al principio", historial(hallada) == [("nuevo", False), todo[0], todo[2]], str(historial(hallada)))
+prueba("uno que no está se dice", pc.pedir("clip", no=numeros["nuevo"]) == {"ok": False, "why": "gone"})
+desde = tel.cinta.marca()
+tel.manda("aesy.clips.request", take=numeros["nuevo"])
+prueba("y el teléfono recibe la lista de ahora", historial(tel.paquete("aesy.clips", desde)) == historial(hallada))
+
+
+def copia(texto):
+    """Lo copia en la PC y devuelve su número, o nada si al teléfono no se le ofrece."""
+    novedades = pc.cinta.marca()
+    comp.orden("copy " + texto)
+    pc.evento(novedades, event="clips")
+    desde = tel.cinta.marca()
+    tel.manda("aesy.clips.request", list=True)
+    primero = json.loads(tel.paquete("aesy.clips", desde)[1])["packet"]["body"]["clips"][0]
+    return primero["no"] if texto.startswith(primero["text"].rstrip("…")) else None, primero["text"]
+
+
+comp.orden("secret otra contraseña")
+time.sleep(0.2)
+novedades, aca = pc.cinta.marca(), comp.cinta.marca()
+ultimo = json.loads(hallada[1])["clips"][0]["no"]
+prueba("elegir el último después de copiar algo secreto lo copia de verdad", pc.pedir("clip", no=ultimo)["ok"] and comp.cinta.espera("clipboard nuevo", aca) is not None)
+largo = "largo " + "x" * 3000 + " fin"
+no, muestra = copia(largo)
+prueba("PO-2: en la lista va un recorte", no is not None and len(muestra) <= 241 and "fin" not in muestra, muestra[-20:])
+copia("otra cosa")
+comp_tel.cinta.espera("clipboard otra cosa")
+desde = comp_tel.cinta.marca()
+tel.manda("aesy.clips.request", take=no)
+prueba("PO-2: y al elegirlo, el texto entero", comp_tel.cinta.espera("clipboard " + largo, desde) is not None)
+prueba("uno que el portapapeles del teléfono no acepta no se ofrece", copia("enorme " + "y" * 270000)[0] is None)
+time.sleep(1.1)
+desde = tel.cinta.marca()
+for _ in range(200):
+    tel.manda("aesy.clips.request", list=True)
+time.sleep(1.1)
+llegaron = sum('"aesy.clips"' in linea for _, linea in tel.cinta.lineas[desde:])
+prueba("LI-1: pedirlo sin parar no hace trabajar de más", 1 <= llegaron <= 66, str(llegaron))
+desde = tel.cinta.marca()
+pc.pedir("allow", feature="clipboard", on=False)
+prueba("PE-1: al sacar el permiso se vacía lo que el teléfono tenía a la vista", tel.paquete("aesy.clips", desde, clips=[]) is not None)
+desde = tel.cinta.marca()
+tel.manda("aesy.clips.request", list=True)
+tel.manda("aesy.clips.request", take=no)
+prueba("PE-1: sin el permiso no hay historial", tel.paquete("aesy.clips", desde, 0.4) is None)
+prueba("PE-1: ni se puede elegir uno", tel.paquete("clipboard", desde, 0.1) is None)
+pc.pedir("allow", feature="clipboard", on=True)
+desde = tel.cinta.marca()
+pc.pedir("clips_clear")
+prueba("al borrar, el teléfono deja de mostrarlo", tel.paquete("aesy.clips", desde, clips=[]) is not None)
+desde = tel.cinta.marca()
+tel.manda("aesy.clips.request", list=True)
+hallada = tel.paquete("aesy.clips", desde)
+prueba("borrado, no queda nada", hallada is not None and historial(hallada) == [])
+with open(f"{tmp}/a.log") as f:
+    registro = f.read()
+prueba("RE-1: nada de esto quedó en el registro", not any(t in registro for t in ("de la PC", "del teléfono")))
+
 # Multimedia y volumen.
 desde = tel.cinta.marca()
 tel.manda("mpris.request", requestPlayerList=True)
@@ -449,8 +528,13 @@ tel.manda("ping", message="otra vez")
 prueba("vuelven las notificaciones", nota("otra vez", desde_b, 8) is not None)
 
 # PA-1: emparejar desde la notificación.
+novedades = pc.cinta.marca()
+comp.orden("copy antes de irse")
+prueba("antes de cortar se guardaba", historial(pc.evento(novedades, event="clips"))[:1] == [("antes de irse", False)])
+novedades = pc.cinta.marca()
 suelta("cortar en medio de un arrastre suelta el botón", lambda: pc.pedir("reject"))
 tel.evento(event="pairing", how="Rejected", plazo=1)
+prueba("PO-1: sin nadie emparejado no queda historial", pc.evento(novedades, event="clips", clips=[]) is not None)
 fin = time.time() + 8
 while time.time() < fin and not tel.pedir("pair")["ok"]:
     time.sleep(0.2)

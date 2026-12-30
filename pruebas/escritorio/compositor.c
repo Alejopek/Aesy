@@ -53,7 +53,7 @@ static struct {
     size_t nwrites;
     struct pending_read reads[8];
     size_t nreads;
-    char inbuf[65536];
+    char inbuf[524288];
     size_t inlen;
     bool stop;
 } g;

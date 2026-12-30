@@ -43,6 +43,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Hacerlo sonar y callarlo | `aesy.ring`, `aesy.ringing` | Los dos lados saben si está sonando, y cualquiera lo apaga |
 | Imágenes | `aesy.picture` | Fotos e íconos de los avisos, y carátulas. Las que el reproductor da como dirección las baja el teléfono |
 | Cámara derecha | `aesy.turn` | La imagen se endereza según cómo se sostiene el teléfono |
+| Historial del portapapeles | `aesy.clips`, `aesy.clips.request` | Ver y volver a copiar lo último de la PC, desde los dos lados. Probado entre dos servicios con compositor de prueba; falta el Redmi |
 | Tailscale | ninguno | Encuentra a los equipos propios fuera de casa |
 | Carpetas enteras y confirmación | `aesy.files` | Se conserva la estructura y el que manda sabe que llegó completo |
 | Colores compartidos | `aesy.theme` | El teléfono usa la paleta de la PC y cambia con ella |

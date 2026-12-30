@@ -54,6 +54,8 @@ linear struct Daemon {
     /// Lo último que se copió, de este lado o del otro, y cuándo. RE-1: solo en memoria.
     copied: str = ""
     copied_at: u64 = 0
+    /// PO-1: solo en memoria, y no se registra nada de lo que tiene.
+    clips: aesy.core.Clips = aesy.core.Clips {}
     sinks_told: Vec<aesy.core.Sink> = []
     shown: Vec<Shown> = []
     /// Imágenes de los otros equipos, las que se les pidieron, y las carátulas de acá. RE-1: solo en memoria.
@@ -117,7 +119,7 @@ fn Daemon.act(mut d: Daemon, at: aesy.core.Now, move action: aesy.core.Action, m
             d.conns[i].dead = true
         }
         .Save => d.save(),
-        .Changed => { d.recheck_transfers(at); d.recheck_button(at); d.publish_devices(at); d.notify_pairing(at); d.follow(at, mut queue) }
+        .Changed => { d.recheck_transfers(at); d.recheck_button(at); d.recheck_clips(at); d.publish_devices(at); d.notify_pairing(at); d.follow(at, mut queue) }
         .Code { link, seconds, input } => if (try aesy.tls.sha256(input)) is .Ok(digest) { d.core.coded(link, seconds, digest, mut queue) },
         .PairingEnded { id, how } => d.publish_ending(id, how),
         .Blocked { id, feature } => { d.publish_blocked(id, feature); d.notify_blocked(at, id, feature) }
@@ -218,6 +220,7 @@ fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
     if d.unsaved { d.save() }
     d.tick_transfers(at, mut queue)
     d.tick_desk(at)
+    d.tick_clips(at)
     d.tick_remote(at, mut queue)
     if at.mono >= d.addresses_at {
         d.addresses_at = at.mono + ADDRESSES_MS
@@ -329,6 +332,8 @@ fn Daemon.turn(mut d: Daemon, mut events: Vec<std.sys.PollEvent>) needs { World 
     std.sys.Poll.wait(mut d.poller, mut events, .Some(d.wait_ms(now()) * 1_000_000))?
     for event in events {
         let at = now()
+        // Al volver de una suspensión, lo primero que llega puede ser un pedido del historial.
+        d.tick_clips(at)
         d.ready(event, at, mut queue)
         d.run(at, mut queue)
         d.settle()

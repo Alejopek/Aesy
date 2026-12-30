@@ -18,6 +18,26 @@ struct Remote {
     /// Cuántas notificaciones saltaron en esta ventana de tiempo.
     told: u64 = 0
     told_at: u64 = 0
+    /// Bytes que se le dieron a pedido en este segundo.
+    given: u64 = 0
+    given_at: u64 = 0
+}
+
+/// LI-1: un pedido corto puede traer una respuesta mil veces más grande, y en una lectura entran cientos.
+priv const MAX_GIVEN: u64 = 1048576
+priv const LIST_COST: u64 = 32768
+
+/// `false`: ya pidió demasiado en este segundo y no se le contesta.
+fn Daemon.may_give(mut d: Daemon, at: aesy.core.Now, id: str, size: u64) -> bool {
+    let i = d.remote_at(id) ?? return false
+    if at.mono >= d.remotes[i].given_at + 1000 { d.remotes[i].given = 0; d.remotes[i].given_at = at.mono }
+    if d.remotes[i].given + size > MAX_GIVEN { return false }
+    d.remotes[i].given += size
+    true
+}
+
+priv fn Daemon.give_clips(mut d: Daemon, at: aesy.core.Now, id: str, mut queue: Vec<aesy.core.Action>) {
+    if d.may_give(at, id, LIST_COST) { let _ = d.core.send(at, id, .Clips(d.clips.offered()), mut queue) }
 }
 
 fn Daemon.remote_at(d: Daemon, id: str) -> Option<u64> {
@@ -70,7 +90,15 @@ fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.
             if d.play_input(id, i) && i.ack { let _ = d.core.send(at, id, .InputDone(aesy.core.Input { ack: false, ..i.clone() }), mut queue) }
             return
         }
-        .Clipboard { text, at: when } => { if when == 0 || when > d.copied_at { d.put_clipboard(at, text) }; return }
+        .Clipboard { text, at: when } => { if text != d.copied && (when == 0 || when > d.copied_at) { let _ = d.put_clipboard(at, text, d.name_of(at, id)) }; return }
+        .ClipsAsk => { d.give_clips(at, id, mut queue); return }
+        // PO-2: el texto entero va solo a quien lo eligió. Si ya no está, recibe la lista de ahora.
+        .ClipTake(no) => {
+            if d.clips.find(no) is .Some(text) && text.len() <= aesy.core.MAX_CLIP_OUT {
+                if d.may_give(at, id, text.len()) { let _ = d.core.send(at, id, .Clipboard { text, at: 0 }, mut queue) }
+            } else { d.give_clips(at, id, mut queue) }
+            return
+        }
         .PlayersAsk => { let _ = d.core.send(at, id, .Players(d.desk.players.players()), mut queue); return }
         .PlayerAsk(name) => { if d.whole_player(at, name) is .Some(p) { d.send_player(at, id, p, mut queue) }; return }
         .PlayerDo { player, control } => { let _ = d.desk.players.act(mut d.desk.bus, player, control, at.mono); return }

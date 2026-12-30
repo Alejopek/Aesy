@@ -118,6 +118,8 @@ priv fn acts_of(s: State, d: aesy.model.Device) -> Vec<Act> {
     if d.kind == "phone" || d.kind == "tablet" {
         all.push(Act { key: "screen", icon: .Cast, tone: .Screen, label: s.t("Pantalla", "Screen"), name: s.t("Pantalla del teléfono", "Phone screen"), on: s.prefs.screens.contains(id), lit: s.mirror is .On { .. }, msg: .Mirroring })
     }
+    // Es de esta PC: se mira aunque el portapapeles esté apagado para el otro.
+    all.push(Act { key: "clips", icon: .Copy, tone: .Media, label: s.t("Copiado", "Copied"), name: s.t("Historial del portapapeles", "Clipboard history"), on: true, lit: false, msg: .Clipping })
     all
 }
 
@@ -140,11 +142,16 @@ priv fn device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<M
         }
         return
     }
-    if !linked && !d.impostor {
-        v.row("waiting", ui.Box { w: .Fill, justify: .Center }) { v => write(mut v, "wait", s.t("Se vuelve a unir solo cuando aparezca en la red.", "It will reconnect by itself when it shows up on the network."), 13.5, PLAIN, k.soft) }
+    if !linked {
+        v.col("waiting", ui.Box { w: .Fill, gap: 14.0, align: .Center }) { v =>
+            if !d.impostor { write(mut v, "wait", s.t("Se vuelve a unir solo cuando aparezca en la red.", "It will reconnect by itself when it shows up on the network."), 13.5, PLAIN, k.soft) }
+            // Es de esta PC: se puede mirar y borrar sin el teléfono.
+            pill(mut v, "clips", .Some(.Copy), s.t("Copiado", "Copied"), k.quiet(), .Clipping)
+        }
     }
     if linked && s.typing is .Text { .. } { compose(s, k, mut v) }
     if linked && s.mirroring { draw_mirror(s, d, k, mut v) }
+    if s.clipping { clips(s, k, w, mut v) }
     // Los avisos crecen: van en su columna y no empujan a lo demás.
     let news = linked && d.allows("notifications") && !d.notices.is_empty()
     let pair = w >= PAIR && news && (d.current() is .Some(_) || s.model.transfers.any({ t => t.device == d.id }))
@@ -192,6 +199,29 @@ priv fn compose(s: State, k: Look, mut v: ui.View<Msg>) {
             input(mut v, "text", s.t("Escribí acá. Un enlace se abre en el otro equipo", "Type here. A link opens on the other device"), s.draft, k, .Submit)
             pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
         }
+    }
+}
+
+/// Tocar uno lo vuelve a copiar.
+priv fn clips(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
+    let dye = k.dye(.Media)
+    let list = s.model.clips
+    pool(mut v, "clips", .Copy, s.t("Copiado", "Copied"), .Media, k, 14.0, { v => if !list.is_empty() { pill(mut v, "clear", .None, s.t("Borrar todo", "Clear all"), k.quiet(), .ClearClips) } }) { v =>
+        if !list.is_empty() {
+            v.scroll("list", ui.Box { w: .Fill, h: .Fixed(std.num.min<f32>(list.len().to_f32() * 54.0 - 6.0, 318.0)), gap: 6.0 }) { v =>
+                for c in list {
+                    let b = ui.Box { w: .Fill, h: .Fixed(48.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }
+                    tap(mut v, "c${c.no}", s.t("Copiar: ${c.peek}", "Copy: ${c.peek}"), k.inside(dye), b, .Clip(c.no)) { v, near =>
+                        v.col("c", ui.Box { w: .Fill, gap: 1.0 }) { v =>
+                            rich(s, mut v, "t", c.peek, 13.5, MEDIUM, k.ink, w - 104.0, 1)
+                            write(mut v, "from", if c.from.is_empty() { s.t("Esta PC", "This PC") } else { c.from }, 12.0, PLAIN, k.soft)
+                        }
+                        live_icon(mut v, "i", .Copy, 18.0, k.soft, near)
+                    }
+                }
+            }
+        }
+        write(mut v, "how", s.t("Lo último que copiaste en esta PC y lo que mandó el teléfono. Se guarda en memoria, un día como mucho, y las contraseñas marcadas no entran.", "The last things you copied on this PC and what the phone sent. Kept in memory for a day at most, and marked passwords are left out."), 12.5, PLAIN, k.soft)
     }
 }
 

@@ -180,6 +180,7 @@ priv fn third(p: image.Image) -> image.Image {
 /// Los textos ajenos que pueden traer emojis.
 priv fn State.texts(s: State) -> Vec<str> {
     let out: Vec<str> = []
+    for c in s.model.clips { if has_emoji(c.peek) { out.push(c.peek.clone()) } }
     for d in s.model.devices {
         for n in d.notices { for t in [n.title.clone(), n.text.clone()] { if has_emoji(t) { out.push(t.clone()) } } }
         if d.current() is .Some(p) { for t in [p.title.clone() ?? "", p.artist.clone() ?? ""] { if has_emoji(t) { out.push(t.clone()) } } }
