@@ -89,7 +89,7 @@ object WebCovers {
 
     /** Adónde manda una dirección, sin ir. `null` si no contestó o no manda a ningún lado. */
     fun redirect(address: HttpUrl, client: OkHttpClient = this.client): String? = try {
-        client.newCall(Request.Builder().url(address).head().build()).execute().use { it.header("Location") }?.takeIf { it.length <= MAX_URL }
+        client.newCall(Request.Builder().url(address).head().build()).execute().use { if (it.isRedirect) it.header("Location") else null }?.takeIf { it.length <= MAX_URL }
     } catch (_: IOException) { null }
 
     /**

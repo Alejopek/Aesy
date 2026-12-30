@@ -6,7 +6,7 @@ Registro honesto, actualizado al cerrar cada etapa. Versión: 0.0.26.
 
 ### El veredicto, corto
 
-Blood **sirvió** para una aplicación real de red, con daemon, interfaz de escritorio y app de Android, y el 67 %
+Blood **sirvió** para una aplicación real de red, con daemon, interfaz de escritorio y app de Android, y el 66 %
 del código propio está en Blood. Lo mejor fue `core/`: el mismo código decide en la PC y en el teléfono, sin
 tocar un socket. Lo peor son los bordes: lo que `std`, `pkg/ui` y Blood Native todavía no cubren obliga a
 escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de lo que enseñan.
@@ -53,6 +53,9 @@ escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de l
   **sin avisar**, así que hay una prueba que cuenta. No se puede correr un nodo de lugar al dibujarlo, solo escalarlo.
 - **Blood Native: el SVG no tiene recorte ni gradientes**, y los resortes no avanzan en las pruebas con `t.wait`, solo con
   `t.frame()`.
+- **Repartir un binario.** Por defecto compila para `x86-64-v3`, y en una PC sin AVX2 se corta sin explicar por qué: para
+  publicar hace falta `BLOOD_CPU=generic`. `pkg/ui` toma como archivo un nombre de letra que tenga `/`, y ahí no acepta grosor
+  variable: van tres archivos de Rubik. Y sin una pantalla a la que conectarse, su bucle gira sin fin en vez de fallar.
 - **`?? return {` se lee como «devolvé este bloque».** `match x ?? return { … }` da un error en otro renglón, y arrastra
   diez más en otros archivos. Se separa en dos líneas.
 - **No hay forma cómoda de recorrer un objeto JSON** cuyas claves no se conocen.
@@ -99,7 +102,7 @@ con la PC en 2,4 GHz.
 | Entrada remota p95 < 20 ms | 0,21 ms, sin Wi-Fi ni pantalla en el medio. Desde el touchpad del Redmi, 12 ms | Sí |
 | Transferencia >= 80 % de iperf3 | 99, 98 y 97 % en enlaces virtuales de 100, 400 y 800 Mbit/s con 4 ms de ida y vuelta. Redmi: 84 a 104 Mbit/s de ida y 83 a 95 de vuelta, contra 92 a 102 de TCP pelado | Sí |
 | Reconexión < 3 s | 40 ms si el otro reinicia, 680 ms si se corta la red. Redmi: 74 a 321 ms al reiniciar la PC, 20 de 20 | Falta cortar el Wi-Fi del teléfono |
-| Resistencia, 8 h | RESISTENCIA | |
+| Resistencia, 8 h | En curso al publicar la 0.1.0: después de 1 h 27 min, 1000 vueltas sin fallas y 8 MB | Falta terminar |
 
 La ventana usa 48 a 79 MB (PSS), contra 161 de la prueba B, y abre en 142 ms. Aparte, en una placa integrada la memoria de
 video sale de la RAM: 45 a 80 MB, contra 221 a 247 con la `wgpu-native` publicada. Con todo en movimiento a 1808x1018 usa 5 %

@@ -63,7 +63,7 @@ o demasiado rápido (LI-5 y LI-3).
 ## Primera versión · El teléfono inicia el latido
 
 La app obtuvo permiso de notificaciones. Logcat del PID 21081 confirmó la carga
-de `libheartbeat.so`. Se usó `python3 -I servidor.py 192.168.1.56 corta.csv`.
+de `libheartbeat.so`. Se usó `python3 -I servidor.py 192.168.1.20 corta.csv`.
 La tarea 421 tenía una sola actividad (`sz=1`, raíz y tope de Aesy C).
 Se ejecutó `adb shell am stack remove 421` entre las 22:52:02.603 y las
 22:52:02.767 UTC de la PC. El reloj del teléfono dio la siguiente marca.
@@ -103,7 +103,7 @@ El servidor admite una sola petición pendiente y deja de esperar la respuesta a
 los 5 s. Todos los tiempos de ida y vuelta los calcula la PC con su reloj monótono.
 
 Se ejecutaron `./release.sh`, los comandos de instalación y arranque del
-[README](README.md) y `python3 -I servidor.py 192.168.1.56 pc.csv`. Se verificó
+[README](README.md) y `python3 -I servidor.py 192.168.1.20 pc.csv`. Se verificó
 la firma del APK con `apksigner verify`. El APK mide 29 568 284 bytes.
 `libheartbeat.so` mide 99 680 bytes antes de empaquetar y 99 672 bytes dentro
 del APK. La compilación usó cuatro workers como máximo y un heap de 3 GiB.

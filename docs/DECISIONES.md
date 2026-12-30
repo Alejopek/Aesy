@@ -139,7 +139,7 @@ regla pide otro proveedor distinto del que escribe, y Antigravity cumple. Altern
 que Ale pida el acceso para trabajo de seguridad que ofrece el mensaje de error.
 
 2026-12-30: pasó también con una revisión de corrección, sin nada ofensivo en el pedido. Tampoco se reformuló. Con
-Antigravity sin cuota hasta el 6 de enero, lo escrito desde `350c82d` queda **sin revisar por otro proveedor**.
+Antigravity sin cuota hasta el 6 de enero, lo escrito desde `405cdf5` queda **sin revisar por otro proveedor**.
 
 2026-12-30, más tarde: Ale pidió probar con otro pedido, y si no, con Claude. Se le dio a Astra uno más corto, que pide buscar
 fallas de funcionamiento en un rango de commits y dice lo mismo que antes sobre qué es Aesy. Lo terminó: 17 fallas, en

@@ -15,7 +15,10 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 
 [Download](#download) · [Features](#features) · [Security](#security-and-privacy) · [How it is built](#how-it-is-built) · [Español](README.es.md)
 
-<img src="docs/img/aesy.png" alt="Aesy on the PC and on the phone. A liquid thread joins both devices, with the actions hanging from it, above the music, the notifications and a file on its way.">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/aesy-dark.webp">
+  <img src="docs/img/aesy-light.webp" alt="Aesy on the PC and on the phone. A liquid thread joins both devices, with the actions hanging from it, above the music, the notifications and a file on its way.">
+</picture>
 
 </div>
 
@@ -28,20 +31,23 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 |  |  |
 |---|---|
 | **Notifications** | See them on the PC grouped by app, with their pictures. Reply, use their buttons or dismiss them. |
-| **Files and folders** | Drag them onto the window, or share them from Android. Folders keep their structure, and the sender knows they arrived whole. |
+| **Files and folders** | Drag them onto the window, or share them from Android. Between two Aesy, folders keep their structure and the sender knows what arrived whole. |
 | **Clipboard and text** | Copy on one side, paste on the other. Links open in the browser. |
 | **Touchpad and keyboard** | The phone moves the pointer, with two and three finger gestures, and types in any language. |
 | **Music and volume** | Control what is playing, in both directions, with its cover. |
-| **Screen and cameras** | See the phone's screen and cameras on the PC, the right way up even if you turn the phone. It uses [scrcpy](https://github.com/Genymobile/scrcpy). |
+| **Screen and cameras** | See the phone's screen and, from Android 12, its cameras on the PC. On Hyprland the picture turns with the phone. It uses [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 or later, which needs USB debugging. |
 | **Find my phone** | It rings even when silenced, and either side can stop it. |
-| **Away from home** | If both devices are on your [Tailscale](https://tailscale.com) network, they find each other. |
+| **Away from home** | If both devices use the same [Tailscale](https://tailscale.com) account, they find each other. |
 | **One look** | Material You colours that follow your desktop, and the phone changes with it. English and Spanish. |
 
 It speaks KDE Connect's protocol, version 8, with its own code: it also pairs with KDE Connect on another PC. SMS, calls,
 remote commands, slides and browsing the phone's files are not there yet. [What works, and how it was checked](docs/PARIDAD.md).
 
 <div align="center">
-<img src="docs/img/telefono.png" alt="The app: home, touchpad, permissions and settings.">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/phone-dark.webp">
+  <img src="docs/img/phone-light.webp" alt="The app: home, touchpad, permissions and settings.">
+</picture>
 </div>
 
 ## Download
@@ -54,26 +60,31 @@ Install it on both sides. Every file is on the [releases page](https://github.co
 | **Arch Linux** | `yay -S aesy-bin` |
 | **Debian 13, Ubuntu 24.04** or later | `sudo apt install ./aesy_0.1.0_amd64.deb` |
 | **Fedora 40** or later | `sudo dnf install ./aesy-0.1.0-1.x86_64.rpm` |
-| **Any other** with systemd and glibc 2.39 | `Aesy-0.1.0-x86_64.AppImage` |
+| **Any other** with systemd, glibc 2.39 and OpenSSL 3 | `Aesy-0.1.0-x86_64.AppImage` |
+| **Just the binaries**, for any folder | `aesy-0.1.0-linux-x86_64.tar.gz` |
 
 You need Wayland and a graphics card with Vulkan or OpenGL. The touchpad, the keyboard and the clipboard ask the
 compositor for protocols that Hyprland, Sway, niri and others have, and GNOME does not. So far it has only been used on Hyprland.
 
 ### First connection
 
-1. On Arch, start the service: `systemctl --user enable --now aesy`. The other packages start it when you log in, and the AppImage when you open it.
+1. On Arch, start the service: `systemctl --user enable --now aesy`. The other packages start it when you log in, and the
+   AppImage when you open it. With just the binaries, leave `usr/bin/aesyd` running: that way it has no sandbox.
 2. Open Aesy on the phone and on the PC, with both on the same network.
 3. Tap the other device, check that both show the **same code**, and accept on both sides.
 
-Then turn on what you want for each device: files, clipboard, touchpad and keyboard start off. If a firewall is running,
-open port 1716 for TCP and UDP. Aesy can live next to KDE Connect.
+On the phone, give Aesy access to notifications from its Settings. Android 13 and later grey it out for apps installed from a
+file: tap it anyway, then open Aesy's App info, and in the **⋮** menu choose *Allow restricted settings*.
+
+Then turn on what you want for each device: files, clipboard, touchpad and keyboard start off. If a firewall is running on the
+PC, open UDP 1716 and TCP 1716 to 1764. Aesy can live next to KDE Connect.
 
 ## Security and privacy
 
-- Everything goes over TLS, straight from one device to the other. Each one remembers the other's certificate, and if it
-  changes the connection is refused.
-- Permissions are set per device and per feature. What gives control over the PC starts off.
-- The service runs without root, inside a systemd sandbox that only lets it write to its own folder and to Downloads.
+- What you send goes over TLS, straight from one device to the other. Each one remembers the other's certificate, and if it
+  changes the connection is refused. Only the greeting that lets them find each other, with the device's name, is in the clear.
+- Permissions are set per device and per feature. Files, clipboard, touchpad and keyboard start off.
+- The service runs without root, inside a systemd sandbox: in your home it can only write to its own folder and to Downloads.
 - No telemetry. Two things use the internet, and you can see both in Settings: covers that a player only gives as a web
   address, and **Check for updates**, only when you tap it.
 

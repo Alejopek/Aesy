@@ -7,7 +7,8 @@ purpose and are written down in [docs/DECISIONES.md](docs/DECISIONES.md).
 
 ## Build
 
-You need Blood 0.0.26, Clang 22, OpenSSL 3 and Rust, which builds the graphics library. Clang 23.1 miscompiles some loops.
+You need Blood 0.0.26, Clang 22, Rust (it builds the graphics library), and the headers of OpenSSL 3, Wayland,
+xkbcommon, XCB, fontconfig, FreeType and HarfBuzz. Clang 23.1 miscompiles some loops.
 
 ```sh
 export PATH="$HOME/.blood/toolchains/v0.0.26:$PATH" BLOOD_CC=/usr/lib/llvm22/bin/clang
@@ -18,7 +19,8 @@ BLOOD_CC=~/.local/wgpu-native/bin/wgpu-clang blood build desktop -o build/aesy-v
 ./instalar.sh                    # copies them to ~/.local and enables the service, without root. --quitar undoes it
 ```
 
-The app also needs Node, JDK 17 and the Android SDK and NDK: `(cd mobile && npm ci)` and then `mobile/release.sh`.
+The app also needs Node, JDK 17, `rg` and the Android SDK with platform 37, Build Tools 37.0.0 and NDK 27.1.12297006:
+`(cd mobile && npm ci)` and then `mobile/release.sh`.
 
 The packages are made inside a throwaway Ubuntu 24.04 container: `paquetes/ubuntu.sh`, `paquetes/compilar.sh` and
 `paquetes/armar.sh`, in that order.

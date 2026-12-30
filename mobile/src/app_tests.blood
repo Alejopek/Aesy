@@ -327,6 +327,22 @@ test "quieta, un cuadro por latido, y en cada uno cambia solo lo que se mueve" {
     assert contours >= 12
 }
 
+test "sin el acceso a notificaciones explica cómo destrabarlo, y con él no molesta" {
+    let access = "root/nav/settings/page/body/access"
+    for given in [true, false] {
+        let t = native.Test.open<State, Msg>(init(), draw, on)
+        t.reply("storage", 200, "{\"sound\":false}")
+        t.reply("Aesy", 200, "true")
+        t.reply("Aesy", 200, "{\"ok\":true,\"events\":[${devices(PC)}]}")
+        t.reply("Aesy", 200, "{\"ok\":true,\"notifications\":$given,\"post\":true,\"battery\":true,\"language\":\"es\"}")
+        t.tap("root/nav/home/page/body/top/settings")
+        assert t.has("$access/notifications") && t.has("$access/app") == !given
+        if given { continue }
+        t.tap("$access/app/t/go/b")
+        assert t.app.state.asks.any({ a => a.body.contains("\"what\":\"app\"") })
+    }
+}
+
 test "buscar una actualización pregunta solo al tocarlo, y ofrece verla si salió otra" {
     let t = open(devices(PC))
     let about = "root/nav/settings/page/body/about"
@@ -340,6 +356,20 @@ test "buscar una actualización pregunta solo al tocarlo, y ofrece verla si sali
     assert t.app.state.asks.any({ a => a.body.contains("\"what\":\"release\"") })
     hear(mut t, "{\"event\":\"release\",\"to\":\"\"}")
     assert t.app.state.release is .Trouble && t.has("$about/release/ask")
+    // Con la app escondida la respuesta se pierde: al volver se puede preguntar de nuevo, y si llega tarde, vale.
+    t.tap("$about/release/ask")
+    t.leave()
+    t.come_back()
+    assert t.app.state.release is .Idle
+    hear(mut t, "{\"event\":\"release\",\"to\":\"https://github.com/Alejopek/Aesy/releases/tag/v99.0.0\"}")
+    assert t.app.state.release == .New("99.0.0")
+    // Y si el servicio no lo toma, tampoco se queda esperando.
+    hear(mut t, "{\"event\":\"release\",\"to\":\"\"}")
+    let before = t.app.state.asks.len()
+    t.tap("$about/release/ask")
+    assert t.app.state.release is .Asking && t.app.state.asks.len() == before + 1
+    while t.app.state.release is .Asking { t.reply("Aesy", 200, "{\"ok\":false,\"why\":\"stopped\"}") }
+    assert t.has("$about/release/ask")
 }
 
 test "al apagar las portadas de internet, la que venía en camino no se muestra" {

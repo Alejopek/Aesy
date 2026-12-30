@@ -31,6 +31,7 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
@@ -74,6 +75,7 @@ class AesyService : Service() {
     private lateinit var wake: PowerManager.WakeLock
     private var multicastLock: WifiManager.MulticastLock? = null
     private lateinit var handlerThread: HandlerThread
+    private val askingRelease = AtomicBoolean()
     private lateinit var handler: Handler
     private var engine: Engine? = null
     private var serverSocket: ServerSocket? = null
@@ -373,8 +375,9 @@ class AesyService : Service() {
         }
         // Solo cuando la persona toca el botón. Se entera GitHub, que ve la dirección de internet del teléfono y nada más.
         if (parsed.str("do") == "release") {
-            thread {
-                val to = WebCovers.redirect(AccessActivity.RELEASES.toHttpUrl())
+            // De a una: si ya se está preguntando, esa respuesta vale para los dos toques.
+            if (askingRelease.compareAndSet(false, true)) thread {
+                val to = try { WebCovers.redirect(AccessActivity.RELEASES.toHttpUrl()) } finally { askingRelease.set(false) }
                 handler.post { eventSink?.invoke(JsonObj().put("event", "release").put("to", to.orEmpty()).toJson()) }
             }
             return JsonObj().put("ok", true).toJson()

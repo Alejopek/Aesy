@@ -118,6 +118,10 @@ fn gather(device: str, path: str, folder: str, depth: u64, mut into: Vec<Job>) n
 /// La carpeta de descargas de la persona, según `xdg-user-dirs`.
 fn downloads_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { Setup } {
     if std.sys.Env.var("AESY_DOWNLOADS") is .Some(path) { return path }
+    // La unidad ya averiguó cuál es y solo deja escribir en esa: leerla de otra manera acá podría dar otra.
+    if std.sys.Env.var("AESY_DOWNLOADS_LINK") is .Some(link) {
+        if (try std.sys.Fs.read_link(link)) is .Ok(path) { if path.starts_with("/") { return path } }
+    }
     let .Some(home) = std.sys.Env.var("HOME") else { fail Setup.NoHome }
     let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
     let text = (std.sys.Fs.read_regular_bounded_nofollow("$config/user-dirs.dirs", 65536) ?? std.bytes.Bytes.new()).to_str() ?? ""

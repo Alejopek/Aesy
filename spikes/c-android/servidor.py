@@ -1,4 +1,4 @@
-"""Uso: python3 -I servidor.py 192.168.1.56 prueba.csv"""
+"""Uso: python3 -I servidor.py 192.168.1.20 prueba.csv"""
 
 import argparse
 import csv

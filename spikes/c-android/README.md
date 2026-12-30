@@ -37,7 +37,7 @@ En la PC, usar la IPv4 de su interfaz Wi-Fi y un CSV nuevo en cada corrida.
 
 ```sh
 ip -4 -br addr show dev wlo1
-python3 -I servidor.py 192.168.1.56 prueba.csv
+python3 -I servidor.py 192.168.1.20 prueba.csv
 ```
 
 En Aesy C, verificar la IP precargada, tocar **Iniciar** y esperar **Conectado**.
@@ -86,7 +86,7 @@ por `greeze` una sola vez y cada `THAW` con motivo `PACKET` como una reactivaci�
 1. Con el cable puesto, abrir Aesy C y tocar **Detener** si quedó activa.
    Esperar **Detenido** para que el próximo inicio renueve el bloqueo de CPU.
 2. En la PC, comprobar la IPv4 de Wi-Fi y ejecutar
-   `python3 -I servidor.py 192.168.1.56 larga.csv` con la dirección actual.
+   `python3 -I servidor.py 192.168.1.20 larga.csv` con la dirección actual.
    En otra terminal ejecutar `tail -f larga.csv`. Mantener la PC despierta.
 3. En el Redmi, verificar la IP, tocar **Iniciar**, esperar **Conectado** y
    comprobar al menos dos latidos en la PC. Anotar el PID con

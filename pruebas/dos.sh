@@ -5,7 +5,9 @@ b() { XDG_RUNTIME_DIR=$tmp/b aesy "$@"; }
 prender_a() { env XDG_RUNTIME_DIR=$tmp/a AESY_STATE=$tmp/a/s AESY_NAME=Uno AESY_DOWNLOADS=$tmp/a/bajadas "${entorno_a[@]}" aesyd 2>>"$tmp/a.log" & pa=$!; }
 # Con `exec`, $pb es el daemon y no un shell que lo espera.
 prender_b() {
-    ( export XDG_RUNTIME_DIR=$tmp/b AESY_STATE=$tmp/b/s AESY_NAME=Dos AESY_DOWNLOADS=$tmp/b/bajadas
+    # La carpeta, como la deja anotada la unidad de systemd.
+    ln -sfn "$tmp/b/bajadas" "$tmp/b/descargas"
+    ( export XDG_RUNTIME_DIR=$tmp/b AESY_DOWNLOADS_LINK=$tmp/b/descargas AESY_STATE=$tmp/b/s AESY_NAME=Dos
       exec nsenter --net="/proc/$otra/ns/net" --preserve-credentials -- env "${entorno_b[@]}" "$(command -v aesyd)" ) 2>>"$tmp/b.log" & pb=$!
 }
 # Espera hasta N centésimas a que se cumpla una orden.

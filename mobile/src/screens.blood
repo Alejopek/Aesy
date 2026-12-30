@@ -214,6 +214,10 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
         if s.status.known {
             card(mut v, "access", s.t("Permisos de Android", "Android permissions"), k) { v =>
                 draw_access(mut v, s, "notifications", s.t("Acceso a notificaciones", "Notification access"), s.t("Para ver tus avisos en la PC y para que maneje la música. Es un permiso amplio: Aesy puede leer todos los avisos. Abajo elegís de qué apps salen.", "To see your notifications on the PC and let it control music. It is a broad permission: Aesy can read every notification. Below you choose which apps are sent."), .Some(s.status.notifications), k)
+                // Desde Android 13, a lo que se instala desde un archivo este permiso le sale gris hasta destrabarlo a mano.
+                if !s.status.notifications {
+                    draw_access(mut v, s, "app", s.t("¿Te sale gris?", "Is it greyed out?"), s.t("Android lo traba si instalaste Aesy desde un archivo. Tocalo igual, cerrá el aviso y abrí de acá la información de Aesy: en el menú ⋮, permití los ajustes restringidos.", "Android blocks it when Aesy was installed from a file. Tap it anyway, close the message and open Aesy's info from here: in the ⋮ menu, allow restricted settings."), .None, k)
+                }
                 draw_access(mut v, s, "post", s.t("Mostrar avisos", "Show notifications"), s.t("Para enterarte de lo que llega y de quién quiere emparejarse.", "To know what arrives and who wants to pair."), .Some(s.status.post), k)
                 draw_access(mut v, s, "battery", s.t("Seguir en segundo plano", "Keep running in the background"), s.t("Sin esto, Android corta la conexión con la pantalla apagada.", "Without this, Android drops the connection when the screen is off."), .Some(s.status.battery), k)
                 if has_autostart(s.status.maker) {

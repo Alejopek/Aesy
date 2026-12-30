@@ -160,11 +160,11 @@ Además (solo leído), `tls_tests.blood` menciona `ID-4` pero no prueba rechazo 
 
 ## Verificación de los arreglos
 
-Commit verificado: `919b909` (integrado con `git merge --ff-only fase-0`, cabeza `d60c758`).
+Commit verificado: `bf7fc5d` (integrado con `git merge --ff-only fase-0`, cabeza `a8598de`).
 
 **Veredicto: aprobado para el alcance del spike.** Cada uno de los hallazgos 1, 2, 3, 11 y 12 quedó cerrado sin introducir regresiones de seguridad, y las **9 mutaciones** que antes sobrevivían ahora fallan (`KILLED`). Los hallazgos 4, 6, 7, 9 y 10 quedan intencionalmente para `core/` según `docs/DECISIONES.md`.
 
-### Revisión del diff (`919b909`)
+### Revisión del diff (`bf7fc5d`)
 
 - **`shallow` (`protocol.blood:42-60`):** recorre bytes en O(n) sin reservar memoria, ignora llaves/corchetes dentro de cadenas manejando `\\` y `\"` correctamente, no desborda (`depth` corta en `> 16`) ni baja de 0 (`depth > 0`), y en UTF-8 los bytes multibyte (`>= 0x80`) no colisionan con delimitadores ASCII. Cierra la parte de profundidad de LI-1.
 - **`few` (`protocol.blood:62-64`):** acepta la clave ausente, exige que si existe sea array y rechaza si supera `256`, aplicado a `incomingCapabilities` y `outgoingCapabilities`. Cierra la parte de capacidades de LI-1.

@@ -36,7 +36,7 @@ $(sed 's/^/ /' <<<"$detalle")
 FIN
 # Arranca con cada sesión, como hacen los demás servicios de Debian. La que está abierta la ve al volver a entrar.
 printf '#!/bin/sh\nset -e\n[ "$1" != configure ] || systemctl --global enable aesy.service || true\n' | install -m 755 /dev/stdin "$deb/DEBIAN/postinst"
-printf '#!/bin/sh\nset -e\n[ "$1" != remove ] || systemctl --global disable aesy.service || true\n' | install -m 755 /dev/stdin "$deb/DEBIAN/prerm"
+printf '#!/bin/sh\nset -e\n[ "$1" = remove ] || exit 0\nsystemctl --global disable aesy.service || true\ndeb-systemd-invoke --user stop aesy.service >/dev/null || true\n' | install -m 755 /dev/stdin "$deb/DEBIAN/prerm"
 dpkg-deb --root-owner-group -Zxz --build "$deb" "$salida/aesy_${version}_amd64.deb"
 
 # .rpm
@@ -51,7 +51,7 @@ Release: 1
 Summary: $resumen
 License: GPL-3.0-or-later AND OFL-1.1 AND (MIT OR Apache-2.0)
 URL: https://github.com/Alejopek/Aesy
-Requires(post): systemd
+Requires(post,preun): systemd
 Recommends: vulkan-loader, mesa-vulkan-drivers, xdg-desktop-portal, xdg-user-dirs, curl
 %description
 $detalle
@@ -60,7 +60,7 @@ cp -a "$PWD/$raiz/usr" %{buildroot}/
 %post
 systemctl --global enable aesy.service || :
 %preun
-[ \$1 -ne 0 ] || systemctl --global disable aesy.service || :
+[ \$1 -ne 0 ] || /usr/lib/systemd/systemd-update-helper remove-user-units aesy.service || :
 %files
 %license /usr/share/licenses/aesy
 /usr/bin/aesy

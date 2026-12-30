@@ -418,7 +418,11 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
         } else if ask.what.clone() is .Ring(id) && why == "unsupported" {
             // KDE Connect solo sabe empezar a sonar.
             s.ask(.Order, packet(id, .Find))
-        } else if ask.what is .Order | .Covers | .Ring(_) { s.say(s.reason(why), mut cmds) }
+        } else if ask.what is .Order | .Covers | .Ring(_) {
+            // Si lo que no salió fue eso, nadie va a contestar.
+            if s.release is .Asking { s.release = .Idle }
+            s.say(s.reason(why), mut cmds)
+        }
         return
     }
     match ask.what {
@@ -576,7 +580,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.arts.clear()
             s.arts_asked.clear()
         }
-        .Return => { s.awake = true; s.tries = 0; s.refresh() }
+        .Return => {
+            s.awake = true
+            s.tries = 0
+            // Con la app escondida la respuesta se pierde. Si todavía viene, igual se muestra.
+            if s.release is .Asking { s.release = .Idle }
+            s.refresh()
+        }
         .Tick => s.ticks += 1,
         .Dark(dark) => { s.dark = dark; s.repaint() }
         .Pick(id) => { s.picked = move id; s.let_go(); s.ask_art() }

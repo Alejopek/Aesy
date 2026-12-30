@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n ${AESY_FIRMA:-} ]]; then AESY_FIRMA=$(realpath -es -- "$AESY_FIRMA"); fi
 cd "$(dirname "$0")"
 # release.sh [OPCIONES DE GRADLE]
 # Con AESY_FIRMA, la ruta de un PKCS#12 con la clave `aesy` y su contraseña al lado en un `.clave`, queda firmado para

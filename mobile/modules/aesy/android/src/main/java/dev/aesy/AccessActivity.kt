@@ -27,14 +27,14 @@ class AccessActivity : Activity() {
             "autostart" -> open(Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"))
             "app" -> open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self))
             "post" -> askToPost()
-            "release" -> open(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)))
+            "release" -> open(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)), otherwise = null)
             else -> finish()
         }
     }
 
     /** Se prueba y listo: preguntar antes si existe contesta que no, por la visibilidad de paquetes de Android 11. */
-    private fun open(target: Intent) {
-        for (candidate in listOf(target, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self))) {
+    private fun open(target: Intent, otherwise: Intent? = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self)) {
+        for (candidate in listOfNotNull(target, otherwise)) {
             try {
                 startActivity(candidate)
                 break

@@ -15,7 +15,7 @@ optdepends=('vulkan-driver: hardware rendering'
             'curl: check for updates'
             'noto-fonts-emoji: emoji in notifications'
             'tailscale: reach the phone away from home')
-provides=('aesy')
+provides=("aesy=$pkgver")
 conflicts=('aesy')
 options=('!strip' '!debug')
 install=aesy-bin.install

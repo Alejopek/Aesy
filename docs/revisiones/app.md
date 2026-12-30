@@ -83,7 +83,7 @@ Escribió Claude, revisó Codex (GPT-6 Luna).
 
 ## Últimos arreglos (Astra)
 
-Revisé `9c62e3f..e74f758` sin `docs/` y los caminos que usan esos cambios. Las rutas Kotlin de esta
+Revisé `5c222ee..c8e7236` sin `docs/` y los caminos que usan esos cambios. Las rutas Kotlin de esta
 sección parten de `mobile/modules/aesy/android/src/main/java/dev/aesy/`. Probé con datos sintéticos en
 copias bajo `/tmp`. Distingo lo observado en el motor y las interfaces de lo que requeriría Android real.
 
@@ -268,7 +268,7 @@ el pedido se perdía. Ahora pasa a la conexión nueva, que tiene que usar el mis
 
 ### Comprobación (Astra)
 
-Revisé `e74f758..603ec11` sin `docs/`. **Cerradas 7 de 12**. Siguen abiertas una alta, dos medias y
+Revisé `c8e7236..06ca4dc` sin `docs/`. **Cerradas 7 de 12**. Siguen abiertas una alta, dos medias y
 dos bajas. Encontré además **una alta, cinco medias y tres bajas**. Cuento como abierta una falla si
 todavía reproduje el efecto por otra variante del mismo camino. Las rutas Kotlin parten de
 `mobile/modules/aesy/android/src/main/java/dev/aesy/`.
@@ -424,7 +424,7 @@ el testigo. No probé la interpretación de esa ruta por systemd.
 
 ### Segunda comprobación (Astra)
 
-Revisé `603ec11..350c82d` sin `docs/`. **Cerradas 7 de 14**. Cuento las 13 filas de la tabla anterior
+Revisé `06ca4dc..405cdf5` sin `docs/`. **Cerradas 7 de 14**. Cuento las 13 filas de la tabla anterior
 y el cartel, que se había informado por separado. Siguen abiertas **una alta, cuatro medias y dos
 bajas** por variantes que reproduje. Encontré además **una alta, dos medias y cuatro bajas**. Las
 rutas Kotlin parten de `mobile/modules/aesy/android/src/main/java/dev/aesy/`.
@@ -533,7 +533,7 @@ segunda y `--quitar` la borró porque coincide con una suma histórica. El caso 
 exactamente una versión que el script ya había instalado.
 
 **Baja · no se puede actualizar ni quitar con la lista anterior.** `instalar.sh:12,21-27,36-41`.
-Instalé con el script de `603ec11` y los mismos testigos. El actual rechazó el primer binario.
+Instalé con el script de `06ca4dc` y los mismos testigos. El actual rechazó el primer binario.
 `--quitar` dejó los siete archivos, borró la lista de rutas y la siguiente instalación volvió a fallar.
 No se puede deducir de esa lista si el contenido cambió.
 
@@ -600,7 +600,7 @@ verificaron en el código y se corrigieron, cada uno con su prueba:
 
 ### Cuarta comprobación
 
-Revisé `9affa78..b66c23a`. Las rutas Kotlin parten de `mobile/modules/aesy/android/src/main/java/dev/aesy/`.
+Revisé `409e36f..7a0faf0`. Las rutas Kotlin parten de `mobile/modules/aesy/android/src/main/java/dev/aesy/`.
 La frecuencia es estimada. † indica una reproducción parcial o completa en código aislado en `/tmp`.
 
 | Gravedad y frecuencia | Dónde | Cómo verlo y qué falla |
@@ -650,7 +650,7 @@ Las 17 se confirmaron en el código y se corrigieron. Los números siguen el ord
 
 ### Quinta comprobación
 
-Revisé `e85ec57..f412739`. Los números remiten a la cuarta comprobación. Las rutas Kotlin parten de
+Revisé `e85ec57..5011ba1`. Los números remiten a la cuarta comprobación. Las rutas Kotlin parten de
 `mobile/modules/aesy/android/src/main/java/dev/aesy/`. Frecuencia estimada. † marca lo reproducido total o
 parcialmente en `/tmp`, con Blood o Kotlin en JVM y sustitutos de Android, del reloj y de las descargas.
 
@@ -714,7 +714,7 @@ Las 19 se confirmaron en el código y se corrigieron, en el orden de la tabla.
 
 ### Sexta comprobación
 
-Revisé `f30ab1e..565e7ba`. Los números remiten a la tabla anterior. Las rutas Kotlin parten del mismo directorio.
+Revisé `272733d..f900978`. Los números remiten a la tabla anterior. Las rutas Kotlin parten del mismo directorio.
 Frecuencia estimada. † marca lo reproducido total o parcialmente en `/tmp`.
 
 | Gravedad y frecuencia | Dónde | Cómo verlo y qué falla |

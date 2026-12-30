@@ -30,6 +30,8 @@ responde() { XDG_RUNTIME_DIR=$dir/run "$raiz/build/aesy" devices; }
 prueba "arranca y responde con todo restringido" responde
 prueba "guarda lo suyo" test -s "$dir/datos/aesy/device_id"
 pid=$(systemctl --user show -P MainPID aesy-prueba)
+enlace() { [[ $(readlink "$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^AESY_DOWNLOADS_LINK=//p')") == "$(<"$dir/descargas")" ]]; }
+prueba "sabe cuál es la carpeta de descargas de la unidad" enlace
 prueba "sin privilegios nuevos" grep -q '^NoNewPrivs:.*1' "/proc/$pid/status"
 prueba "con filtro de llamadas al sistema" grep -q '^Seccomp:.*2' "/proc/$pid/status"
 prueba "sin capacidades" grep -q '^CapEff:.*0000000000000000' "/proc/$pid/status"

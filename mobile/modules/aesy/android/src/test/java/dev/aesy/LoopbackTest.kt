@@ -1124,6 +1124,7 @@ object LoopbackTest {
                             when (path) {
                                 "/ok" -> { head("200 OK", "Content-Length: 3"); out.write(byteArrayOf(1, 2, 3)) }
                                 "/away" -> head("302 Found", "Location: /ok", "Content-Length: 0")
+                                "/broken" -> head("500 Error", "Location: /ok", "Content-Length: 0")
                                 "/gone" -> { head("404 Not Found", "Content-Length: 3"); out.write(byteArrayOf(1, 2, 3)) }
                                 "/flaky" -> if (seen.count { p -> p == path } == 1) head("503 Busy") else { head("200 OK", "Content-Length: 1"); out.write(1) }
                                 "/endless" -> { head("200 OK"); while (true) out.write(piece) }
@@ -1143,6 +1144,7 @@ object LoopbackTest {
         check(fetch("away") == null && seen.count { it == "/ok" } == 1, "IM-3: redirects are not followed")
         check(WebCovers.redirect(at("away"), quick) == "/ok" && WebCovers.redirect(at("ok"), quick) == null && seen.count { it == "/ok" } == 2, "where the latest release is, without going there")
         check(WebCovers.redirect(at("silent"), quick) == null, "nobody answers: no release")
+        check(WebCovers.redirect(at("broken"), quick) == null, "RE-3: an error with an address is not a redirect")
         check(fetch("gone") == null, "IM-3: an error page is not a cover")
         check(fetch("endless", WebCovers.client) == null, "IM-3: endless body is cut")
         check(cost.take(3).all { it == 65536L } && cost[3] in WebCovers.MAX_BYTES..WebCovers.MAX_BYTES + 65536, "IM-3: what was downloaded counts, useful or not")

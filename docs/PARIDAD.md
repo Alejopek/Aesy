@@ -17,7 +17,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Batería | `battery` | 1 | Anda en el Redmi | Redmi, oficial y emulado |
 | Ping | `ping` | 1 | Anda en el Redmi | Redmi, oficial y emulado |
 | Encontrar teléfono, también en silencio | `findmyphone.request`, `aesy.ring` | 1 | Anda en el Redmi | Redmi: sonó estando en silencio. De la PC, oficial. Emulado en silencio y con No molestar |
-| Archivos y carpetas | `share.request`, `aesy.files` | 1 | Anda en el Redmi | Redmi: 200 MB en los dos sentidos, con el mismo SHA-256; faltan carpetas. Entre dos Aesy, oficial, arrastrando a la ventana y emulado desde el menú compartir |
+| Archivos y carpetas | `share.request`, `aesy.files` | 1 | Anda en el Redmi | Redmi: 200 MB en los dos sentidos, con el mismo SHA-256; faltan carpetas. Las carpetas vacías no se mandan. Entre dos Aesy, oficial, arrastrando a la ventana y emulado desde el menú compartir |
 | Texto y enlaces | `share.request` | 1 | Usado en el Redmi | Oficial y emulado |
 | Portapapeles | `clipboard`, `clipboard.connect` | 1 | Usado en el Redmi | De la PC, con compositor de prueba. Emulado con la app abierta y desde el mosaico |
 | Notificaciones | `notification.*` | 1 | Usado en el Redmi | Redmi, con muchas a la vez: por eso la ventana las agrupa por app. De la PC, falso. Emulado: ver, responder un SMS y filtrar por app |
