@@ -1,0 +1,263 @@
+namespace aesy.core
+
+// Tres equipos: la PC, el teléfono y un impostor que usa el ID del teléfono con otra clave. La red entrega,
+// corta y demora al azar. Las personas son honestas: confirman solo si las dos pantallas muestran lo mismo.
+
+struct Wire {
+    from: u64
+    from_link: u64
+    to: u64
+    to_link: u64
+    from_ready: bool = false
+    to_ready: bool = false
+    secure: bool = false
+    /// Quién ya cerró. El otro se entera cuando le llega, y mientras tanto puede cerrar también.
+    closed: Option<u64> = .None
+    /// (hacia quién, bytes). Sin bytes es el cierre.
+    queue: Vec<(u64, Vec<u8>)> = []
+}
+
+struct Net { nodes: Vec<Core>, wires: Vec<Wire>, clock: u64, saved: Vec<str>, vouched: bool = false, agreed: str = "" }
+
+const IDS: [str; 3] = [PC, PHONE, PHONE]
+
+fn cert_of(n: u64) -> Vec<u8> { [n.to_u8(), 1, 2] }
+
+fn node(n: u64, kind: str) -> Core {
+    let accepts = all_kinds()
+    accepts.push("aesy.beat")
+    Core.new(Me { id: IDS[n].clone(), name: "n$n", kind: kind.clone(), spki: [n.to_u8()], port: 1716, accepts: accepts.clone(), sends: accepts }, [])
+}
+
+fn start() -> Net {
+    Net { nodes: [node(0, "desktop"), node(1, "phone"), node(2, "phone")], wires: [], clock: 0, saved: ["", "", ""] }
+}
+
+fn Net.now(n: Net) -> Now { at(n.clock) }
+
+/// Una huella que depende de toda la entrada alcanza para simular SHA-256.
+fn digest(input: [u8]) -> Vec<u8> {
+    let h: u64 = 1469598103934665603
+    for b in input { h = std.u64.wrapping_mul(h ^ b.to_u64(), 1099511628211) }
+    let out = std.bytes.Bytes.new()
+    for _ in 0..4 { out.push_u64_be(h) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn Net.run(mut n: Net, who: u64, move actions: Vec<Action>) {
+    for a in move actions {
+        match move a {
+            .Dial { link, .. } => {
+                // El impostor y el teléfono están en la misma dirección que anunciaron.
+                let to = if who == 0 { n.clock % 2 + 1 } else { 0 }
+                if n.nodes[to].accepted(n.now(), "h$who") is .Some(other) {
+                    n.wires.push(Wire { from: who, from_link: link, to, to_link: other })
+                    let more: Vec<Action> = []
+                    n.nodes[who].dialed(at(n.clock), link, mut more)
+                    n.run(who, move more)
+                } else { n.gone(who, link) }
+            }
+            .Write { link, bytes } => {
+                for w in mut n.wires {
+                    if w.closed is .Some(_) { continue }
+                    if w.from == who && w.from_link == link { w.queue.push((w.to, bytes.clone())) }
+                    if w.to == who && w.to_link == link { w.queue.push((w.from, bytes.clone())) }
+                }
+            }
+            .Secure { link, .. } => {
+                for w in mut n.wires {
+                    if w.from == who && w.from_link == link { w.from_ready = true }
+                    if w.to == who && w.to_link == link { w.to_ready = true }
+                }
+            }
+            .Close { link, .. } => n.close(who, link),
+            .Code { link, seconds, input } => {
+                let more: Vec<Action> = []
+                n.nodes[who].coded(link, seconds, digest(input), mut more)
+                n.run(who, move more)
+            }
+            .Save => n.saved[who] = n.nodes[who].save(),
+            .Changed | .PairingEnded { .. } | .Deliver { .. } => {}
+        }
+    }
+}
+
+fn Net.gone(mut n: Net, who: u64, link: u64) {
+    let more: Vec<Action> = []
+    n.nodes[who].closed(link, false, mut more)
+    n.run(who, move more)
+}
+
+fn Net.wire_of(n: Net, who: u64, link: u64) -> Option<u64> {
+    for i in 0..n.wires.len() {
+        let w = n.wires[i]
+        if (w.from == who && w.from_link == link) || (w.to == who && w.to_link == link) { return .Some(i) }
+    }
+    .None
+}
+
+fn Net.close(mut n: Net, who: u64, link: u64) {
+    let .Some(i) = n.wire_of(who, link) else { return }
+    if n.wires[i].closed is .Some(_) { let _ = n.wires.remove(i) ?? return; return }
+    let other = if n.wires[i].from == who { n.wires[i].to } else { n.wires[i].from }
+    n.wires[i].closed = .Some(who)
+    n.wires[i].queue.retain { m => m.0 == other }
+    n.wires[i].queue.push((other, []))
+}
+
+/// Se corta el cable.
+fn Net.cut(mut n: Net, i: u64) {
+    let w = n.wires.remove(i) ?? return
+    if w.closed != .Some(w.from) { n.gone(w.from, w.from_link) }
+    if w.closed != .Some(w.to) { n.gone(w.to, w.to_link) }
+}
+
+fn Net.deliver(mut n: Net, i: u64) {
+    let w = n.wires[i]
+    if !w.secure && w.closed is .None && w.from_ready && w.to_ready && w.queue.is_empty() {
+        let (a, la, b, lb) = (w.from, w.from_link, w.to, w.to_link)
+        n.wires[i].secure = true
+        for (me, link, them) in [(a, la, b), (b, lb, a)] {
+            let more: Vec<Action> = []
+            n.nodes[me].secured(at(n.clock), link, cert_of(them), std.bytes.of_str(IDS[them]), [them.to_u8()], mut more)
+            n.run(me, move more)
+        }
+        return
+    }
+    if w.queue.is_empty() { return }
+    let to = w.queue[0].0
+    let bytes = w.queue[0].1.clone()
+    let link = if w.to == to { w.to_link } else { w.from_link }
+    if bytes.is_empty() { let _ = n.wires.remove(i) ?? return; n.gone(to, link); return }
+    let _ = n.wires[i].queue.remove(0) ?? return
+    let more: Vec<Action> = []
+    n.nodes[to].received(at(n.clock), link, bytes, mut more)
+    n.run(to, move more)
+}
+
+fn asking(c: Core, id: str) -> str {
+    for v in c.views(at(0)) { if v.id == id && v.asking is .Some(a) { return a.code.clone() } }
+    ""
+}
+
+/// Lo que nunca puede pasar, haya lo que haya en la red.
+fn Net.sound(n: Net) -> bool {
+    for i in 0..3u64 {
+        let c = n.nodes[i]
+        if c.links.len() > MAX_GUESTS + MAX_DEVICES || c.devices.len() > 1 { return false }
+        // Lo guardado es siempre lo último que se pidió guardar.
+        if !c.devices.is_empty() && c.save() != n.saved[i] { return false }
+    }
+    // La persona de la PC solo confirma lo que ve igual en el teléfono: el impostor nunca queda guardado.
+    let pc = n.nodes[0]
+    if !pc.devices.is_empty() && (!n.vouched || pc.devices[0].cert != cert_of(1)) { return false }
+    n.nodes[2].devices.is_empty()
+}
+
+fn Net.step(mut n: Net, op: u64, x: u64) {
+    let out: Vec<Action> = []
+    let now = n.now()
+    if op <= 3 && !n.wires.is_empty() { n.deliver(x % n.wires.len()); return }
+    if op == 4 { n.clock += x * 12; return }
+    if op == 5 {
+        let from = x % 3
+        let to = if from == 0 { x % 2 + 1 } else { 0 }
+        let line = n.nodes[from].announcement(now)
+        n.nodes[to].announced(now, "h$from", line, mut out)
+        n.run(to, move out)
+        return
+    }
+    if op == 6 {
+        for i in 0..3u64 { let more: Vec<Action> = []; n.nodes[i].tick(now, mut more); n.run(i, move more) }
+        return
+    }
+    if op == 7 {
+        let who = x % 3
+        let _ = n.nodes[who].pair(now, IDS[if who == 0 { 1 } else { 0 }], mut out)
+        n.run(who, move out)
+        return
+    }
+    if op == 8 {
+        // Alguien compara las dos pantallas y se acuerda: al aceptar en una, su código desaparece.
+        let ours = asking(n.nodes[0], PHONE)
+        if !ours.is_empty() && ours == asking(n.nodes[1], PC) { n.agreed = ours.clone() }
+        let who = x % 2
+        let shown = asking(n.nodes[who], IDS[1 - who])
+        if shown.is_empty() || shown != n.agreed { return }
+        if n.nodes[who].confirm(now, IDS[1 - who], shown, mut out) && who == 0 { n.vouched = true }
+        n.run(who, move out)
+        return
+    }
+    if op == 9 && !n.wires.is_empty() {
+        n.cut(x % n.wires.len())
+        return
+    }
+    if op == 10 && x % 8 == 0 {
+        let who = x % 3
+        let _ = n.nodes[who].reject(now, IDS[if who == 0 { 1 } else { 0 }], mut out)
+        n.run(who, move out)
+        return
+    }
+    // El impostor manda lo que quiere por sus conexiones.
+    if op == 11 {
+        let bodies = ["{\"pair\":true}", "{\"pair\":false}", "{\"pair\":true,\"timestamp\":${now.wall / 1000}}"]
+        for w in mut n.wires { if w.secure && (w.from == 2 || w.to == 2) { w.queue.push((0, say("kdeconnect.pair", bodies[x % 3]))) } }
+    }
+}
+
+test "PA-1 ID-3 NA-1: con una red hostil nunca queda guardado un impostor" {
+    // Cuántas corridas llegaron a cada situación: sin esto la prueba podría pasar sin probar nada.
+    let paired_runs: u64 = 0
+    let lied_runs: u64 = 0
+    verify.property(seed: 20261229, trials: 400) { mut t =>
+        let n = start()
+        let good = true
+        let both = false
+        let lied = false
+        for _ in 0..300 {
+            n.step(t.pick(12), t.pick(256))
+            if !n.sound() { good = false; break }
+            if paired(n.nodes[0], PHONE) && paired(n.nodes[1], PC) { both = true }
+            if !asking(n.nodes[2], PC).is_empty() && !asking(n.nodes[0], PHONE).is_empty() { lied = true }
+        }
+        if both { paired_runs += 1 }
+        if lied { lied_runs += 1 }
+        good
+    }
+    assert paired_runs > 40 && lied_runs > 40
+}
+
+test "el camino feliz empareja a los dos, con cualquier lado llamando" {
+    for from in 0..2u64 {
+        let n = start()
+        // Con reloj par, la PC llama al teléfono y no al impostor.
+        let out: Vec<Action> = []
+        n.nodes[1 - from].announced(n.now(), "h$from", n.nodes[from].announcement(n.now()), mut out)
+        n.run(1 - from, move out)
+        for _ in 0..12 { if !n.wires.is_empty() { n.deliver(0) } }
+        n.step(7, 0)
+        for _ in 0..4 { n.deliver(0) }
+        n.step(8, 1)
+        n.step(8, 0)
+        for _ in 0..4 { n.deliver(0) }
+        assert paired(n.nodes[0], PHONE) && paired(n.nodes[1], PC)
+        assert n.sound()
+    }
+}
+
+fn Net.call(mut n: Net, from: u64, to: u64) {
+    let out: Vec<Action> = []
+    n.nodes[to].announced(n.now(), "h$from", n.nodes[from].announcement(n.now()), mut out)
+    n.run(to, move out)
+}
+
+test "si los dos se llaman a la vez, queda una conexión y es la misma" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let n = start()
+        n.call(1, 0)
+        n.call(0, 1)
+        assert n.wires.len() == 2
+        for _ in 0..200 { if !n.wires.is_empty() { n.deliver(t.pick(n.wires.len())) } }
+        n.wires.len() == 1 && n.wires[0].queue.is_empty() && n.nodes[0].open_at(PHONE) is .Some(_) && n.nodes[1].open_at(PC) is .Some(_)
+    }
+}

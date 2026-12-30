@@ -1,0 +1,6 @@
+/// El protocolo y las reglas, sin red, archivos ni reloj. Lo usan el daemon y, por JNI, la app de Android.
+Package {
+    name: "aesy.core"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

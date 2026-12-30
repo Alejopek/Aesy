@@ -1,0 +1,81 @@
+namespace aesy.core
+
+fn read(line: str) -> Option<Message> {
+    let root = parse_json(std.bytes.of_str(line), MAX_PACKET)?
+    parse_message(root.get_view("type")?.as_str()?, root)
+}
+
+/// Un cuerpo suelto, con el tipo sin el prefijo.
+fn body(kind: str, json: str) -> Option<Message> { read("{\"id\":1,\"type\":\"kdeconnect.$kind\",\"body\":$json}") }
+
+fn back(m: Message) -> bool { read(std.text.from_utf8_lossy(m.encode(1))) == .Some(m.clone()) }
+
+test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
+    let icon = Payload { size: .Some(9), port: 1740 }
+    let key = Input { gesture: .Text("ñ"), shift: true, ctrl: true, alt: true, meta: true, ack: true }
+    let all: Vec<Message> = [
+        .Ping { text: "" }, .Ping { text: "hola" },
+        .Battery(Battery { percent: .Some(100), charging: true }), .Battery(Battery { percent: .None, charging: false, low: true }),
+        .Find, .Text("a\nb"), .Link("https://a.b/c?d=e"),
+        .File(File { name: "a b.txt", payload: .Some(icon), modified: .Some(5), open: true }),
+        .File(File { name: "vacío", payload: .None }),
+        .File(File { name: "x", payload: .Some(Payload { size: .None, port: 1764 }) }),
+        .Batch { files: 3, bytes: 99 },
+        .Clipboard { text: "x\t\"y\"", at: 0 }, .Clipboard { text: "", at: 7 },
+        .Notice(Notice { id: "0|a|1", app: "App", title: "T", text: "l1\nl2", time: 8, clearable: true, silent: true, reply_id: .Some("r"), actions: ["Sí", "No"], icon: .Some(icon) }),
+        .NoticeGone("n"), .NoticesAsk, .NoticeDismiss("n"), .NoticeReply { id: "r", text: "ok" }, .NoticeAct { id: "n", action: "Sí" },
+        .Input(key.clone()), .InputDone(Input { ack: false, ..key.clone() }),
+        .Input(Input { gesture: .Move { dx: -1.5, dy: 2.0 } }), .Input(Input { gesture: .Scroll { dx: 0.0, dy: 3.0 } }), .Input(Input { gesture: .Special(32) }),
+        .Keyboard(true), .Players([]), .Players(["mpv"]), .PlayersAsk, .PlayerAsk("mpv"),
+        .Player(Player { name: "mpv" }),
+        .Player(Player { name: "mpv", title: .Some("t"), artist: .Some("a"), album: .Some("b"), playing: .Some(true), can_play: .Some(true), can_pause: .Some(false), can_next: .Some(true), can_previous: .Some(true), can_seek: .Some(true), position: .Some(1), length: .Some(2), volume: .Some(3), shuffle: .Some(false), repeat: .Some(.Track) }),
+        .Sinks([Sink { name: "s", label: "Parlantes", volume: 5, max: 10, muted: true, active: true }]),
+        .Sink(SinkChange { name: "s", volume: .Some(5), muted: .Some(false), active: true }), .SinksAsk, .SinkSet(SinkChange { name: "s" }),
+    ]
+    for m in all { assert back(m) }
+    for c in [Click.Left, .Double, .Middle, .Right, .Hold, .Release] { assert back(.Input(Input { gesture: .Click(c) })) }
+    for c in [Control.Play, .Pause, .Toggle, .Stop, .Next, .Previous, .Seek(-5), .Position(9), .Volume(100), .Shuffle(true), .Repeat(.None), .Repeat(.Playlist)] {
+        assert back(.PlayerDo { player: "mpv", control: c })
+    }
+}
+
+test "AR-1: un nombre de archivo nunca es una ruta" {
+    for bad in ["", ".", "..", "/", "a/", "../..", "a\\..", "a\nb", "a\u{0}b", "\u{202e}"] { assert safe_name(bad) is .None }
+    assert safe_name("../../.ssh/authorized_keys") == .Some("authorized_keys")
+    assert safe_name("C:\\x\\y.txt") == .Some("y.txt")
+    assert safe_name("foto\u{202e}gpj.exe") == .Some("fotogpj.exe")
+    let long = ""
+    for _ in 0..200 { long.push("ñ") }
+    long.push(".jpeg")
+    let .Some(short) = safe_name(long) else { assert false; return }
+    assert short.len() <= 200 && short.ends_with("ñ.jpeg")
+}
+
+fn file(size: str, port: str) -> Option<Message> {
+    read("{\"type\":\"kdeconnect.share.request\",\"payloadSize\":$size,\"payloadTransferInfo\":{\"port\":$port},\"body\":{\"filename\":\"a\"}}")
+}
+
+test "AR-3 LI-1: tamaños y puertos fuera de rango" {
+    let none = Option.Some(Message.File(File { name: "a", payload: .None }))
+    assert file("5", "1739") == .Some(.File(File { name: "a", payload: .Some(Payload { size: .Some(5), port: 1739 }) }))
+    for (size, port) in [("5", "22"), ("5", "1716"), ("5", "1765"), ("5", "\"1739\""), ("-2", "1739"), ("0", "1739"), ("\"5\"", "1739"), ("1e300", "1739")] { assert file(size, port) == none }
+}
+
+test "EN-1: solo se abren direcciones web" {
+    assert body("share.request", "{\"url\":\"HTTPS://a.b\"}") == .Some(.Link("HTTPS://a.b"))
+    for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "http://", "intent://x", " https://a", "https://a b", "-https://a", "ñ"] {
+        assert body("share.request", "{\"url\":\"$bad\"}") == .Some(.Text(bad.clone()))
+    }
+}
+
+test "valores raros se descartan sin inventar otros" {
+    for bad in ["{\"currentCharge\":101}", "{\"currentCharge\":-2}", "{\"currentCharge\":\"5\"}", "{}", "[]", "null"] { assert body("battery", bad) is .None }
+    assert body("battery", "{\"currentCharge\":50.0,\"isCharging\":1}") == .Some(.Battery(Battery { percent: .Some(50), charging: false }))
+    assert body("clipboard.connect", "{\"content\":\"x\",\"timestamp\":0}") is .None
+    assert body("notification", "{\"id\":\"\"}") is .None
+    assert body("mousepad.request", "{\"dx\":0,\"dy\":0}") is .None
+    assert body("mousepad.request", "{\"specialKey\":33}") is .None
+    assert body("mousepad.request", "{\"dx\":1e99,\"dy\":-1e99}") == .Some(.Input(Input { gesture: .Move { dx: 10000.0, dy: -10000.0 } }))
+    assert body("mpris.request", "{\"player\":\"a\",\"action\":\"rm -rf\"}") is .None
+    assert body("runcommand.request", "{\"key\":\"a\"}") is .None
+}

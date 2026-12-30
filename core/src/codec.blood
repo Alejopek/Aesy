@@ -1,0 +1,358 @@
+namespace aesy.core
+
+pub fn text(o: std.json.Value, key: str) -> Option<str> { o.get_view(key)?.as_str() }
+priv fn line(o: std.json.Value, key: str) -> str { clean_line(text(o, key) ?? "", MAX_LINE) }
+pub fn flag(o: std.json.Value, key: str) -> Option<bool> { o.get_view(key)?.as_bool() }
+pub fn yes(o: std.json.Value, key: str) -> bool { flag(o, key) == .Some(true) }
+
+/// Algunos clientes mandan los enteros como `3.0`.
+priv fn int(o: std.json.Value, key: str) -> Option<i64> {
+    let v = o.get_view(key)?
+    if v.as_i64() is .Some(n) { return .Some(n) }
+    let f = v.as_f64()?
+    if f >= -9e15 && f <= 9e15 { .Some(f.to_i64()) } else { .None }
+}
+
+pub fn count(o: std.json.Value, key: str) -> Option<u64> {
+    let n = int(o, key)?
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// Un salto mayor que cualquier pantalla no es un gesto.
+priv fn delta(o: std.json.Value, key: str) -> f64 {
+    let v = o.get_view(key) ?? return 0.0
+    std.num.clamp(v.as_f64() ?? 0.0, -10000.0, 10000.0)
+}
+
+/// Un identificador ajeno se devuelve tal cual o no se usa: recortarlo lo convertiría en otro.
+priv fn key_of(o: std.json.Value, key: str) -> Option<str> {
+    let id = text(o, key)?
+    if id.is_empty() || id.len() > MAX_ID { .None } else { .Some(id) }
+}
+
+pub fn strings(o: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = o.get_view(key) ?? return out
+    for i in 0..std.num.min(list.len(), MAX_ITEMS) {
+        if list.at_view(i) is .Some(v) && v.as_str() is .Some(s) && s.len() <= MAX_ID { out.push(s) }
+    }
+    out
+}
+
+priv fn payload_of(root: std.json.Value) -> Option<Payload> {
+    let port = listed_port(root.get_view("payloadTransferInfo")?, "port", 1739)?
+    let size = int(root, "payloadSize")?
+    if size < -1 || size == 0 { return .None }
+    .Some(Payload { size: if size < 0 { .None } else { .Some(size.to_u64()) }, port })
+}
+
+/// AR-1: queda solo el último componente, y no puede ser una ruta ni ocupar todo el largo posible.
+pub fn safe_name(raw: str) -> Option<str> {
+    let from: u64 = 0
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c < 0x20 || c == 0x7f { return .None }
+        if c == '/' || c == '\\' { from = i + 1 }
+    }
+    let name = clean_line(raw[from..raw.len()], 255)
+    if name.is_empty() || name == "." || name == ".." { return .None }
+    if name.len() <= MAX_NAME { return .Some(name) }
+    let dot = name.len()
+    for i in 1..name.len() { if name.byte(i) == '.' { dot = i } }
+    let tail = if name.len() - dot <= 16 { name[dot..name.len()].clone() } else { "" }
+    let short = name[0..name.floor_char_boundary(MAX_NAME - tail.len())].clone()
+    short.push(tail)
+    .Some(short)
+}
+
+priv const MAX_NAME: u64 = 200
+
+/// EN-1: solo la web. `file:`, `intent:` o `javascript:` quedan como texto.
+pub fn is_web(url: str) -> bool {
+    if url.len() > 8192 { return false }
+    for i in 0..url.len() { if url.byte(i) <= 0x20 || url.byte(i) == 0x7f { return false } }
+    let head = std.text.ascii_lower_str(url[0..url.floor_char_boundary(std.num.min(url.len(), 8))].clone())
+    (head.starts_with("https://") && url.len() > 8) || (head.starts_with("http://") && url.len() > 7)
+}
+
+priv fn repeat_of(o: std.json.Value, key: str) -> Option<Repeat> {
+    let name = text(o, key)?
+    if name == "None" { .Some(.None) } else if name == "Track" { .Some(.Track) } else if name == "Playlist" { .Some(.Playlist) } else { Option.None }
+}
+
+priv fn repeat_name(r: Repeat) -> str {
+    match r { .None => "None", .Track => "Track", .Playlist => "Playlist" }
+}
+
+priv fn parse_input(b: std.json.Value) -> Option<Input> {
+    let dx = delta(b, "dx")
+    let dy = delta(b, "dy")
+    let special = count(b, "specialKey") ?? 0
+    let typed = text(b, "key") ?? ""
+    let gesture: Gesture = if yes(b, "singleclick") { .Click(.Left) }
+        else if yes(b, "doubleclick") { .Click(.Double) }
+        else if yes(b, "middleclick") { .Click(.Middle) }
+        else if yes(b, "rightclick") { .Click(.Right) }
+        else if yes(b, "singlehold") { .Click(.Hold) }
+        else if yes(b, "singlerelease") { .Click(.Release) }
+        else if yes(b, "scroll") { .Scroll { dx, dy } }
+        else if special >= 1 && special <= 32 { .Special(special) }
+        else if !typed.is_empty() && typed.len() <= MAX_ID { .Text(typed) }
+        else if dx != 0.0 || dy != 0.0 { .Move { dx, dy } }
+        else { return .None }
+    .Some(Input { gesture, shift: yes(b, "shift"), ctrl: yes(b, "ctrl"), alt: yes(b, "alt"), meta: yes(b, "super"), ack: yes(b, "sendAck") })
+}
+
+priv fn parse_control(b: std.json.Value) -> Option<Control> {
+    if text(b, "action") is .Some(a) {
+        for (name, control) in [("Play", Control.Play), ("Pause", .Pause), ("PlayPause", .Toggle), ("Stop", .Stop), ("Next", .Next), ("Previous", .Previous)] {
+            if a == name { return .Some(control) }
+        }
+        return .None
+    }
+    if int(b, "Seek") is .Some(n) { return .Some(.Seek(n)) }
+    if count(b, "SetPosition") is .Some(n) { return .Some(.Position(n)) }
+    if count(b, "setVolume") is .Some(n) { return .Some(.Volume(std.num.min(n, 100))) }
+    if flag(b, "setShuffle") is .Some(on) { return .Some(.Shuffle(on)) }
+    if repeat_of(b, "setLoopStatus") is .Some(r) { return .Some(.Repeat(r)) }
+    .None
+}
+
+priv fn parse_sink(o: std.json.Value) -> Option<SinkChange> {
+    .Some(SinkChange { name: key_of(o, "name")?, volume: count(o, "volume"), muted: flag(o, "muted"), active: yes(o, "enabled") })
+}
+
+priv fn parse_sinks(list: std.json.Value) -> Vec<Sink> {
+    let out: Vec<Sink> = []
+    for i in 0..std.num.min(list.len(), MAX_ITEMS) {
+        if list.at_view(i) is .Some(o) && parse_sink(o) is .Some(s) {
+            out.push(Sink {
+                label: line(o, "description")
+                volume: s.volume ?? 0
+                max: std.num.max(count(o, "maxVolume") ?? 100, 1)
+                muted: s.muted ?? false
+                active: s.active
+                name: s.name.clone()
+            })
+        }
+    }
+    out
+}
+
+/// `None` si el tipo no es conocido o el contenido no cumple. El permiso se revisa después, en `Core`.
+pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
+    let b = root.get_view("body")?
+    if !b.is_object() { return .None }
+    if kind == "kdeconnect.ping" { return .Some(.Ping { text: line(b, "message") }) }
+    if kind == "kdeconnect.battery" {
+        let n = int(b, "currentCharge")?
+        if n < -1 || n > 100 { return .None }
+        return .Some(.Battery(Battery { percent: if n < 0 { .None } else { .Some(n.to_u64()) }, charging: yes(b, "isCharging"), low: int(b, "thresholdEvent") == .Some(1) }))
+    }
+    if kind == "kdeconnect.findmyphone.request" { return .Some(.Find) }
+    if kind == "kdeconnect.share.request" {
+        if text(b, "filename") is .Some(raw) {
+            return .Some(.File(File { name: safe_name(raw)?, payload: payload_of(root), modified: count(b, "lastModified"), open: yes(b, "open") }))
+        }
+        if text(b, "url") is .Some(url) { return if is_web(url) { .Some(.Link(url)) } else { .Some(.Text(url)) } }
+        return .Some(.Text(text(b, "text")?))
+    }
+    if kind == "kdeconnect.share.request.update" {
+        return .Some(.Batch { files: count(b, "numberOfFiles")?, bytes: count(b, "totalPayloadSize")? })
+    }
+    if kind == "kdeconnect.clipboard" { return .Some(.Clipboard { text: text(b, "content")?, at: 0 }) }
+    if kind == "kdeconnect.clipboard.connect" {
+        // Con 0 el protocolo dice que no hay nada que copiar.
+        let at = count(b, "timestamp")?
+        if at == 0 { return .None }
+        return .Some(.Clipboard { text: text(b, "content")?, at })
+    }
+    if kind == "kdeconnect.notification" {
+        let id = key_of(b, "id")?
+        if yes(b, "isCancel") { return .Some(.NoticeGone(id)) }
+        let body = text(b, "text") ?? ""
+        return .Some(.Notice(Notice {
+            id
+            app: line(b, "appName")
+            title: line(b, "title")
+            text: if body.is_empty() { text(b, "ticker") ?? "" } else { body }
+            time: std.num.parse_u64(text(b, "time") ?? "0") ?? 0
+            clearable: yes(b, "isClearable")
+            silent: yes(b, "silent")
+            reply_id: key_of(b, "requestReplyId")
+            actions: strings(b, "actions")
+            icon: payload_of(root)
+        }))
+    }
+    if kind == "kdeconnect.notification.request" {
+        if key_of(b, "cancel") is .Some(id) { return .Some(.NoticeDismiss(id)) }
+        return if yes(b, "request") { .Some(.NoticesAsk) } else { .None }
+    }
+    if kind == "kdeconnect.notification.reply" { return .Some(.NoticeReply { id: key_of(b, "requestReplyId")?, text: text(b, "message")? }) }
+    if kind == "kdeconnect.notification.action" { return .Some(.NoticeAct { id: key_of(b, "key")?, action: key_of(b, "action")? }) }
+    if kind == "kdeconnect.mousepad.request" { return .Some(.Input(parse_input(b)?)) }
+    if kind == "kdeconnect.mousepad.echo" { return if yes(b, "isAck") { .Some(.InputDone(parse_input(b)?)) } else { .None } }
+    if kind == "kdeconnect.mousepad.keyboardstate" { return .Some(.Keyboard(flag(b, "state")?)) }
+    if kind == "kdeconnect.mpris" {
+        if b.get_view("playerList") is .Some(_) { return .Some(.Players(strings(b, "playerList"))) }
+        return .Some(.Player(Player {
+            name: key_of(b, "player")?
+            title: text(b, "title")
+            artist: text(b, "artist")
+            album: text(b, "album")
+            playing: flag(b, "isPlaying")
+            can_play: flag(b, "canPlay")
+            can_pause: flag(b, "canPause")
+            can_next: flag(b, "canGoNext")
+            can_previous: flag(b, "canGoPrevious")
+            can_seek: flag(b, "canSeek")
+            position: count(b, "pos")
+            length: count(b, "length")
+            volume: count(b, "volume")
+            shuffle: flag(b, "shuffle")
+            repeat: repeat_of(b, "loopStatus")
+        }))
+    }
+    if kind == "kdeconnect.mpris.request" {
+        if yes(b, "requestPlayerList") { return .Some(.PlayersAsk) }
+        let player = key_of(b, "player")?
+        if parse_control(b) is .Some(control) { return .Some(.PlayerDo { player, control }) }
+        return if yes(b, "requestNowPlaying") || yes(b, "requestVolume") { .Some(.PlayerAsk(player)) } else { .None }
+    }
+    if kind == "kdeconnect.systemvolume" {
+        if b.get_view("sinkList") is .Some(list) { return .Some(.Sinks(parse_sinks(list))) }
+        return .Some(.Sink(parse_sink(b)?))
+    }
+    if kind == "kdeconnect.systemvolume.request" {
+        if yes(b, "requestSinks") { return .Some(.SinksAsk) }
+        return .Some(.SinkSet(parse_sink(b)?))
+    }
+    .None
+}
+
+priv fn write_input(mut w: std.json.Writer, i: Input) {
+    match i.gesture {
+        .Move { dx, dy } => { w.field_f64("dx", dx); w.field_f64("dy", dy) }
+        .Scroll { dx, dy } => { w.field_bool("scroll", true); w.field_f64("dx", dx); w.field_f64("dy", dy) }
+        .Click(c) => w.field_bool(match c {
+            .Left => "singleclick", .Double => "doubleclick", .Middle => "middleclick",
+            .Right => "rightclick", .Hold => "singlehold", .Release => "singlerelease",
+        }, true),
+        .Text(s) => w.field_str("key", s),
+        .Special(n) => w.field_u64("specialKey", n),
+    }
+    if i.shift { w.field_bool("shift", true) }
+    if i.ctrl { w.field_bool("ctrl", true) }
+    if i.alt { w.field_bool("alt", true) }
+    if i.meta { w.field_bool("super", true) }
+}
+
+priv fn write_control(mut w: std.json.Writer, c: Control) {
+    match c {
+        .Play => w.field_str("action", "Play"),
+        .Pause => w.field_str("action", "Pause"),
+        .Toggle => w.field_str("action", "PlayPause"),
+        .Stop => w.field_str("action", "Stop"),
+        .Next => w.field_str("action", "Next"),
+        .Previous => w.field_str("action", "Previous"),
+        .Seek(us) => w.field_i64("Seek", us),
+        .Position(ms) => w.field_u64("SetPosition", ms),
+        .Volume(v) => w.field_u64("setVolume", v),
+        .Shuffle(on) => w.field_bool("setShuffle", on),
+        .Repeat(r) => w.field_str("setLoopStatus", repeat_name(r)),
+    }
+}
+
+priv fn write_change(mut w: std.json.Writer, s: SinkChange) {
+    w.field_str("name", s.name)
+    w.field_opt("volume", s.volume)
+    w.field_opt("muted", s.muted)
+    if s.active { w.field_bool("enabled", true) }
+}
+
+pub fn Message.encode(m: Message, wall: u64) -> std.bytes.Bytes {
+    let extra: Option<Payload> = match m { .File(f) => f.payload, .Notice(n) => n.icon, _ => .None }
+    packet(wall, m.kind(), extra) { mut w => write_body(mut w, m) }
+}
+
+priv fn write_body(mut w: std.json.Writer, m: Message) {
+    match m {
+        .Ping { text } => if !text.is_empty() { w.field_str("message", text) },
+        .Battery(b) => {
+            w.field_i64("currentCharge", if b.percent is .Some(p) { p.to_i64() } else { -1 })
+            w.field_bool("isCharging", b.charging)
+            w.field_u64("thresholdEvent", if b.low { 1 } else { 0 })
+        }
+        .Find => {}
+        .Text(s) => w.field_str("text", s),
+        .Link(s) => w.field_str("url", s),
+        .File(f) => {
+            w.field_str("filename", f.name)
+            w.field_opt("lastModified", f.modified)
+            if f.open { w.field_bool("open", true) }
+        }
+        .Batch { files, bytes } => { w.field_u64("numberOfFiles", files); w.field_u64("totalPayloadSize", bytes) }
+        .Clipboard { text, at } => {
+            w.field_str("content", text)
+            if at > 0 { w.field_u64("timestamp", at) }
+        }
+        .Notice(n) => {
+            w.field_str("id", n.id)
+            w.field_str("appName", n.app)
+            w.field_str("title", n.title)
+            w.field_str("text", n.text)
+            w.field_str("ticker", "${n.title}: ${n.text}")
+            w.field_str("time", "${n.time}")
+            w.field_bool("isClearable", n.clearable)
+            w.field_bool("silent", n.silent)
+            w.field_opt("requestReplyId", n.reply_id)
+            if !n.actions.is_empty() { w.field("actions", n.actions) }
+        }
+        .NoticeGone(id) => { w.field_str("id", id); w.field_bool("isCancel", true) }
+        .NoticesAsk => w.field_bool("request", true),
+        .NoticeDismiss(id) => w.field_str("cancel", id),
+        .NoticeReply { id, text } => { w.field_str("requestReplyId", id); w.field_str("message", text) }
+        .NoticeAct { id, action } => { w.field_str("key", id); w.field_str("action", action) }
+        .Input(i) => {
+            write_input(mut w, i)
+            if i.ack { w.field_bool("sendAck", true) }
+        }
+        .InputDone(i) => { write_input(mut w, i); w.field_bool("isAck", true) }
+        .Keyboard(on) => w.field_bool("state", on),
+        .Players(names) => w.field("playerList", names),
+        .Player(p) => {
+            w.field_str("player", p.name)
+            w.field_opt("title", p.title)
+            w.field_opt("artist", p.artist)
+            w.field_opt("album", p.album)
+            w.field_opt("isPlaying", p.playing)
+            w.field_opt("canPlay", p.can_play)
+            w.field_opt("canPause", p.can_pause)
+            w.field_opt("canGoNext", p.can_next)
+            w.field_opt("canGoPrevious", p.can_previous)
+            w.field_opt("canSeek", p.can_seek)
+            w.field_opt("pos", p.position)
+            w.field_opt("length", p.length)
+            w.field_opt("volume", p.volume)
+            w.field_opt("shuffle", p.shuffle)
+            if p.repeat is .Some(r) { w.field_str("loopStatus", repeat_name(r)) }
+        }
+        .PlayersAsk => w.field_bool("requestPlayerList", true),
+        .PlayerAsk(name) => { w.field_str("player", name); w.field_bool("requestNowPlaying", true); w.field_bool("requestVolume", true) }
+        .PlayerDo { player, control } => { w.field_str("player", player); write_control(mut w, control) }
+        .Sinks(list) => w.field_array("sinkList") { mut a =>
+            for s in list {
+                a.object { mut o =>
+                    o.field_str("name", s.name)
+                    o.field_str("description", s.label)
+                    o.field_u64("volume", s.volume)
+                    o.field_u64("maxVolume", s.max)
+                    o.field_bool("muted", s.muted)
+                    o.field_bool("enabled", s.active)
+                }
+            }
+        },
+        .Sink(s) | .SinkSet(s) => write_change(mut w, s),
+        .SinksAsk => w.field_bool("requestSinks", true),
+    }
+}

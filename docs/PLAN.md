@@ -59,6 +59,17 @@ De punta a punta, una función por vez. El orden reduce riesgo: primero lo que t
 
 La interfaz de cada función se hace junto con ella. **Se para al terminar.**
 
+| Pieza | Escribe | Revisa |
+|---|---|---|
+| `core/` | Claude | Antigravity |
+| `native/wayland` (C): puntero, teclado y portapapeles | Codex | Claude y Antigravity |
+| `linux/dbus` y `linux/pulse` (Blood) | Claude | Antigravity |
+| `daemon/`, `cli/` | Claude | Antigravity |
+| `desktop/` | Claude | Antigravity |
+| Paletas oficiales y su prueba de contraste | Antigravity | Claude |
+| `mobile/modules` (Kotlin): TLS, servicio, notificaciones | Codex | Claude y Antigravity |
+| `mobile/` (Blood Native) | Claude | Antigravity |
+
 ## Etapa 2
 
 SFTP, presentaciones, comandos, scrcpy, SMS y llamadas, señal, bloqueo y teclado de la PC en el teléfono.

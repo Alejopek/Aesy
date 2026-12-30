@@ -67,8 +67,10 @@ Cada regla tiene un identificador. Las pruebas lo nombran, para saber cuál cubr
 ### Emparejamiento
 
 - **PA-1.** El código de verificación sale de las dos claves públicas y de la marca de tiempo del pedido.
-  Se muestra en ambos lados y siempre lo confirma una persona. *(CVE-2025-32898)*
-- **PA-2.** La marca de tiempo tiene una tolerancia de 30 minutos y el pedido vence a los 30 segundos.
+  Se muestra en ambos lados y lo confirma una persona **en cada uno**, también en el que pidió emparejar:
+  que el otro equipo acepte no prueba que alguien haya comparado el código. *(CVE-2025-32898)*
+- **PA-2.** La marca de tiempo tiene una tolerancia de 30 minutos y el pedido vence a los 30 segundos. Si el
+  otro lado ya aceptó, la persona de este lado tiene 30 segundos más.
 - **PA-3.** Un solo pedido pendiente por equipo. Repetirlo no renueva el plazo ni cambia el código.
 - **PA-4.** El nombre remoto se limpia, se recorta a 32 caracteres y se muestra entre comillas.
 
@@ -77,21 +79,30 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 
 ### Entrada de red
 
-- **LI-1.** Paquete de identidad: 8 KiB. Paquete normal: 1 MiB. Profundidad JSON: 16. Capacidades: 256.
+- **LI-1.** Paquete de identidad, o de un equipo sin emparejar: 8 KiB. Paquete normal: 1 MiB. Profundidad JSON: 16. Capacidades: 256.
   El límite se aplica **antes** de reservar memoria o de interpretar.
 - **LI-2.** El saludo completo tiene 5 s y cada espera, su propio plazo.
-- **LI-3.** Un intento cada 500 ms por dirección y por ID, 32 conexiones sin emparejar como máximo, y
-  tablas de seguimiento acotadas.
-- **LI-4.** Los mapas con claves de la red usan `std.SecureMap`.
+- **LI-3.** Un intento cada 500 ms por dirección y por ID, 32 conexiones sin emparejar como máximo y 4 por
+  dirección, y tablas de seguimiento acotadas.
+- **LI-4.** Los mapas con claves de la red usan `std.SecureMap`. `core/` no usa mapas: recorre listas cortas
+  y acotadas.
 - **LI-5.** Un paquete inválido se descarta o corta la conexión. Nunca detiene el daemon.
 
 ### Permisos
 
-- **PE-1.** Permisos por equipo y por función. Entrada remota, archivos, comandos y scrcpy empiezan
-  **apagados**.
+- **PE-1.** Permisos por equipo y por función. Entrada remota, archivos, portapapeles, comandos y scrcpy
+  empiezan **apagados**.
 - **PE-2.** El permiso se revisa en `core/`, en un único punto, al recibir y al enviar.
 - **PE-3.** Los comandos se definen en la PC. El teléfono manda un ID; nunca texto para ejecutar. Se lanzan
   con una lista de argumentos, sin shell.
+
+### Enlaces y texto
+
+- **EN-1.** Solo se abre `http://` o `https://`, y siempre porque una persona lo toca. Cualquier otro esquema
+  se muestra como texto.
+- **EN-2.** El texto ajeno se muestra sin interpretar: ni marcado en las notificaciones del escritorio ni
+  secuencias de terminal.
+- **EN-3.** Lo que un gestor de contraseñas marca como secreto en el portapapeles no se envía.
 
 ### Archivos
 
@@ -100,7 +111,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **AR-2.** Se escribe en un temporal dentro de la carpeta de destino, abierto sin seguir enlaces
   simbólicos y con creación exclusiva. El nombre final nunca pisa un archivo existente.
 - **AR-3.** El tamaño declarado es un tope. Sobrar o faltar bytes invalida la transferencia.
-- **AR-4.** La conexión de datos usa TLS con el certificado fijado del mismo equipo.
+- **AR-4.** La conexión de datos usa TLS con el certificado fijado del mismo equipo, y va siempre a la
+  dirección de la sesión: el paquete solo elige el puerto, entre 1739 y 1764.
 
 ### Equipo local
 

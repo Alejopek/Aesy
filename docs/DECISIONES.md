@@ -2,6 +2,29 @@
 
 La más nueva arriba.
 
+## 2026-12-29 · La integridad de un archivo la dan TLS y el tamaño
+
+TLS autentica cada tramo, así que nadie puede alterar los bytes en el camino, y AR-3 detecta si falta o
+sobra algo. No se agrega un hash propio: solo cubriría fallas del disco al leer o escribir.
+
+## 2026-12-29 · Qué empieza permitido al emparejar
+
+Encendidos: batería, ping, encontrar, texto y enlaces, notificaciones, multimedia y volumen. Apagados:
+entrada remota y archivos, como pidió Ale, y también el portapapeles, porque lleva contraseñas a otro
+equipo sin que nadie lo note. La pantalla que sigue al emparejamiento muestra los interruptores.
+
+## 2026-12-29 · D-Bus y volumen en Blood, sin C
+
+`std` ya da sockets Unix, y los dos protocolos son bytes sobre un socket. Van en Blood: `linux/dbus`
+(notificaciones, MPRIS) y `linux/pulse` (volumen, contra el servidor compatible de PipeWire). En C quedan
+solo TLS y Wayland, porque pasar descriptores por el socket no está en `std`.
+
+## 2026-12-29 · `core/` no usa mapas ni otro formato propio
+
+Los equipos, conexiones y límites son listas de decenas de elementos: recorrerlas es más simple que un mapa
+y no hay claves hostiles que hagan colisionar nada. Entre el daemon, la interfaz y Kotlin viaja el mismo
+JSON de KDE Connect, ya validado y vuelto a escribir por `core/`.
+
 ## 2026-12-29 · La PC espera la respuesta 15 s, no 5
 
 HyperOS tardó unos 4,5 s en descongelar el proceso después del latido, y con un plazo de 5 s la PC cortó una

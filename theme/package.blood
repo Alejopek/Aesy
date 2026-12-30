@@ -1,0 +1,6 @@
+/// Paletas de color de Aesy (temas oficiales, Caelestia, semilla OKLCH y color dominante).
+Package {
+    name: "aesy.theme"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

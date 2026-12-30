@@ -1,0 +1,355 @@
+namespace aesy.theme
+
+/// Roles de Material You, en 0xRRGGBB.
+@derive(Copy, Eq, Show)
+pub struct Palette {
+    pub dark: bool
+    pub surface: u32
+    pub surface_low: u32
+    pub surface_high: u32
+    pub on_surface: u32
+    pub on_surface_variant: u32
+    pub outline: u32
+    pub primary: u32
+    pub on_primary: u32
+    pub primary_container: u32
+    pub on_primary_container: u32
+    pub secondary: u32
+    pub on_secondary: u32
+    pub tertiary: u32
+    pub on_tertiary: u32
+    pub error: u32
+    pub on_error: u32
+}
+
+pub struct Scheme { pub id: str, pub name: str, pub palette: Palette }
+
+/// Componente sRGB (0..=255) a lineal (0..=1) según WCAG 2.x.
+priv fn srgb_to_linear(c: u32) -> f64 {
+    let v = (c & 255).to_f64() / 255.0
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        std.f64.pow((v + 0.055) / 1.055, 2.4)
+    }
+}
+
+/// Componente lineal (0..=1) a byte sRGB (0..=255).
+priv fn linear_to_srgb(c: f64) -> u32 {
+    let v = std.f64.clamp(c, 0.0, 1.0)
+    let s = if v <= 0.0031308 {
+        12.92 * v
+    } else {
+        1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055
+    }
+    let b = std.f64.round(std.f64.clamp(s, 0.0, 1.0) * 255.0)
+    std.f64.to_u32(std.f64.clamp(b, 0.0, 255.0))
+}
+
+priv fn pack_rgb(r: u32, g: u32, b: u32) -> u32 {
+    ((r & 255) << 16) | ((g & 255) << 8) | (b & 255)
+}
+
+/// Luminancia relativa WCAG 2.x de un color 0xRRGGBB.
+priv fn relative_luminance(rgb: u32) -> f64 {
+    let r = srgb_to_linear((rgb >> 16) & 255)
+    let g = srgb_to_linear((rgb >> 8) & 255)
+    let b = srgb_to_linear(rgb & 255)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Razón de contraste WCAG 2.x (simétrica, en [1, 21]).
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let la = relative_luminance(a)
+    let lb = relative_luminance(b)
+    let hi = std.f64.max(la, lb)
+    let lo = std.f64.min(la, lb)
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Convierte 0xRRGGBB a OKLCH (L en [0, 1], C >= 0, h en [0, TAU)).
+priv fn rgb_to_oklch(rgb: u32) -> (f64, f64, f64) {
+    let r = srgb_to_linear((rgb >> 16) & 255)
+    let g = srgb_to_linear((rgb >> 8) & 255)
+    let b = srgb_to_linear(rgb & 255)
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+    let a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    let bv = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    let chroma = std.f64.hypot(a, bv)
+    let hue = std.f64.atan2(bv, a)
+    if hue < 0.0 {
+        hue = hue + std.f64.TAU
+    }
+    (lightness, chroma, hue)
+}
+
+/// Convierte OKLCH a sRGB lineal.
+priv fn oklch_to_linear(lightness: f64, chroma: f64, hue: f64) -> (f64, f64, f64) {
+    let a = chroma * std.f64.cos(hue)
+    let b = chroma * std.f64.sin(hue)
+    let l_ = lightness + 0.3963377774 * a + 0.2158037573 * b
+    let m_ = lightness - 0.1055613458 * a - 0.0638541728 * b
+    let s_ = lightness - 0.0894841775 * a - 1.2914855480 * b
+    let l = l_ * l_ * l_
+    let m = m_ * m_ * m_
+    let s = s_ * s_ * s_
+    let r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+    let g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+    let bv = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    (r, g, bv)
+}
+
+priv fn in_gamut(r: f64, g: f64, b: f64) -> bool {
+    r >= 0.0 && r <= 1.0 && g >= 0.0 && g <= 1.0 && b >= 0.0 && b <= 1.0
+}
+
+/// Convierte OKLCH a 0xRRGGBB reduciendo el croma si sale de gamut sRGB.
+priv fn oklch_to_rgb(lightness: f64, chroma: f64, hue: f64) -> u32 {
+    let l_clamped = std.f64.clamp(lightness, 0.0, 1.0)
+    let c_clamped = std.f64.max(chroma, 0.0)
+    let (r, g, b) = oklch_to_linear(l_clamped, c_clamped, hue)
+    if in_gamut(r, g, b) {
+        return pack_rgb(linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b))
+    }
+    let best_r = r
+    let best_g = g
+    let best_b = b
+    let lo = 0.0
+    let hi = c_clamped
+    for _ in 0..20 {
+        let mid = (lo + hi) * 0.5
+        let (rr, gg, bb) = oklch_to_linear(l_clamped, mid, hue)
+        if in_gamut(rr, gg, bb) {
+            lo = mid
+            best_r = rr
+            best_g = gg
+            best_b = bb
+        } else {
+            hi = mid
+        }
+    }
+    pack_rgb(linear_to_srgb(best_r), linear_to_srgb(best_g), linear_to_srgb(best_b))
+}
+
+priv fn meets_all(fg: u32, bgs: [u32], min_ratio: f64) -> bool {
+    for bg in bgs {
+        if contrast(fg, bg) < min_ratio {
+            return false
+        }
+    }
+    true
+}
+
+/// Busca la luminosidad OKLCH más cercana que cumpla `min_ratio` contra todos los fondos.
+priv fn ensure_contrast(fg_l: f64, chroma: f64, hue: f64, bgs: [u32], min_ratio: f64, darker: bool) -> u32 {
+    let start = oklch_to_rgb(fg_l, chroma, hue)
+    if meets_all(start, bgs, min_ratio) {
+        return start
+    }
+    let lo = if darker { 0.0 } else { std.f64.clamp(fg_l, 0.0, 1.0) }
+    let hi = if darker { std.f64.clamp(fg_l, 0.0, 1.0) } else { 1.0 }
+    let found = false
+    let best: u32 = if darker { 0x000000 } else { 0xFFFFFF }
+    for _ in 0..28 {
+        let mid = (lo + hi) * 0.5
+        let cand = oklch_to_rgb(mid, chroma, hue)
+        if meets_all(cand, bgs, min_ratio) {
+            found = true
+            best = cand
+            if darker {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        } else {
+            if darker {
+                hi = mid
+            } else {
+                lo = mid
+            }
+        }
+    }
+    if found { best } else if darker { 0x000000 } else { 0xFFFFFF }
+}
+
+/// Elige tinta clara u oscura sobre `bg` garantizando razón >= 4.5.
+priv fn pick_on(bg: u32, hue: f64, chroma: f64) -> u32 {
+    let bgs = [bg]
+    let dark_c = contrast(0x000000, bg)
+    let light_c = contrast(0xFFFFFF, bg)
+    if dark_c >= light_c {
+        ensure_contrast(0.18, chroma, hue, bgs, 4.5, true)
+    } else {
+        ensure_contrast(0.95, chroma, hue, bgs, 4.5, false)
+    }
+}
+
+/// Genera una paleta WCAG AA completa desde un color semilla `0xRRGGBB`.
+pub fn Palette.from_seed(rgb: u32, dark: bool) -> Palette {
+    let (_, raw_c, raw_h) = rgb_to_oklch(rgb & 0xFFFFFF)
+    let is_neutral = raw_c < 0.01
+    let hue = if is_neutral { 0.0 } else { raw_h }
+    let c_surface = if is_neutral { 0.0 } else { std.f64.clamp(raw_c * 0.12, 0.0, 0.022) }
+    let c_primary = if is_neutral { 0.0 } else { std.f64.clamp(raw_c, 0.06, 0.18) }
+    let c_container = if is_neutral { 0.0 } else { std.f64.clamp(raw_c * 0.45, 0.02, 0.08) }
+    let c_secondary = if is_neutral { 0.0 } else { std.f64.clamp(raw_c * 0.55, 0.03, 0.10) }
+    let c_tertiary = if is_neutral { 0.0 } else { std.f64.clamp(raw_c * 0.70, 0.04, 0.13) }
+    let h_sec = hue + 0.52
+    let h_ter = hue + 1.05
+    let h_err = 0.48
+    if dark {
+        let surface = oklch_to_rgb(0.16, c_surface, hue)
+        let surface_low = oklch_to_rgb(0.13, c_surface, hue)
+        let surface_high = oklch_to_rgb(0.22, c_surface, hue)
+        let surfaces = [surface, surface_low, surface_high]
+        let on_surface = ensure_contrast(0.92, c_surface, hue, surfaces, 4.5, false)
+        let on_surface_variant = ensure_contrast(0.76, c_surface, hue, surfaces, 4.5, false)
+        let outline = ensure_contrast(0.55, c_surface, hue, [surface], 3.0, false)
+        let primary = ensure_contrast(0.78, c_primary, hue, [surface], 4.5, false)
+        let on_primary = pick_on(primary, hue, c_surface)
+        let primary_container = oklch_to_rgb(0.30, c_container, hue)
+        let on_primary_container = ensure_contrast(0.90, c_container, hue, [primary_container], 4.5, false)
+        let secondary = oklch_to_rgb(0.76, c_secondary, h_sec)
+        let on_secondary = pick_on(secondary, h_sec, c_surface)
+        let tertiary = oklch_to_rgb(0.78, c_tertiary, h_ter)
+        let on_tertiary = pick_on(tertiary, h_ter, c_surface)
+        let error = oklch_to_rgb(0.72, 0.16, h_err)
+        let on_error = pick_on(error, h_err, 0.02)
+        Palette {
+            dark: true,
+            surface, surface_low, surface_high,
+            on_surface, on_surface_variant, outline,
+            primary, on_primary, primary_container, on_primary_container,
+            secondary, on_secondary,
+            tertiary, on_tertiary,
+            error, on_error,
+        }
+    } else {
+        let surface = oklch_to_rgb(0.97, c_surface, hue)
+        let surface_low = oklch_to_rgb(0.94, c_surface, hue)
+        let surface_high = oklch_to_rgb(0.91, c_surface, hue)
+        let surfaces = [surface, surface_low, surface_high]
+        let on_surface = ensure_contrast(0.20, c_surface, hue, surfaces, 4.5, true)
+        let on_surface_variant = ensure_contrast(0.38, c_surface, hue, surfaces, 4.5, true)
+        let outline = ensure_contrast(0.55, c_surface, hue, [surface], 3.0, true)
+        let primary = ensure_contrast(0.45, c_primary, hue, [surface], 4.5, true)
+        let on_primary = pick_on(primary, hue, c_surface)
+        let primary_container = oklch_to_rgb(0.88, c_container, hue)
+        let on_primary_container = ensure_contrast(0.22, c_container, hue, [primary_container], 4.5, true)
+        let secondary = oklch_to_rgb(0.46, c_secondary, h_sec)
+        let on_secondary = pick_on(secondary, h_sec, c_surface)
+        let tertiary = oklch_to_rgb(0.46, c_tertiary, h_ter)
+        let on_tertiary = pick_on(tertiary, h_ter, c_surface)
+        let error = oklch_to_rgb(0.46, 0.17, h_err)
+        let on_error = pick_on(error, h_err, 0.02)
+        Palette {
+            dark: false,
+            surface, surface_low, surface_high,
+            on_surface, on_surface_variant, outline,
+            primary, on_primary, primary_container, on_primary_container,
+            secondary, on_secondary,
+            tertiary, on_tertiary,
+            error, on_error,
+        }
+    }
+}
+
+/// Color semilla de una imagen ya decodificada (0xRRGGBB); `.None` si es toda gris o vacía.
+pub fn dominant(pixels: [u32]) -> Option<u32> {
+    if pixels.len() == 0 {
+        return .None
+    }
+    let buckets: u64 = 36
+    let weights = [0.0f64; 36]
+    let sum_r = [0.0f64; 36]
+    let sum_g = [0.0f64; 36]
+    let sum_b = [0.0f64; 36]
+    for px in pixels {
+        let rgb = px & 0xFFFFFF
+        let (lightness, chroma, hue) = rgb_to_oklch(rgb)
+        if chroma < 0.04 || lightness < 0.08 || lightness > 0.96 {
+            continue
+        }
+        let raw_idx = std.f64.to_u64(std.f64.floor((hue / std.f64.TAU) * 36.0))
+        let idx = if raw_idx >= buckets { buckets - 1 } else { raw_idx }
+        let w = chroma * chroma
+        weights[idx] = weights[idx] + w
+        sum_r[idx] = sum_r[idx] + ((rgb >> 16) & 255).to_f64() * w
+        sum_g[idx] = sum_g[idx] + ((rgb >> 8) & 255).to_f64() * w
+        sum_b[idx] = sum_b[idx] + (rgb & 255).to_f64() * w
+    }
+    let best_idx: u64 = 0
+    let best_w = 0.0
+    for i in 0..buckets {
+        if weights[i] > best_w {
+            best_w = weights[i]
+            best_idx = i
+        }
+    }
+    if best_w <= 0.0 {
+        return .None
+    }
+    let r = std.f64.to_u32(std.f64.clamp(std.f64.round(sum_r[best_idx] / best_w), 0.0, 255.0))
+    let g = std.f64.to_u32(std.f64.clamp(std.f64.round(sum_g[best_idx] / best_w), 0.0, 255.0))
+    let b = std.f64.to_u32(std.f64.clamp(std.f64.round(sum_b[best_idx] / best_w), 0.0, 255.0))
+    .Some(pack_rgb(r, g, b))
+}
+
+/// `rrggbb`, exactamente seis dígitos hexadecimales.
+priv fn parse_rgb(s: str) -> Option<u32> {
+    if s.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6 {
+        let b = s.byte(i)
+        let digit: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
+            else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
+            else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 }
+            else { return .None }
+        out = out * 16 + digit
+    }
+    .Some(out)
+}
+
+priv fn role(colours: view std.json.Value, name: str) -> Option<u32> {
+    let .Some(v) = colours.get_view(name) else { return .None }
+    let .Some(s) = v.as_str() else { return .None }
+    parse_rgb(s)
+}
+
+/// Lee el JSON de `~/.local/state/caelestia/scheme.json` sin corregir colores.
+/// Devuelve `.None` si falta un rol o algún valor no son exactamente seis dígitos hexadecimales.
+pub fn Palette.from_caelestia(text: str) -> Option<Palette> {
+    let doc = std.json.Value.parse(text) catch { _ => return .None }
+    let .Some(mode_v) = doc.get_view("mode") else { return .None }
+    let .Some(mode_s) = mode_v.as_str() else { return .None }
+    let dark = if mode_s == "dark" { true } else if mode_s == "light" { false } else { return .None }
+    let .Some(c) = doc.get_view("colours") else { return .None }
+    let .Some(surface) = role(c, "surface") else { return .None }
+    let .Some(surface_low) = role(c, "surfaceContainerLow") else { return .None }
+    let .Some(surface_high) = role(c, "surfaceContainerHigh") else { return .None }
+    let .Some(on_surface) = role(c, "onSurface") else { return .None }
+    let .Some(on_surface_variant) = role(c, "onSurfaceVariant") else { return .None }
+    let .Some(outline) = role(c, "outline") else { return .None }
+    let .Some(primary) = role(c, "primary") else { return .None }
+    let .Some(on_primary) = role(c, "onPrimary") else { return .None }
+    let .Some(primary_container) = role(c, "primaryContainer") else { return .None }
+    let .Some(on_primary_container) = role(c, "onPrimaryContainer") else { return .None }
+    let .Some(secondary) = role(c, "secondary") else { return .None }
+    let .Some(on_secondary) = role(c, "onSecondary") else { return .None }
+    let .Some(tertiary) = role(c, "tertiary") else { return .None }
+    let .Some(on_tertiary) = role(c, "onTertiary") else { return .None }
+    let .Some(error) = role(c, "error") else { return .None }
+    let .Some(on_error) = role(c, "onError") else { return .None }
+    .Some(Palette {
+        dark,
+        surface, surface_low, surface_high,
+        on_surface, on_surface_variant, outline,
+        primary, on_primary, primary_container, on_primary_container,
+        secondary, on_secondary,
+        tertiary, on_tertiary,
+        error, on_error,
+    })
+}

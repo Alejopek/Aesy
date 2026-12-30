@@ -1,0 +1,207 @@
+namespace aesy.core
+
+/// Lo que se permite o se niega por equipo.
+@derive(Copy, Eq, Show)
+pub enum Feature { Battery, Ping, Find, Text, Files, Clipboard, Notifications, Input, Media, Volume }
+
+pub const FEATURES: [Feature; 10] = [.Battery, .Ping, .Find, .Text, .Files, .Clipboard, .Notifications, .Input, .Media, .Volume]
+
+pub fn Feature.name(f: Feature) -> str {
+    match f {
+        .Battery => "battery",
+        .Ping => "ping",
+        .Find => "find",
+        .Text => "text",
+        .Files => "files",
+        .Clipboard => "clipboard",
+        .Notifications => "notifications",
+        .Input => "input",
+        .Media => "media",
+        .Volume => "volume",
+    }
+}
+
+pub fn Feature.parse(name: str) -> Option<Feature> {
+    for f in FEATURES { if f.name() == name { return .Some(f) } }
+    .None
+}
+
+/// Un canal aparte, siempre contra la misma dirección de la sesión. Sin tamaño es un flujo que termina
+/// con el cierre ordenado de TLS.
+@derive(Copy, Eq, Show)
+pub struct Payload { pub size: Option<u64>, pub port: u16 }
+
+/// `percent` vacío es un equipo sin batería.
+@derive(Copy, Eq, Show)
+pub struct Battery { pub percent: Option<u64>, pub charging: bool, pub low: bool = false }
+
+/// Sin `payload` es un archivo vacío.
+@derive(Eq, Show)
+pub struct File { pub name: str, pub payload: Option<Payload>, pub modified: Option<u64> = .None, pub open: bool = false }
+
+@derive(Eq, Show)
+pub struct Notice {
+    pub id: str
+    pub app: str
+    pub title: str
+    pub text: str
+    pub time: u64 = 0
+    pub clearable: bool = false
+    pub silent: bool = false
+    pub reply_id: Option<str> = .None
+    pub actions: Vec<str> = []
+    pub icon: Option<Payload> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Click { Left, Double, Middle, Right, Hold, Release }
+
+@derive(Eq, Show)
+pub enum Gesture {
+    Move { dx: f64, dy: f64 }
+    Scroll { dx: f64, dy: f64 }
+    Click(Click)
+    Text(str)
+    /// 1 a 32, la tabla de KDE Connect.
+    Special(u64)
+}
+
+@derive(Eq, Show)
+pub struct Input {
+    pub gesture: Gesture
+    pub shift: bool = false
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub meta: bool = false
+    pub ack: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Repeat { None, Track, Playlist }
+
+/// Un cambio parcial: lo ausente no cambió.
+@derive(Eq, Show)
+pub struct Player {
+    pub name: str
+    pub title: Option<str> = .None
+    pub artist: Option<str> = .None
+    pub album: Option<str> = .None
+    pub playing: Option<bool> = .None
+    pub can_play: Option<bool> = .None
+    pub can_pause: Option<bool> = .None
+    pub can_next: Option<bool> = .None
+    pub can_previous: Option<bool> = .None
+    pub can_seek: Option<bool> = .None
+    pub position: Option<u64> = .None
+    pub length: Option<u64> = .None
+    pub volume: Option<u64> = .None
+    pub shuffle: Option<bool> = .None
+    pub repeat: Option<Repeat> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Control {
+    Play
+    Pause
+    Toggle
+    Stop
+    Next
+    Previous
+    /// Microsegundos, relativo.
+    Seek(i64)
+    /// Milisegundos.
+    Position(u64)
+    Volume(u64)
+    Shuffle(bool)
+    Repeat(Repeat)
+}
+
+@derive(Eq, Show)
+pub struct Sink {
+    pub name: str
+    pub label: str
+    pub volume: u64
+    pub max: u64
+    pub muted: bool
+    pub active: bool
+}
+
+@derive(Eq, Show)
+pub struct SinkChange {
+    pub name: str
+    pub volume: Option<u64> = .None
+    pub muted: Option<bool> = .None
+    pub active: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Message {
+    Ping { text: str }
+    Battery(Battery)
+    Find
+    Text(str)
+    Link(str)
+    File(File)
+    Batch { files: u64, bytes: u64 }
+    /// `at` en milisegundos solo al conectar; en un cambio en vivo es 0.
+    Clipboard { text: str, at: u64 }
+    Notice(Notice)
+    NoticeGone(str)
+    NoticesAsk
+    NoticeDismiss(str)
+    NoticeReply { id: str, text: str }
+    NoticeAct { id: str, action: str }
+    Input(Input)
+    InputDone(Input)
+    Keyboard(bool)
+    Players(Vec<str>)
+    Player(Player)
+    PlayersAsk
+    PlayerAsk(str)
+    PlayerDo { player: str, control: Control }
+    Sinks(Vec<Sink>)
+    Sink(SinkChange)
+    SinksAsk
+    SinkSet(SinkChange)
+}
+
+priv const MAX_ID: u64 = 1024
+priv const MAX_LINE: u64 = 512
+priv const MAX_ITEMS: u64 = 64
+
+pub fn Message.kind(m: Message) -> str {
+    match m {
+        .Ping(_) => "kdeconnect.ping",
+        .Battery(_) => "kdeconnect.battery",
+        .Find => "kdeconnect.findmyphone.request",
+        .Text(_) | .Link(_) | .File(_) => "kdeconnect.share.request",
+        .Batch { .. } => "kdeconnect.share.request.update",
+        .Clipboard { at, .. } => if at == 0 { "kdeconnect.clipboard" } else { "kdeconnect.clipboard.connect" },
+        .Notice(_) | .NoticeGone(_) => "kdeconnect.notification",
+        .NoticesAsk | .NoticeDismiss(_) => "kdeconnect.notification.request",
+        .NoticeReply { .. } => "kdeconnect.notification.reply",
+        .NoticeAct { .. } => "kdeconnect.notification.action",
+        .Input(_) => "kdeconnect.mousepad.request",
+        .InputDone(_) => "kdeconnect.mousepad.echo",
+        .Keyboard(_) => "kdeconnect.mousepad.keyboardstate",
+        .Players(_) | .Player(_) => "kdeconnect.mpris",
+        .PlayersAsk | .PlayerAsk(_) | .PlayerDo { .. } => "kdeconnect.mpris.request",
+        .Sinks(_) | .Sink(_) => "kdeconnect.systemvolume",
+        .SinksAsk | .SinkSet(_) => "kdeconnect.systemvolume.request",
+    }
+}
+
+pub fn Message.feature(m: Message) -> Feature {
+    match m {
+        .Ping(_) => .Ping,
+        .Battery(_) => .Battery,
+        .Find => .Find,
+        .Text(_) | .Link(_) => .Text,
+        .File(_) | .Batch { .. } => .Files,
+        .Clipboard { .. } => .Clipboard,
+        .Notice(_) | .NoticeGone(_) | .NoticesAsk | .NoticeDismiss(_) | .NoticeReply { .. } | .NoticeAct { .. } => .Notifications,
+        .Input(_) | .InputDone(_) | .Keyboard(_) => .Input,
+        .Players(_) | .Player(_) | .PlayersAsk | .PlayerAsk(_) | .PlayerDo { .. } => .Media,
+        .Sinks(_) | .Sink(_) | .SinksAsk | .SinkSet(_) => .Volume,
+    }
+}

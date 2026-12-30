@@ -1,0 +1,628 @@
+namespace aesy.core
+
+// Entran bytes, la hora y lo que decide la persona; salen acciones. Quien llama abre los sockets, hace TLS
+// y guarda. Todas las horas son milisegundos.
+
+@derive(Copy, Eq, Show)
+pub struct Now { pub mono: u64, pub wall: u64 }
+
+pub struct Me {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub spki: Vec<u8>
+    pub port: u16
+    pub accepts: Vec<str>
+    pub sends: Vec<str>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Why {
+    Timeout
+    TooLong
+    BadIdentity
+    /// ID-1: el ID no es el mismo en todos los pasos.
+    NotSame
+    /// ID-3: el certificado no es el que se guardó al emparejar.
+    Pin
+    BadPacket
+    TooMany
+    Replaced
+    Silent
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ending { Paired, Rejected, Expired, ClocksDiffer, Lost }
+
+@derive(Eq, Show)
+pub enum Action {
+    Dial { link: u64, host: str, port: u16 }
+    Write { link: u64, bytes: Vec<u8> }
+    /// Empieza TLS. `rest` ya llegó y es del saludo. Con `pinned` vacío se acepta cualquier certificado.
+    Secure { link: u64, server: bool, pinned: Vec<u8>, rest: Vec<u8> }
+    Close { link: u64, why: Why }
+    /// Guardar `Core.save()` antes de seguir con la próxima acción.
+    Save
+    Changed
+    /// Calcular SHA-256 de `input` y devolverlo con `Core.coded`. Acá adentro no hay criptografía.
+    Code { link: u64, seconds: u64, input: Vec<u8> }
+    PairingEnded { id: str, how: Ending }
+    Deliver { id: str, message: Message }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Refusal { Offline, NotPaired, Denied, Unsupported, TooBig }
+
+@derive(Eq, Show)
+pub struct Ask { pub code: str, pub theirs: bool, pub confirmed: bool, pub left: u64 }
+
+@derive(Eq, Show)
+pub struct View {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub paired: bool
+    pub online: bool
+    /// Alguien usó este ID con otro certificado desde la última conexión buena.
+    pub impostor: bool
+    pub allowed: Vec<Feature>
+    pub asking: Option<Ask>
+}
+
+priv const HANDSHAKE_MS: u64 = 5000
+priv const ASK_MS: u64 = 30000
+/// Quien pidió espera 30 s: así la respuesta llega antes de que se arrepienta.
+priv const ANSWER_MS: u64 = 25000
+priv const CLOCK_SLACK_S: u64 = 1800
+priv const RETRY_MS: u64 = 500
+priv const BEAT_MS: u64 = 20000
+/// HyperOS tarda varios segundos en descongelar la app cuando llega un paquete.
+priv const BEAT_GRACE_MS: u64 = 15000
+priv const MAX_GUESTS: u64 = 32
+priv const MAX_GUESTS_PER_HOST: u64 = 4
+priv const MAX_DEVICES: u64 = 64
+priv const MAX_RECENT: u64 = 256
+priv const BEAT: str = "aesy.beat"
+
+@derive(Copy, Eq)
+priv enum Stage { Dialing, Hello, Tls, Inner, Open }
+
+@derive(Copy, Eq)
+priv enum Pairing {
+    Idle
+    Ours { seconds: u64, until: u64, accepted: bool, confirmed: bool }
+    Theirs { seconds: u64, until: u64 }
+}
+
+priv struct Link {
+    no: u64
+    host: str
+    /// Este lado hizo la llamada TCP.
+    ours: bool
+    opened: u64 = 0
+    stage: Stage
+    until: u64
+    peer: Peer
+    rx: std.bytes.Bytes
+    cert: Vec<u8> = []
+    spki: Vec<u8> = []
+    pairing: Pairing = .Idle
+    code: str = ""
+    warned: bool = false
+    beat: u64 = 0
+    answer_by: Option<u64> = .None
+}
+
+pub struct Core {
+    priv me: Me
+    priv devices: Vec<Device>
+    priv links: Vec<Link>
+    priv next: u64
+    priv impostors: Vec<str>
+    priv heard: Recent
+    priv called: Recent
+    priv claimed: Recent
+}
+
+/// LI-3: una tabla corta de quién apareció hace menos de medio segundo.
+priv struct Recent { seen: Vec<(str, u64)> = [] }
+
+/// Llena, rechaza: es preferible perder un anuncio que crecer sin tope.
+priv fn Recent.admit(mut r: Recent, key: str, now: Now) -> bool {
+    r.seen.retain { e => now.mono < e.1 + RETRY_MS }
+    for e in r.seen { if e.0 == key { return false } }
+    if r.seen.len() >= MAX_RECENT { return false }
+    r.seen.push((key.clone(), now.mono))
+    true
+}
+
+pub fn Core.new(move me: Me, move devices: Vec<Device>) -> Core {
+    Core { me, devices, links: [], next: 1, impostors: [], heard: Recent {}, called: Recent {}, claimed: Recent {} }
+}
+
+priv fn Core.link_at(c: Core, no: u64) -> Option<u64> {
+    for i in 0..c.links.len() { if c.links[i].no == no { return .Some(i) } }
+    .None
+}
+
+fn Core.open_at(c: Core, id: str) -> Option<u64> {
+    for i in 0..c.links.len() { if c.links[i].stage == .Open && c.links[i].peer.id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Core.device_at(c: Core, id: str) -> Option<u64> {
+    for i in 0..c.devices.len() { if c.devices[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// La única definición de "emparejado": hay certificado guardado y la sesión usa exactamente ese.
+priv fn Core.paired_at(c: Core, l: Link) -> Option<u64> {
+    if l.stage != .Open { return .None }
+    let i = c.device_at(l.peer.id)?
+    if c.devices[i].cert.is_empty() || c.devices[i].cert != l.cert { return .None }
+    .Some(i)
+}
+
+/// LI-3: cuenta todo lo que todavía no demostró ser un equipo emparejado.
+priv fn Core.has_room(c: Core, host: str) -> bool {
+    let all: u64 = 0
+    let same: u64 = 0
+    for l in c.links {
+        if c.paired_at(l) is .Some(_) { continue }
+        all += 1
+        if l.host == host { same += 1 }
+    }
+    all < MAX_GUESTS && same < MAX_GUESTS_PER_HOST
+}
+
+priv fn Core.add(mut c: Core, now: Now, host: str, stage: Stage, move peer: Peer) -> u64 {
+    let no = c.next
+    c.next += 1
+    c.links.push(Link { no, host: host.clone(), ours: stage == .Dialing, stage, until: now.mono + HANDSHAKE_MS, peer, rx: std.bytes.Bytes.new() })
+    no
+}
+
+priv fn Core.pinned(c: Core, id: str) -> Vec<u8> {
+    if c.device_at(id) is .Some(i) { c.devices[i].cert.clone() } else { [] }
+}
+
+/// NA-2: un anuncio solo sirve para intentar una conexión, y siempre hacia quien lo mandó.
+pub fn Core.announced(mut c: Core, now: Now, host: str, datagram: [u8], mut out: Vec<Action>) {
+    if !c.heard.admit(host, now) { return }
+    let line = if datagram.len > 0 && datagram[datagram.len - 1] == '\n' { datagram[..datagram.len - 1] } else { datagram }
+    let .Some(peer) = parse_identity(line) else { return }
+    let .Some(port) = peer.port else { return }
+    if peer.id == c.me.id || !c.claimed.admit(peer.id, now) || !c.has_room(host) { return }
+    let link = c.add(now, host, .Dialing, move peer)
+    out.push(.Dial { link, host: host.clone(), port })
+}
+
+/// `None` si no se atiende: quien llama cierra el socket sin leer nada.
+pub fn Core.accepted(mut c: Core, now: Now, host: str) -> Option<u64> {
+    if !c.called.admit(host, now) || !c.has_room(host) { return .None }
+    .Some(c.add(now, host, .Hello, Peer { id: "", name: "", kind: "", accepts: [] }))
+}
+
+/// Terminó la conexión TCP de un `Dial`. Quien llama por TCP es el servidor TLS.
+pub fn Core.dialed(mut c: Core, now: Now, link: u64, mut out: Vec<Action>) {
+    let .Some(i) = c.link_at(link) else { return }
+    if c.links[i].stage != .Dialing { return }
+    c.links[i].stage = .Tls
+    let id = c.links[i].peer.id.clone()
+    out.push(.Write { link, bytes: c.hello(now, .Some(id.clone())) })
+    out.push(.Secure { link, server: true, pinned: c.pinned(id), rest: [] })
+}
+
+/// La identidad propia. `target` la dirige a un equipo; sin él lleva el puerto, para anunciar por UDP.
+priv fn identity_packet(me: Me, now: Now, target: Option<str>, listed: bool) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(packet(now.wall, "kdeconnect.identity", .None) { mut w =>
+        w.field_str("deviceId", me.id)
+        w.field_str("deviceName", me.name)
+        w.field_str("deviceType", me.kind)
+        w.field_u64("protocolVersion", VERSION)
+        w.field("incomingCapabilities", me.accepts)
+        w.field("outgoingCapabilities", me.sends)
+        if listed { w.field_u64("tcpPort", me.port.to_u64()) }
+        if target is .Some(id) {
+            w.field_str("targetDeviceId", id)
+            w.field_u64("targetProtocolVersion", VERSION)
+        }
+    })
+}
+
+priv fn Core.hello(c: Core, now: Now, target: Option<str>) -> Vec<u8> { identity_packet(c.me, now, target, false) }
+
+pub fn Core.announcement(c: Core, now: Now) -> Vec<u8> { identity_packet(c.me, now, .None, true) }
+
+priv fn Core.drop(mut c: Core, i: u64, why: Why, mut out: Vec<Action>) {
+    out.push(.Close { link: c.links[i].no, why })
+    c.forget(i, mut out)
+}
+
+priv fn Core.forget(mut c: Core, i: u64, mut out: Vec<Action>) {
+    let gone = c.links.remove(i) ?? return
+    if gone.stage != .Open { return }
+    if gone.pairing != .Idle { out.push(.PairingEnded { id: gone.peer.id.clone(), how: .Lost }) }
+    out.push(.Changed)
+}
+
+/// La conexión se cortó del otro lado o falló. `pin` si TLS rechazó un certificado distinto del guardado.
+pub fn Core.closed(mut c: Core, link: u64, pin: bool, mut out: Vec<Action>) {
+    let .Some(i) = c.link_at(link) else { return }
+    if pin { c.suspect(c.links[i].peer.id.clone(), mut out) }
+    c.forget(i, mut out)
+}
+
+/// ID-3 y NA-1: avisa, pero no toca lo guardado. Cualquiera en la red puede provocarlo.
+priv fn Core.suspect(mut c: Core, id: str, mut out: Vec<Action>) {
+    if c.device_at(id) is .None || c.impostors.contains(id) { return }
+    c.impostors.push(id.clone())
+    out.push(.Changed)
+}
+
+/// Terminó el saludo TLS. `cert` en DER, con su `CN` y su clave pública.
+pub fn Core.secured(mut c: Core, now: Now, link: u64, cert: [u8], cn: [u8], spki: [u8], mut out: Vec<Action>) {
+    let .Some(i) = c.link_at(link) else { return }
+    if c.links[i].stage != .Tls { return }
+    let id = c.links[i].peer.id.clone()
+    if cert.len == 0 || std.bytes.of_str(id).view_of() != cn { c.drop(i, .NotSame, mut out); return }
+    // El shim ya lo comprobó. Se repite porque de esto depende todo lo demás.
+    let pinned = c.pinned(id)
+    if !pinned.is_empty() && pinned.view_of() != cert {
+        c.suspect(id, mut out)
+        c.drop(i, .Pin, mut out)
+        return
+    }
+    c.links[i].stage = .Inner
+    c.links[i].cert = cert.to_vec()
+    c.links[i].spki = spki.to_vec()
+    out.push(.Write { link, bytes: c.hello(now, .None) })
+}
+
+/// Bytes del otro lado: en claro hasta `Secure`, ya descifrados después de `secured`.
+pub fn Core.received(mut c: Core, now: Now, link: u64, bytes: [u8], mut out: Vec<Action>) {
+    let .Some(first) = c.link_at(link) else { return }
+    if c.links[first].stage == .Dialing || c.links[first].stage == .Tls { c.drop(first, .BadPacket, mut out); return }
+    c.links[first].rx.push_bytes(bytes)
+    c.links[first].answer_by = .None
+    c.links[first].beat = now.mono + BEAT_MS
+    while true {
+        // Cada paquete puede cerrar o reemplazar conexiones: el índice se busca de nuevo.
+        let .Some(i) = c.link_at(link) else { return }
+        let max = if c.paired_at(c.links[i]) is .Some(_) { MAX_PACKET } else { MAX_IDENTITY }
+        let line = match take_line(mut c.links[i].rx, max) {
+            .Ok(.Some(found)) => found,
+            .Ok(.None) => return,
+            .Err(_) => { c.drop(i, .TooLong, mut out); return }
+        }
+        match c.links[i].stage {
+            .Hello => { c.greet(now, i, line, mut out); return }
+            .Inner => c.introduce(now, i, line, mut out),
+            .Open => c.handle(now, i, line, mut out),
+            .Dialing | .Tls => return,
+        }
+    }
+}
+
+/// Primera línea de quien llamó por TCP, en claro. Quien atiende es el cliente TLS.
+priv fn Core.greet(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<Action>) {
+    let .Some(peer) = parse_identity(line) else { c.drop(i, .BadIdentity, mut out); return }
+    if peer.id == c.me.id || peer.target_id != .Some(c.me.id.clone()) || peer.target_version != .Some(VERSION) {
+        c.drop(i, .BadIdentity, mut out)
+        return
+    }
+    let rest = std.mem.take(mut c.links[i].rx)
+    let pinned = c.pinned(peer.id)
+    c.links[i].peer = peer
+    c.links[i].stage = .Tls
+    out.push(.Secure { link: c.links[i].no, server: false, pinned, rest: std.bytes.Bytes.into_vec(move rest) })
+}
+
+/// ID-1 e ID-2: la identidad cifrada es la única autenticada, y tiene que ser la misma que se anunció.
+/// `secured` ya la comparó con el `CN`, y `parse_identity` solo acepta la versión 8.
+priv fn Core.introduce(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<Action>) {
+    let .Some(peer) = parse_identity(line) else { c.drop(i, .BadIdentity, mut out); return }
+    if peer.id != c.links[i].peer.id { c.drop(i, .NotSame, mut out); return }
+    // Se pudo emparejar a otro mientras este saludo estaba en curso, cuando todavía no había nada fijado.
+    let pinned = c.pinned(peer.id)
+    if !pinned.is_empty() && pinned != c.links[i].cert {
+        c.suspect(peer.id, mut out)
+        c.drop(i, .Pin, mut out)
+        return
+    }
+    let no = c.links[i].no
+    if c.open_at(peer.id) is .Some(old) {
+        // Sin emparejar no hay certificado fijado: el que llegó primero no se deja reemplazar por otro.
+        if c.links[old].cert != c.links[i].cert { c.drop(i, .NotSame, mut out); return }
+        if c.crossed(old, i, now) {
+            // Por si la vieja está muerta: si no contesta, se corta y se vuelve a llamar.
+            c.links[old].beat = now.mono
+            c.drop(i, .Replaced, mut out)
+            return
+        }
+        c.drop(old, .Replaced, mut out)
+    }
+    let .Some(at) = c.link_at(no) else { return }
+    let id = peer.id.clone()
+    c.links[at].peer = peer
+    c.links[at].stage = .Open
+    c.links[at].opened = now.mono
+    c.links[at].beat = now.mono + BEAT_MS
+    if c.paired_at(c.links[at]) is .Some(d) {
+        c.impostors.retain { x => x != id }
+        if c.devices[d].name != c.links[at].peer.name || c.devices[d].kind != c.links[at].peer.kind {
+            c.devices[d].name = c.links[at].peer.name.clone()
+            c.devices[d].kind = c.links[at].peer.kind.clone()
+            out.push(.Save)
+        }
+    }
+    out.push(.Changed)
+}
+
+/// Los dos se llamaron a la vez. Si cada lado se quedara con la última que vio, podrían cerrar una cada uno
+/// y perder las dos: vale la que llamó el de ID mayor. Pasado ese momento, la nueva reemplaza a la vieja.
+priv fn Core.crossed(c: Core, old: u64, new: u64, now: Now) -> bool {
+    let a = c.links[old]
+    a.ours != c.links[new].ours && now.mono < a.opened + HANDSHAKE_MS && a.ours == (c.me.id > a.peer.id)
+}
+
+priv fn Core.handle(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<Action>) {
+    if line.len == 0 { return }
+    let .Some(root) = parse_json(line, MAX_PACKET) else { c.drop(i, .BadPacket, mut out); return }
+    let .Some(kind) = text(root, "type") else { c.drop(i, .BadPacket, mut out); return }
+    if kind == "kdeconnect.pair" {
+        let .Some(body) = root.get_view("body") else { return }
+        let .Some(wants) = flag(body, "pair") else { return }
+        c.pair_packet(now, i, wants, count(body, "timestamp"), mut out)
+        return
+    }
+    let .Some(d) = c.paired_at(c.links[i]) else {
+        // NA-3: no se mira el contenido. Se le avisa una vez, por si cree que seguimos emparejados.
+        if !c.links[i].warned && c.links[i].pairing == .Idle {
+            c.links[i].warned = true
+            out.push(pair_write(c.links[i].no, now, false, .None))
+        }
+        return
+    }
+    if kind == BEAT {
+        if root.get_view("body") is .Some(body) && yes(body, "ask") { out.push(beat_write(c.links[i].no, now, false)) }
+        return
+    }
+    if !c.me.accepts.contains(kind) { return }
+    let .Some(message) = parse_message(kind, root) else { return }
+    // PE-2: el único lugar donde algo recibido pasa el permiso.
+    if !c.devices[d].allows(message.feature()) { return }
+    out.push(.Deliver { id: c.devices[d].id.clone(), message })
+}
+
+priv fn pair_write(link: u64, now: Now, on: bool, seconds: Option<u64>) -> Action {
+    .Write { link, bytes: std.bytes.Bytes.into_vec(packet(now.wall, "kdeconnect.pair", .None) { mut w =>
+        w.field_bool("pair", on)
+        w.field_opt("timestamp", seconds)
+    }) }
+}
+
+priv fn beat_write(link: u64, now: Now, ask: bool) -> Action {
+    .Write { link, bytes: std.bytes.Bytes.into_vec(packet(now.wall, BEAT, .None) { mut w => w.field_bool("ask", ask) }) }
+}
+
+priv fn Core.pair_packet(mut c: Core, now: Now, i: u64, wants: bool, stamp: Option<u64>, mut out: Vec<Action>) {
+    let no = c.links[i].no
+    if !wants {
+        // NA-4: `paired_at` exige que la sesión use el certificado guardado.
+        if c.paired_at(c.links[i]) is .Some(d) { c.remove_device(d, mut out) }
+        else if c.links[i].pairing != .Idle { c.end_pairing(i, .Rejected, mut out) }
+        return
+    }
+    match c.links[i].pairing {
+        // PA-3: repetir el pedido no cambia nada.
+        .Theirs { .. } => return,
+        .Ours { seconds, until, accepted, confirmed } => {
+            if accepted { return }
+            // Los dos pidieron a la vez: con la marca mayor, los dos muestran el mismo código.
+            let shared = if stamp is .Some(s) && s > seconds && clocks_agree(s, now) { s } else { seconds }
+            let sure = confirmed && shared == seconds
+            c.links[i].pairing = .Ours { seconds: shared, until: if sure { until } else { now.mono + ASK_MS }, accepted: true, confirmed: sure }
+            if sure { c.finish_pairing(i, mut out); return }
+            if shared != seconds { c.ask_code(i, shared, mut out) }
+            out.push(.Changed)
+        }
+        .Idle => {
+            // El otro lado perdió el emparejamiento. Se empieza de cero, como los clientes oficiales.
+            if c.paired_at(c.links[i]) is .Some(d) { c.remove_device(d, mut out) }
+            // PA-2.
+            let .Some(seconds) = stamp else { out.push(pair_write(no, now, false, .None)); return }
+            if !clocks_agree(seconds, now) {
+                out.push(pair_write(no, now, false, .None))
+                out.push(.PairingEnded { id: c.links[i].peer.id.clone(), how: .ClocksDiffer })
+                return
+            }
+            c.links[i].pairing = .Theirs { seconds, until: now.mono + ANSWER_MS }
+            c.ask_code(i, seconds, mut out)
+            out.push(.Changed)
+        }
+    }
+}
+
+priv fn clocks_agree(seconds: u64, now: Now) -> bool {
+    let ours = now.wall / 1000
+    if seconds > ours { seconds - ours <= CLOCK_SLACK_S } else { ours - seconds <= CLOCK_SLACK_S }
+}
+
+/// PA-1.
+priv fn Core.ask_code(mut c: Core, i: u64, seconds: u64, mut out: Vec<Action>) {
+    c.links[i].code = ""
+    out.push(.Code { link: c.links[i].no, seconds, input: std.bytes.Bytes.into_vec(verification_input(c.me.spki, c.links[i].spki, seconds)) })
+}
+
+/// Una respuesta atrasada no vale: el código tiene que ser el de este certificado y esta marca de tiempo.
+pub fn Core.coded(mut c: Core, link: u64, seconds: u64, digest: [u8], mut out: Vec<Action>) {
+    let .Some(i) = c.link_at(link) else { return }
+    let asked = match c.links[i].pairing { .Idle => return, .Ours { seconds, .. } | .Theirs { seconds, .. } => seconds }
+    if digest.len != 32 || seconds != asked { return }
+    c.links[i].code = std.enc.hex_str_in(digest[..4], .Upper)
+    out.push(.Changed)
+}
+
+priv fn Core.end_pairing(mut c: Core, i: u64, how: Ending, mut out: Vec<Action>) {
+    c.links[i].pairing = .Idle
+    c.links[i].code = ""
+    out.push(.PairingEnded { id: c.links[i].peer.id.clone(), how })
+    out.push(.Changed)
+}
+
+priv fn Core.finish_pairing(mut c: Core, i: u64, mut out: Vec<Action>) {
+    c.devices.push(Device {
+        id: c.links[i].peer.id.clone()
+        name: c.links[i].peer.name.clone()
+        kind: c.links[i].peer.kind.clone()
+        cert: c.links[i].cert.clone()
+        allowed: DEFAULT_ALLOWED
+    })
+    out.push(.Save)
+    c.end_pairing(i, .Paired, mut out)
+}
+
+priv fn Core.remove_device(mut c: Core, d: u64, mut out: Vec<Action>) {
+    let gone = c.devices.remove(d) ?? return
+    c.impostors.retain { x => x != gone.id }
+    out.push(.Save)
+    out.push(.Changed)
+}
+
+/// La persona pide emparejar. Falso si no se puede ahora.
+pub fn Core.pair(mut c: Core, now: Now, id: str, mut out: Vec<Action>) -> bool {
+    let .Some(i) = c.open_at(id) else { return false }
+    if c.device_at(id) is .Some(_) || c.links[i].pairing != .Idle || c.devices.len() >= MAX_DEVICES { return false }
+    let seconds = now.wall / 1000
+    c.links[i].pairing = .Ours { seconds, until: now.mono + ASK_MS, accepted: false, confirmed: false }
+    out.push(pair_write(c.links[i].no, now, true, .Some(seconds)))
+    c.ask_code(i, seconds, mut out)
+    out.push(.Changed)
+    true
+}
+
+/// PA-1: la persona de este lado comparó el código. Sin un código a la vista no hay nada que confirmar.
+pub fn Core.confirm(mut c: Core, now: Now, id: str, code: str, mut out: Vec<Action>) -> bool {
+    let .Some(i) = c.open_at(id) else { return false }
+    if c.links[i].code.is_empty() || c.links[i].code != code || c.devices.len() >= MAX_DEVICES { return false }
+    match c.links[i].pairing {
+        .Idle => return false,
+        .Ours { accepted: true, .. } => c.finish_pairing(i, mut out),
+        .Ours { seconds, until, .. } => {
+            c.links[i].pairing = .Ours { seconds, until, accepted: false, confirmed: true }
+            out.push(.Changed)
+        }
+        .Theirs { .. } => {
+            let no = c.links[i].no
+            c.finish_pairing(i, mut out)
+            out.push(pair_write(no, now, true, .None))
+        }
+    }
+    true
+}
+
+/// La persona rechaza, cancela o desempareja.
+pub fn Core.reject(mut c: Core, now: Now, id: str, mut out: Vec<Action>) -> bool {
+    let open = c.open_at(id)
+    if open is .Some(i) && c.links[i].pairing != .Idle {
+        out.push(pair_write(c.links[i].no, now, false, .None))
+        c.end_pairing(i, .Rejected, mut out)
+        return true
+    }
+    let .Some(d) = c.device_at(id) else { return false }
+    if open is .Some(i) && c.paired_at(c.links[i]) is .Some(_) { out.push(pair_write(c.links[i].no, now, false, .None)) }
+    c.remove_device(d, mut out)
+    true
+}
+
+pub fn Core.allow(mut c: Core, id: str, feature: Feature, on: bool, mut out: Vec<Action>) -> bool {
+    let .Some(d) = c.device_at(id) else { return false }
+    c.devices[d].allow(feature, on)
+    out.push(.Save)
+    out.push(.Changed)
+    true
+}
+
+/// PE-2: el único lugar por donde sale un mensaje.
+pub fn Core.send(mut c: Core, now: Now, id: str, message: Message, mut out: Vec<Action>) -> Result<(), Refusal> {
+    let .Some(i) = c.open_at(id) else { return .Err(if c.device_at(id) is .Some(_) { .Offline } else { .NotPaired }) }
+    let .Some(d) = c.paired_at(c.links[i]) else { return .Err(.NotPaired) }
+    if !c.devices[d].allows(message.feature()) { return .Err(.Denied) }
+    if !c.links[i].peer.accepts.contains(message.kind()) { return .Err(.Unsupported) }
+    let bytes = std.bytes.Bytes.into_vec(message.encode(now.wall))
+    if bytes.len() > MAX_PACKET { return .Err(.TooBig) }
+    out.push(.Write { link: c.links[i].no, bytes })
+    .Ok(())
+}
+
+/// El certificado y la dirección para abrir un canal de archivos con un equipo conectado (AR-4).
+pub fn Core.channel(c: Core, id: str) -> Option<(Vec<u8>, str)> {
+    let i = c.open_at(id)?
+    let d = c.paired_at(c.links[i])?
+    .Some((c.devices[d].cert.clone(), c.links[i].host.clone()))
+}
+
+pub fn Core.tick(mut c: Core, now: Now, mut out: Vec<Action>) {
+    let nos = [l.no for l in c.links]
+    for no in nos {
+        let .Some(i) = c.link_at(no) else { continue }
+        if c.links[i].stage != .Open {
+            if now.mono >= c.links[i].until { c.drop(i, .Timeout, mut out) }
+            continue
+        }
+        let late = match c.links[i].pairing { .Idle => false, .Ours { until, .. } | .Theirs { until, .. } => now.mono >= until }
+        if late {
+            out.push(pair_write(no, now, false, .None))
+            c.end_pairing(i, .Expired, mut out)
+        }
+        if c.links[i].answer_by is .Some(by) {
+            if now.mono >= by { c.drop(i, .Silent, mut out) }
+        } else if c.beats(c.links[i]) && now.mono >= c.links[i].beat {
+            c.links[i].answer_by = .Some(now.mono + BEAT_GRACE_MS)
+            out.push(beat_write(no, now, true))
+        }
+    }
+}
+
+/// Lo inicia siempre la PC: un paquete entrante descongela la app de Android, uno que nace en ella no.
+priv fn Core.beats(c: Core, l: Link) -> bool {
+    c.me.kind != "phone" && c.me.kind != "tablet" && l.peer.accepts.contains(BEAT) && c.paired_at(l) is .Some(_)
+}
+
+/// Cuántos milisegundos faltan para el próximo `tick` necesario.
+pub fn Core.next_tick(c: Core, now: Now) -> Option<u64> {
+    let first: Option<u64> = .None
+    for l in c.links {
+        let at: Option<u64> = if l.stage != .Open { .Some(l.until) }
+            else if l.answer_by is .Some(by) { .Some(by) }
+            else if c.beats(l) { .Some(l.beat) }
+            else { .None }
+        let asked: Option<u64> = match l.pairing { .Idle => .None, .Ours { until, .. } | .Theirs { until, .. } => .Some(until) }
+        for candidate in [first, at, asked] {
+            if candidate is .Some(n) { first = .Some(std.num.min(n, first ?? n)) }
+        }
+    }
+    let at = first?
+    .Some(if at > now.mono { at - now.mono } else { 0 })
+}
+
+pub fn Core.views(c: Core, now: Now) -> Vec<View> {
+    let out: Vec<View> = []
+    for d in c.devices {
+        let online = c.open_at(d.id) is .Some(i) && c.paired_at(c.links[i]) is .Some(_)
+        out.push(View { id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), paired: true, online, impostor: c.impostors.contains(d.id), allowed: d.features(), asking: .None })
+    }
+    for l in c.links {
+        if l.stage != .Open || c.paired_at(l) is .Some(_) { continue }
+        let asking: Option<Ask> = match l.pairing {
+            .Idle => .None,
+            .Ours { until, confirmed, .. } => .Some(Ask { code: l.code.clone(), theirs: false, confirmed, left: std.num.max(until, now.mono) - now.mono }),
+            .Theirs { until, .. } => .Some(Ask { code: l.code.clone(), theirs: true, confirmed: false, left: std.num.max(until, now.mono) - now.mono }),
+        }
+        out.push(View { id: l.peer.id.clone(), name: l.peer.name.clone(), kind: l.peer.kind.clone(), paired: false, online: true, impostor: false, allowed: [], asking })
+    }
+    out
+}
+
+pub fn Core.save(c: Core) -> str { encode_devices(c.devices) }

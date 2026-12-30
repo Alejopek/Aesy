@@ -1,0 +1,156 @@
+namespace aesy.core
+
+pub const VERSION: u64 = 8
+pub const MAX_IDENTITY: u64 = 8192
+pub const MAX_PACKET: u64 = 1048576
+priv const MAX_DEPTH: u64 = 16
+priv const MAX_CAPABILITIES: u64 = 256
+
+@derive(Eq, Show)
+pub struct Peer {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub accepts: Vec<str>
+    pub port: Option<u16> = .None
+    pub target_id: Option<str> = .None
+    pub target_version: Option<u64> = .None
+}
+
+pub fn valid_id(id: str) -> bool {
+    if id.len() < 32 || id.len() > 38 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// LI-1: cuenta el anidamiento sin reservar memoria. La biblioteca de Blood admite 128 niveles.
+priv fn shallow(line: [u8]) -> bool {
+    let depth: u64 = 0
+    let text = false
+    let escaped = false
+    for c in line {
+        if escaped { escaped = false; continue }
+        if text {
+            if c == '\\' { escaped = true } else if c == '"' { text = false }
+            continue
+        }
+        if c == '"' { text = true }
+        if c == '{' || c == '[' {
+            depth += 1
+            if depth > MAX_DEPTH { return false }
+        }
+        if (c == '}' || c == ']') && depth > 0 { depth -= 1 }
+    }
+    true
+}
+
+/// LI-1: todo JSON que viene de afuera entra por acá.
+pub fn parse_json(bytes: [u8], max: u64) -> Option<std.json.Value> {
+    if bytes.len > max || !shallow(bytes) { return .None }
+    (try std.json.Value.parse_bytes(bytes)).ok()
+}
+
+/// PA-4: el texto viene de la red y termina a la vista en una línea. Sin controles, sin marcas que
+/// inviertan el sentido y corto.
+pub fn clean_line(raw: str, max: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in raw.chars() {
+        if count == max { break }
+        if c < 0x20 || (c >= 0x7f && c < 0xa0) { continue }
+        if c == 0x061c || c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { continue }
+        std.text.push_scalar(mut out, c)
+        count += 1
+    }
+    out
+}
+
+priv fn capabilities(body: std.json.Value, key: str) -> Option<Vec<str>> {
+    let .Some(list) = body.get_view(key) else { return .Some([]) }
+    if !list.is_array() || list.len() > MAX_CAPABILITIES { return .None }
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(list.at_view(i)?.as_str()?) }
+    .Some(out)
+}
+
+priv fn device_kind(body: std.json.Value) -> str {
+    let kind = body.get_view("deviceType") ?? return "desktop"
+    for known in ["desktop", "laptop", "phone", "tablet", "tv"] {
+        if kind.as_str_view() == .Some(known) { return known.clone() }
+    }
+    "desktop"
+}
+
+/// Fuera de `from..=1764` no hay un KDE Connect: así un paquete no sirve para tocar otros servicios.
+priv fn listed_port(o: std.json.Value, key: str, from: u64) -> Option<u16> {
+    let port = o.get_view(key)?.as_u64()?
+    if port < from || port > 1764 { return .None }
+    .Some(port.to_u16())
+}
+
+/// ID-2: versión 8 exacta. Aceptar una menor permitiría bajar a un saludo sin identidad cifrada.
+pub fn parse_identity(line: [u8]) -> Option<Peer> {
+    let root = parse_json(line, MAX_IDENTITY)?
+    if root.get_view("type")?.as_str_view()? != "kdeconnect.identity" { return .None }
+    let body = root.get_view("body")?
+    let id = body.get_view("deviceId")?.as_str()?
+    if !valid_id(id) || body.get_view("protocolVersion")?.as_u64()? != VERSION { return .None }
+    let _ = capabilities(body, "outgoingCapabilities")?
+    let name = clean_line(body.get_view("deviceName")?.as_str_view()?, 32)
+    // Los clientes oficiales también lo rechazan: en la lista no se vería quién es.
+    if name.is_empty() { return .None }
+    .Some(Peer {
+        id
+        name
+        kind: device_kind(body)
+        accepts: capabilities(body, "incomingCapabilities")?
+        port: listed_port(body, "tcpPort", 1716)
+        target_id: match body.get_view("targetDeviceId") { .Some(v) => v.as_str(), .None => .None }
+        // La app de Android manda este número como texto.
+        target_version: match body.get_view("targetProtocolVersion") {
+            .Some(v) if v.as_str_view() == .Some("8") => .Some(VERSION),
+            .Some(v) => v.as_u64(),
+            .None => .None,
+        }
+    })
+}
+
+/// Primero la clave mayor, como hacen los clientes oficiales, y al final la marca de tiempo en texto.
+pub fn verification_input(a: [u8], b: [u8], seconds: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let a_first = std.bytes.cmp(a, b) is .Greater
+    out.push_bytes(if a_first { a } else { b })
+    out.push_bytes(if a_first { b } else { a })
+    out.push_u64(seconds)
+    out
+}
+
+/// Saca la primera línea completa de `rx`, sin el salto. `Err` si se pasa de `max` sin terminar.
+pub fn take_line(mut rx: std.bytes.Bytes, max: u64) -> Result<Option<Vec<u8>>, ()> {
+    let end = std.bytes.find_byte(rx, 0, rx.len(), '\n')
+    if end > max { return .Err(()) }
+    if end == rx.len() { return .Ok(.None) }
+    let line = rx.view_range(0, end).to_vec()
+    rx.consume(end + 1)
+    .Ok(.Some(move line))
+}
+
+/// `{"id":…,"type":…,"body":{…}}` y el salto. `body` agrega los campos.
+priv fn packet(wall: u64, kind: str, extra: Option<Payload>, body: (mut std.json.Writer) -> ()) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("id", wall)
+    w.field_str("type", kind)
+    w.field_object("body", body)
+    if extra is .Some(p) {
+        w.field_i64("payloadSize", if p.size is .Some(n) { n.to_i64() } else { -1 })
+        w.field_object("payloadTransferInfo") { mut o => o.field_u64("port", p.port.to_u64()) }
+    }
+    w.end_object()
+    w.newline()
+    w.finish_bytes()
+}

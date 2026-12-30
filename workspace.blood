@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["native/tls", "spikes/a-tls"]
+    members: ["core", "theme", "native/tls", "spikes/a-tls"]
 }

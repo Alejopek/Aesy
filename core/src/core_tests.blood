@@ -1,0 +1,524 @@
+namespace aesy.core
+
+const PC: str = "0123456789abcdef0123456789abcdef"
+const PHONE: str = "ffffffffffffffffffffffffffffffff"
+const OTHER: str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+const HOST: str = "10.0.0.2"
+const GOOD: [u8; 4] = [1, 2, 3, 4]
+const BAD: [u8; 4] = [9, 9, 9, 9]
+const DIGEST: [u8; 32] = [0xab; 32]
+const CODE: str = "ABABABAB"
+const EPOCH: u64 = 1_800_000_000
+
+fn at(ms: u64) -> Now { Now { mono: ms, wall: EPOCH * 1000 + ms } }
+
+fn all_kinds() -> Vec<str> {
+    ["kdeconnect.$k" for k in ["battery", "ping", "findmyphone.request", "share.request", "clipboard", "notification", "mousepad.request", "mpris.request", "systemvolume.request"]]
+}
+
+fn fresh() -> Core {
+    let accepts = all_kinds()
+    accepts.push("aesy.beat")
+    Core.new(Me { id: PC, name: "PC", kind: "desktop", spki: [7], port: 1716, accepts, sends: [] }, [])
+}
+
+fn identity(id: str, name: str) -> Vec<u8> { identity_with(id, name, "") }
+
+fn identity_with(id: str, name: str, more: str) -> Vec<u8> {
+    std.bytes.of_str("{\"id\":1,\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$id\",\"deviceName\":\"$name\",\"deviceType\":\"phone\",\"protocolVersion\":8,\"tcpPort\":1716,\"targetDeviceId\":\"$PC\",\"targetProtocolVersion\":8,\"incomingCapabilities\":[\"kdeconnect.ping\",\"aesy.beat\",\"kdeconnect.share.request\"]$more}}\n")
+}
+
+fn say(kind: str, body: str) -> Vec<u8> { std.bytes.of_str("{\"id\":1,\"type\":\"$kind\",\"body\":$body}\n") }
+
+fn has_close(out: [Action], why: Why) -> bool {
+    for a in out { if a is .Close { why: w, .. } && w == why { return true } }
+    false
+}
+
+fn wrote(out: [Action], part: str) -> bool {
+    for a in out { if a is .Write { bytes, .. } && std.text.from_utf8_lossy(bytes).contains(part) { return true } }
+    false
+}
+
+fn delivered(out: [Action]) -> u64 {
+    let n: u64 = 0
+    for a in out { if a is .Deliver { .. } { n += 1 } }
+    n
+}
+
+fn view(c: Core, id: str) -> Option<View> {
+    for v in c.views(at(0)) { if v.id == id { return .Some(v.clone()) } }
+    .None
+}
+
+fn paired(c: Core, id: str) -> bool { view(c, id) is .Some(v) && v.paired }
+
+/// Una sesión entrante completa hasta quedar abierta.
+fn enter(mut c: Core, now: Now, id: str, cert: [u8]) -> u64 {
+    let out: Vec<Action> = []
+    let link = c.accepted(now, HOST) ?? 0
+    c.received(now, link, identity(id, "Redmi"), mut out)
+    c.secured(now, link, cert, std.bytes.of_str(id), [8], mut out)
+    c.received(now, link, identity(id, "Redmi"), mut out)
+    link
+}
+
+/// Lo mismo, y emparejado desde la PC.
+fn known() -> (Core, u64) {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(1), PHONE, mut out)
+    coded(mut c, DIGEST, mut out)
+    let _ = c.confirm(at(2), PHONE, CODE, mut out)
+    c.received(at(3), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out)
+    (c, link)
+}
+
+test "PA-1: hacen falta el otro lado y la persona de este" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    assert c.pair(at(1), PHONE, mut out)
+    assert wrote(out, "\"timestamp\":$EPOCH")
+    c.received(at(2), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out)
+    assert !paired(c, PHONE)
+    // Sin código calculado, o con otro, no se confirma nada.
+    assert !c.confirm(at(3), PHONE, "", mut out)
+    coded(mut c, DIGEST, mut out)
+    assert !c.confirm(at(3), PHONE, "00000000", mut out)
+    assert !out.contains(.Save)
+    assert c.confirm(at(3), PHONE, CODE, mut out)
+    assert paired(c, PHONE) && out.contains(.Save) && out.contains(.PairingEnded { id: PHONE, how: .Paired })
+}
+
+test "PA-1: un pedido ajeno espera a la persona y responde recién ahí" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    c.received(at(1), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$EPOCH}"), mut out)
+    assert !paired(c, PHONE) && !wrote(out, "\"pair\"")
+    coded(mut c, DIGEST, mut out)
+    assert c.confirm(at(2), PHONE, CODE, mut out)
+    assert paired(c, PHONE) && wrote(out, "\"pair\":true")
+}
+
+test "PA-1 CVE-2025-32898: el código depende de la marca de tiempo del pedido" {
+    let inputs: Vec<Vec<u8>> = []
+    for seconds in [EPOCH, EPOCH + 1] {
+        let c = fresh()
+        let link = enter(mut c, at(0), PHONE, GOOD)
+        let out: Vec<Action> = []
+        c.received(at(1), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$seconds}"), mut out)
+        for a in out { if a is .Code { input, .. } { inputs.push(input.clone()) } }
+    }
+    assert inputs.len() == 2 && inputs[0] != inputs[1]
+}
+
+test "PA-2 CVE-2025-32898: marca ausente, vieja o futura se rechaza" {
+    for body in ["{\"pair\":true}", "{\"pair\":true,\"timestamp\":\"$EPOCH\"}", "{\"pair\":true,\"timestamp\":-1}", "{\"pair\":true,\"timestamp\":${EPOCH - 1801}}", "{\"pair\":true,\"timestamp\":${EPOCH + 1801}}"] {
+        let c = fresh()
+        let link = enter(mut c, at(0), PHONE, GOOD)
+        let out: Vec<Action> = []
+        c.received(at(0), link, say("kdeconnect.pair", body), mut out)
+        assert wrote(out, "\"pair\":false")
+        assert view(c, PHONE) is .Some(v) && v.asking is .None
+        coded(mut c, DIGEST, mut out)
+        assert !c.confirm(at(1), PHONE, CODE, mut out)
+    }
+}
+
+test "PA-2: los pedidos vencen, y aceptar tarde no empareja" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(0), PHONE, mut out)
+    coded(mut c, DIGEST, mut out)
+    let _ = c.confirm(at(1), PHONE, CODE, mut out)
+    c.tick(at(29_999), mut out)
+    assert !out.contains(.PairingEnded { id: PHONE, how: .Expired })
+    c.tick(at(30_000), mut out)
+    assert out.contains(.PairingEnded { id: PHONE, how: .Expired })
+    // Llega sin marca: es un "sí" atrasado, no un pedido nuevo.
+    c.received(at(30_001), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out)
+    assert !paired(c, PHONE)
+    c.received(at(30_002), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$EPOCH}"), mut out)
+    c.tick(at(55_002), mut out)
+    coded(mut c, DIGEST, mut out)
+    assert !c.confirm(at(55_003), PHONE, CODE, mut out)
+}
+
+test "PA-3: repetir el pedido no renueva el plazo ni cambia el código" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    c.received(at(0), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$EPOCH}"), mut out)
+    c.received(at(20_000), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":${EPOCH + 9}}"), mut out)
+    let codes: u64 = 0
+    for a in out { if a is .Code { .. } { codes += 1 } }
+    assert codes == 1
+    c.tick(at(25_000), mut out)
+    assert out.contains(.PairingEnded { id: PHONE, how: .Expired })
+}
+
+test "ID-1 CVE-2025-66270: el ID tiene que ser el mismo en claro, en el certificado y cifrado" {
+    for (cn, inner) in [(OTHER, PHONE), (PHONE, OTHER), ("", PHONE)] {
+        let c = fresh()
+        let out: Vec<Action> = []
+        let link = c.accepted(at(0), HOST) ?? 0
+        c.received(at(0), link, identity(PHONE, "Redmi"), mut out)
+        c.secured(at(0), link, GOOD, std.bytes.of_str(cn), [8], mut out)
+        c.received(at(0), link, identity(inner, "Redmi"), mut out)
+        assert has_close(out, .NotSame)
+        assert c.views(at(0)).is_empty()
+    }
+}
+
+test "ID-1: quien llama tiene que buscar a este equipo, y no puede ser él mismo" {
+    for (id, line) in [(PC, identity(PC, "x")), (PHONE, std.bytes.of_str(std.text.from_utf8_lossy(identity(PHONE, "x")).replace("\"targetDeviceId\":\"$PC\"", "\"targetDeviceId\":\"$OTHER\""))), (PHONE, std.bytes.of_str(std.text.from_utf8_lossy(identity(PHONE, "x")).replace("\"targetProtocolVersion\":8", "\"targetProtocolVersion\":7")))] {
+        let c = fresh()
+        let out: Vec<Action> = []
+        let link = c.accepted(at(0), HOST) ?? 0
+        c.received(at(0), link, line, mut out)
+        assert has_close(out, .BadIdentity)
+    }
+}
+
+test "ID-3: un certificado distinto se corta, avisa y no toca lo guardado" {
+    let (c, _) = known()
+    let before = c.save()
+    let out: Vec<Action> = []
+    let link = c.accepted(at(1000), HOST) ?? 0
+    c.received(at(1000), link, identity(PHONE, "Ladrón"), mut out)
+    assert out[0] is .Secure { pinned, .. } && pinned.view_of() == GOOD
+    // Aunque el shim fallara y lo dejara pasar.
+    c.secured(at(1000), link, BAD, std.bytes.of_str(PHONE), [8], mut out)
+    assert has_close(out, .Pin)
+    assert c.save() == before
+    let .Some(v) = view(c, PHONE) else { assert false; return }
+    assert v.paired && v.online && v.impostor && v.name == "Redmi"
+    // La próxima conexión buena apaga el aviso.
+    let _ = enter(mut c, at(2000), PHONE, GOOD)
+    assert view(c, PHONE) is .Some(w) && !w.impostor
+}
+
+test "NA-1 NA-4 CVE-2025-32899: nada sin autenticar desempareja" {
+    let (c, _) = known()
+    let before = c.save()
+    let out: Vec<Action> = []
+    let n: u64 = 0
+    for bad in ["", "{}", "{\"type\":\"kdeconnect.pair\",\"body\":{\"pair\":false}}", "{\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$PHONE\"}}", "{\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$PHONE\",\"deviceName\":\"x\",\"protocolVersion\":7,\"tcpPort\":1716}}"] {
+        n += 1
+        c.announced(at(1000 * n), "10.0.0.9", std.bytes.of_str(bad), mut out)
+        let link = c.accepted(at(1000 * n), "10.0.0.9") ?? 0
+        c.received(at(1000 * n), link, std.bytes.of_str("$bad\n"), mut out)
+    }
+    // Un extraño con el mismo ID y otro certificado, ya dentro de TLS, tampoco.
+    let link = c.accepted(at(9000), "10.0.0.9") ?? 0
+    c.received(at(9000), link, identity(PHONE, "x"), mut out)
+    c.secured(at(9000), link, BAD, std.bytes.of_str(PHONE), [8], mut out)
+    c.received(at(9000), link, say("kdeconnect.pair", "{\"pair\":false}"), mut out)
+    assert !out.contains(.Save) && c.save() == before && paired(c, PHONE)
+}
+
+test "NA-2 CVE-2025-32900: un anuncio no cambia el nombre de un equipo emparejado" {
+    let (c, _) = known()
+    // Pasada la ventana de llamadas cruzadas, la conexión nueva reemplaza a la vieja.
+    let out: Vec<Action> = []
+    c.announced(at(6000), "10.0.0.9", identity(PHONE, "Otro nombre"), mut out)
+    assert out == [Action.Dial { link: 2, host: "10.0.0.9", port: 1716 }]
+    c.dialed(at(6000), 2, mut out)
+    assert wrote(out, "\"targetDeviceId\":\"$PHONE\"")
+    assert view(c, PHONE) is .Some(v) && v.name == "Redmi"
+    // El nombre nuevo recién vale cuando llega cifrado con el certificado fijado.
+    c.secured(at(6000), 2, GOOD, std.bytes.of_str(PHONE), [8], mut out)
+    c.received(at(6000), 2, identity(PHONE, "Otro nombre"), mut out)
+    assert view(c, PHONE) is .Some(w) && w.name == "Otro nombre"
+    assert out.contains(.Save) && has_close(out, .Replaced)
+}
+
+test "NA-3: de un desconocido solo se escucha el emparejamiento" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    for _ in 0..3 { c.received(at(1), link, say("kdeconnect.ping", "{}"), mut out) }
+    assert delivered(out) == 0
+    assert out.len() == 1 && wrote(out, "\"pair\":false")
+    assert c.send(at(1), PHONE, .Ping { text: "" }, mut out) == .Err(.NotPaired)
+}
+
+test "NA-4: con el certificado fijado sí desempareja, y volver exige confirmar" {
+    let (c, link) = known()
+    let out: Vec<Action> = []
+    c.received(at(10), link, say("kdeconnect.pair", "{\"pair\":false}"), mut out)
+    assert !paired(c, PHONE) && out.contains(.Save)
+    c.received(at(11), link, say("kdeconnect.ping", "{}"), mut out)
+    assert delivered(out) == 0
+}
+
+test "el otro lado perdió el emparejamiento: se empieza de cero" {
+    let (c, link) = known()
+    let out: Vec<Action> = []
+    c.received(at(10), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$EPOCH}"), mut out)
+    assert !paired(c, PHONE)
+    assert view(c, PHONE) is .Some(v) && v.asking is .Some(_)
+}
+
+test "PE-1 PE-2: lo apagado no entra ni sale" {
+    let (c, link) = known()
+    let out: Vec<Action> = []
+    let file = Message.File(File { name: "a", payload: .None })
+    c.received(at(10), link, say("kdeconnect.mousepad.request", "{\"dx\":5}"), mut out)
+    c.received(at(10), link, say("kdeconnect.share.request", "{\"filename\":\"a\"}"), mut out)
+    c.received(at(10), link, say("kdeconnect.clipboard", "{\"content\":\"a\"}"), mut out)
+    assert out.is_empty()
+    assert c.send(at(10), PHONE, file, mut out) == .Err(.Denied)
+    c.received(at(10), link, say("kdeconnect.ping", "{}"), mut out)
+    assert delivered(out) == 1
+    assert c.allow(PHONE, .Files, true, mut out) && c.allow(PHONE, .Ping, false, mut out)
+    c.received(at(10), link, say("kdeconnect.ping", "{}"), mut out)
+    c.received(at(10), link, say("kdeconnect.share.request", "{\"filename\":\"a\"}"), mut out)
+    assert delivered(out) == 2
+    assert c.send(at(10), PHONE, file, mut out) == .Ok(())
+    // El otro lado no dijo que lo entiende.
+    assert c.send(at(10), PHONE, .Battery(Battery { percent: .Some(1), charging: false }), mut out) == .Err(.Unsupported)
+}
+
+test "PE-2: un tipo que este equipo no anunció no entra aunque sea válido" {
+    let (c, link) = known()
+    let out: Vec<Action> = []
+    c.received(at(10), link, say("kdeconnect.mousepad.keyboardstate", "{\"state\":true}"), mut out)
+    c.received(at(10), link, say("kdeconnect.notification.request", "{\"request\":true}"), mut out)
+    assert out.is_empty()
+}
+
+test "LI-1: una línea sin fin corta antes a un desconocido que a un emparejado" {
+    let chunk = Vec.filled<u8>(MAX_IDENTITY + 1, 'a')
+    let c = fresh()
+    let out: Vec<Action> = []
+    let raw = c.accepted(at(0), HOST) ?? 0
+    c.received(at(0), raw, chunk, mut out)
+    assert has_close(out, .TooLong)
+    let guest = enter(mut c, at(1000), PHONE, GOOD)
+    out.clear()
+    c.received(at(1000), guest, chunk, mut out)
+    assert has_close(out, .TooLong)
+
+    let (d, link) = known()
+    out.clear()
+    d.received(at(10), link, chunk, mut out)
+    assert out.is_empty()
+    d.received(at(10), link, Vec.filled<u8>(MAX_PACKET, 'a'), mut out)
+    assert has_close(out, .TooLong)
+}
+
+test "LI-1: la identidad respeta tamaño, profundidad y cantidad justo en el límite" {
+    let base = identity(PHONE, "x")
+    let line = base[..base.len() - 1].to_vec()
+    while line.len() < MAX_IDENTITY { line.push(' ') }
+    assert parse_identity(line) is .Some(_)
+    line.push(' ')
+    assert parse_identity(line) is .None
+    assert shallow(b"[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]")
+    assert !shallow(b"[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]")
+    assert shallow(b"[\"[[[[[[[[[[[[[[[[[[[[\\\"[[[[\", {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]")
+}
+
+test "LI-2: un saludo a medias vence a los 5 segundos" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    let _ = c.accepted(at(0), HOST)
+    assert c.next_tick(at(0)) == .Some(5000)
+    c.tick(at(4999), mut out)
+    assert out.is_empty()
+    c.tick(at(5000), mut out)
+    assert out == [Action.Close { link: 1, why: .Timeout }]
+    assert c.next_tick(at(5000)) is .None
+}
+
+test "LI-3: medio segundo entre intentos y un tope de desconocidos" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    assert c.accepted(at(0), HOST) is .Some(_)
+    assert c.accepted(at(499), HOST) is .None
+    for n in 1..4u64 { assert c.accepted(at(500 * n), HOST) is .Some(_) }
+    // La quinta del mismo equipo no entra aunque espere.
+    assert c.accepted(at(2000), HOST) is .None
+    for n in 0..28u64 { assert c.accepted(at(2000), "10.1.0.$n") is .Some(_) }
+    assert c.accepted(at(2000), "10.2.0.1") is .None
+    c.announced(at(2000), "10.3.0.1", identity(PHONE, "x"), mut out)
+    assert out.is_empty()
+}
+
+test "LI-3: el mismo ID desde muchas direcciones abre una sola conexión" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    for n in 0..20u64 { c.announced(at(n), "10.1.0.$n", identity(PHONE, "x"), mut out) }
+    assert out.len() == 1
+}
+
+test "un anuncio propio, con otro puerto o sin puerto no abre nada" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    let line = std.text.from_utf8_lossy(identity(PHONE, "x"))
+    c.announced(at(0), HOST, identity(PC, "x"), mut out)
+    c.announced(at(1000), HOST, std.bytes.of_str(line.replace("1716", "22")), mut out)
+    c.announced(at(2000), HOST, std.bytes.of_str(line.replace("\"tcpPort\":1716,", "")), mut out)
+    assert out.is_empty()
+}
+
+test "un desconocido no desplaza a otro con el mismo ID y distinto certificado" {
+    let c = fresh()
+    let first = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let link = c.accepted(at(1000), HOST) ?? 0
+    c.received(at(1000), link, identity(PHONE, "x"), mut out)
+    c.secured(at(1000), link, BAD, std.bytes.of_str(PHONE), [8], mut out)
+    c.received(at(1000), link, identity(PHONE, "x"), mut out)
+    assert has_close(out, .NotSame)
+    c.received(at(1001), first, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$EPOCH}"), mut out)
+    assert view(c, PHONE) is .Some(v) && v.asking is .Some(_)
+}
+
+test "el latido lo pide la PC, y el silencio corta a los 15 segundos" {
+    let (c, link) = known()
+    let out: Vec<Action> = []
+    c.tick(at(20_003), mut out)
+    assert wrote(out, "\"ask\":true")
+    c.received(at(30_000), link, say("aesy.beat", "{\"ask\":false}"), mut out)
+    out.clear()
+    c.tick(at(50_000), mut out)
+    c.tick(at(64_999), mut out)
+    assert !has_close(out, .Silent)
+    c.tick(at(65_000), mut out)
+    assert has_close(out, .Silent)
+    assert view(c, PHONE) is .Some(v) && v.paired && !v.online
+}
+
+test "lo guardado vuelve igual, y un archivo roto no se toma por vacío" {
+    let (c, _) = known()
+    let out: Vec<Action> = []
+    let _ = c.allow(PHONE, .Input, true, mut out)
+    let text = c.save()
+    let .Some(devices) = decode_devices(std.bytes.of_str(text)) else { assert false; return }
+    assert encode_devices(devices) == text && devices[0].allows(.Input) && !devices[0].allows(.Files)
+    for bad in ["", "{}", "{\"version\":2,\"devices\":[]}", text.replace("\"cert\":\"01020304\"", "\"cert\":\"\""), text.replace(PHONE, "../x"), text[0..text.len() - 1].clone()] {
+        assert decode_devices(std.bytes.of_str(bad)) is .None
+    }
+}
+
+fn name(raw: str) -> str { match parse_identity(identity(PHONE, raw)) { .Some(p) => p.name.clone(), .None => "?" } }
+
+test "PA-4: el nombre se limpia, se recorta y no trae secuencias de terminal" {
+    assert name("a\\u001b[31mb\\u009bc\\n") == "a[31mbc"
+    assert name("a\\u202eb\\u2066c\\u200fd\\u2028e") == "abcde"
+    assert name("ññññññññññññññññññññññññññññññññññññ") == "ññññññññññññññññññññññññññññññññ"
+}
+
+test "ID-3: quien empezó el saludo antes de emparejar no entra después con otro certificado" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    let slow = c.accepted(at(0), "10.0.0.9") ?? 0
+    c.received(at(0), slow, identity(PHONE, "x"), mut out)
+    c.secured(at(0), slow, BAD, std.bytes.of_str(PHONE), [8], mut out)
+    let link = enter(mut c, at(600), PHONE, GOOD)
+    let _ = c.pair(at(601), PHONE, mut out)
+    coded(mut c, DIGEST, mut out)
+    let _ = c.confirm(at(602), PHONE, CODE, mut out)
+    c.received(at(603), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out)
+    c.closed(link, false, mut out)
+    c.received(at(604), slow, identity(PHONE, "x"), mut out)
+    assert has_close(out, .Pin)
+    let views = c.views(at(604))
+    assert views.len() == 1 && views[0].paired && !views[0].online && views[0].impostor
+    assert c.send(at(605), PHONE, .Ping { text: "" }, mut out) == .Err(.Offline)
+}
+
+fn code_requests(out: [Action]) -> u64 {
+    let n: u64 = 0
+    for a in out { if a is .Code { .. } { n += 1 } }
+    n
+}
+
+test "PA-1: si los dos piden a la vez, hay que confirmar el código compartido" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(0), PHONE, mut out)
+    coded(mut c, DIGEST, mut out)
+    let _ = c.confirm(at(1), PHONE, CODE, mut out)
+    c.received(at(2), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":${EPOCH + 5}}"), mut out)
+    assert !paired(c, PHONE) && code_requests(out) == 2
+    coded(mut c, digest([1]), mut out)
+    assert !c.confirm(at(3), PHONE, CODE, mut out)
+    assert c.confirm(at(3), PHONE, asking(c, PHONE), mut out) && paired(c, PHONE)
+}
+
+test "PA-2: en un pedido cruzado, una marca absurda no reemplaza a la propia" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(0), PHONE, mut out)
+    c.received(at(2), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":${EPOCH + 1801}}"), mut out)
+    assert code_requests(out) == 1
+}
+
+test "PA-2: aceptar muchas veces no estira el plazo para confirmar" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(0), PHONE, mut out)
+    for n in 0..3u64 { c.received(at(10_000 * n), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out) }
+    c.tick(at(30_000), mut out)
+    assert out.contains(.PairingEnded { id: PHONE, how: .Expired })
+}
+
+test "PA-1: una huella que no es SHA-256 no se muestra" {
+    let c = fresh()
+    let _ = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(0), PHONE, mut out)
+    coded(mut c, DIGEST[..31], mut out)
+    assert asking(c, PHONE).is_empty()
+}
+
+test "nada se interpreta entre el saludo en claro y TLS" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    let link = c.accepted(at(0), HOST) ?? 0
+    c.received(at(0), link, identity(PHONE, "x"), mut out)
+    c.received(at(0), link, identity(PHONE, "x"), mut out)
+    assert has_close(out, .BadPacket)
+}
+
+test "LI-3: la tabla de recientes no crece sin tope" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    for n in 0..600u64 { c.announced(at(0), "h$n", b"x", mut out) }
+    assert c.heard.seen.len() == MAX_RECENT
+}
+
+test "LI-1: hasta 256 capacidades" {
+    for (n, ok) in [(255u64, true), (256u64, false)] {
+        let more = ""
+        for _ in 0..n { more.push("\"a\",") }
+        let line = std.text.from_utf8_lossy(identity(PHONE, "x")).replace("[\"kdeconnect.ping\",\"aesy.beat\",\"kdeconnect.share.request\"]", "[$more\"a\"]")
+        assert parse_identity(std.bytes.of_str(line)).is_some() == ok
+    }
+}
+
+test "un equipo repetido en el archivo guardado no se acepta" {
+    let (c, _) = known()
+    let text = c.save()
+    let from = text.find("[{") ?? 0
+    let one = text[from + 1..text.len() - 2].clone()
+    assert decode_devices(std.bytes.of_str(text.replace(one, "$one,$one"))) is .None
+}
+
+/// Contesta el último cálculo pedido, como hace el daemon.
+fn coded(mut c: Core, digest: [u8], mut out: Vec<Action>) {
+    let last: Option<(u64, u64)> = .None
+    for a in out { if a is .Code { link, seconds, .. } { last = .Some((link, seconds)) } }
+    let (link, seconds) = last ?? (0, 0)
+    c.coded(link, seconds, digest, mut out)
+}

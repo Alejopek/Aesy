@@ -1,0 +1,130 @@
+namespace aesy.theme
+
+priv fn check_pair(name: str, pair: str, fg: u32, bg: u32, min_ratio: f64) needs { std.test.Asserts } {
+    let ratio = contrast(fg, bg)
+    std.test.assert_msg(ratio >= min_ratio, "$name: $pair dio $ratio (mínimo $min_ratio)")
+}
+
+priv fn check_palette(name: str, p: Palette) needs { std.test.Asserts } {
+    check_pair(name, "on_surface / surface", p.on_surface, p.surface, 4.5)
+    check_pair(name, "on_surface / surface_low", p.on_surface, p.surface_low, 4.5)
+    check_pair(name, "on_surface / surface_high", p.on_surface, p.surface_high, 4.5)
+    check_pair(name, "on_surface_variant / surface", p.on_surface_variant, p.surface, 4.5)
+    check_pair(name, "on_surface_variant / surface_low", p.on_surface_variant, p.surface_low, 4.5)
+    check_pair(name, "on_surface_variant / surface_high", p.on_surface_variant, p.surface_high, 4.5)
+    check_pair(name, "on_primary / primary", p.on_primary, p.primary, 4.5)
+    check_pair(name, "on_primary_container / primary_container", p.on_primary_container, p.primary_container, 4.5)
+    check_pair(name, "on_secondary / secondary", p.on_secondary, p.secondary, 4.5)
+    check_pair(name, "on_tertiary / tertiary", p.on_tertiary, p.tertiary, 4.5)
+    check_pair(name, "on_error / error", p.on_error, p.error, 4.5)
+    check_pair(name, "primary / surface", p.primary, p.surface, 4.5)
+    check_pair(name, "outline / surface", p.outline, p.surface, 3.0)
+}
+
+priv fn palette_ok(p: Palette) -> bool {
+    contrast(p.on_surface, p.surface) >= 4.5
+        && contrast(p.on_surface, p.surface_low) >= 4.5
+        && contrast(p.on_surface, p.surface_high) >= 4.5
+        && contrast(p.on_surface_variant, p.surface) >= 4.5
+        && contrast(p.on_surface_variant, p.surface_low) >= 4.5
+        && contrast(p.on_surface_variant, p.surface_high) >= 4.5
+        && contrast(p.on_primary, p.primary) >= 4.5
+        && contrast(p.on_primary_container, p.primary_container) >= 4.5
+        && contrast(p.on_secondary, p.secondary) >= 4.5
+        && contrast(p.on_tertiary, p.tertiary) >= 4.5
+        && contrast(p.on_error, p.error) >= 4.5
+        && contrast(p.primary, p.surface) >= 4.5
+        && contrast(p.outline, p.surface) >= 3.0
+}
+
+test "todos los temas oficiales cumplen WCAG AA" {
+    let all = schemes()
+    assert all.len() == 23
+    for s in all {
+        check_palette(s.id, s.palette)
+    }
+}
+
+test "los ID de schemes() son únicos" {
+    let all = schemes()
+    for i in 0..all.len() {
+        for j in (i + 1)..all.len() {
+            std.test.assert_msg(all[i].id != all[j].id, "ID repetido: ${all[i].id}")
+        }
+    }
+}
+
+test "contrast de negro y blanco es 21 y es simétrica" {
+    let bw = contrast(0x000000, 0xFFFFFF)
+    let wb = contrast(0xFFFFFF, 0x000000)
+    assert std.f64.abs(bw - 21.0) < 0.0001
+    assert std.f64.abs(bw - wb) < 0.000001
+    assert std.f64.abs(contrast(0x123456, 0x123456) - 1.0) < 0.000001
+    assert std.f64.abs(contrast(0x282a36, 0xbd93f9) - contrast(0xbd93f9, 0x282a36)) < 0.000001
+}
+
+test "from_seed cumple WCAG AA en casos extremos" {
+    let extremes: [u32] = [
+        0x000000, 0xFFFFFF, 0x808080, 0x111111, 0xEEEEEE,
+        0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF,
+    ]
+    for seed in extremes {
+        check_palette("from_seed dark", Palette.from_seed(seed, true))
+        check_palette("from_seed light", Palette.from_seed(seed, false))
+    }
+}
+
+test "from_seed cumple WCAG AA para semillas al azar en claro y oscuro" {
+    verify.property(seed: 20261229, trials: 200) { mut t =>
+        let rgb = t.draw<u32>() & 0xFFFFFF
+        let dark = t.bool()
+        let p = Palette.from_seed(rgb, dark)
+        palette_ok(p)
+    }
+}
+
+test "from_caelestia lee un esquema real recortado sin corregir colores" {
+    let sample = r#"{"name":"dynamic","mode":"dark","colours":{"surface":"010303","surfaceContainerLow":"020505","surfaceContainerHigh":"050a0a","onSurface":"dde7e8","onSurfaceVariant":"a2adae","outline":"6d7778","primary":"9ccfd5","onPrimary":"0c474c","primaryContainer":"255a5f","onPrimaryContainer":"b8ecf2","secondary":"b1cbce","onSecondary":"2c4447","tertiary":"b7dbfd","onTertiary":"294e6a","error":"fa746f","onError":"490006"}}"#
+    let .Some(p) = Palette.from_caelestia(sample) else { assert false; return }
+    assert p.dark
+    assert p.surface == 0x010303
+    assert p.surface_low == 0x020505
+    assert p.surface_high == 0x050a0a
+    assert p.on_surface == 0xdde7e8
+    assert p.on_surface_variant == 0xa2adae
+    assert p.outline == 0x6d7778
+    assert p.primary == 0x9ccfd5
+    assert p.on_primary == 0x0c474c
+    assert p.primary_container == 0x255a5f
+    assert p.on_primary_container == 0xb8ecf2
+    assert p.secondary == 0xb1cbce
+    assert p.on_secondary == 0x2c4447
+    assert p.tertiary == 0xb7dbfd
+    assert p.on_tertiary == 0x294e6a
+    assert p.error == 0xfa746f
+    assert p.on_error == 0x490006
+}
+
+test "from_caelestia devuelve None con rol faltante, basura o hex de 5/7 dígitos" {
+    let missing_role = r#"{"mode":"dark","colours":{"surface":"010303","surfaceContainerLow":"020505","surfaceContainerHigh":"050a0a","onSurface":"dde7e8","onSurfaceVariant":"a2adae","outline":"6d7778","primary":"9ccfd5","onPrimary":"0c474c","primaryContainer":"255a5f","onPrimaryContainer":"b8ecf2","secondary":"b1cbce","onSecondary":"2c4447","tertiary":"b7dbfd","onTertiary":"294e6a","error":"fa746f"}}"#
+    assert Palette.from_caelestia(missing_role) is .None
+    assert Palette.from_caelestia("no es json") is .None
+    assert Palette.from_caelestia("{}") is .None
+    let hex5 = r#"{"mode":"dark","colours":{"surface":"01030","surfaceContainerLow":"020505","surfaceContainerHigh":"050a0a","onSurface":"dde7e8","onSurfaceVariant":"a2adae","outline":"6d7778","primary":"9ccfd5","onPrimary":"0c474c","primaryContainer":"255a5f","onPrimaryContainer":"b8ecf2","secondary":"b1cbce","onSecondary":"2c4447","tertiary":"b7dbfd","onTertiary":"294e6a","error":"fa746f","onError":"490006"}}"#
+    assert Palette.from_caelestia(hex5) is .None
+    let hex7 = r#"{"mode":"dark","colours":{"surface":"0103030","surfaceContainerLow":"020505","surfaceContainerHigh":"050a0a","onSurface":"dde7e8","onSurfaceVariant":"a2adae","outline":"6d7778","primary":"9ccfd5","onPrimary":"0c474c","primaryContainer":"255a5f","onPrimaryContainer":"b8ecf2","secondary":"b1cbce","onSecondary":"2c4447","tertiary":"b7dbfd","onTertiary":"294e6a","error":"fa746f","onError":"490006"}}"#
+    assert Palette.from_caelestia(hex7) is .None
+}
+
+test "dominant elige el color vivo aunque el gris sea mayoría y da None con gris o vacío" {
+    let empty: [u32] = []
+    assert dominant(empty) is .None
+    let grays: [u32] = [0x000000, 0x222222, 0x808080, 0xcccccc, 0xffffff]
+    assert dominant(grays) is .None
+    let mixed: [u32] = [
+        0x202020, 0x303030, 0x404040, 0x505050, 0x606060,
+        0x707070, 0x808080, 0x909090, 0xa0a0a0, 0xb0b0b0,
+        0x1e88e5,
+    ]
+    assert dominant(mixed) == .Some(0x1e88e5)
+}
