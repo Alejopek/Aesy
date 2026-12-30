@@ -21,6 +21,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.io.Closeable
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -34,6 +35,7 @@ class FilesPlugin(
     private val channelOf: (String) -> EngineChannel?,
     private val emitEvent: (String) -> Unit,
     private val sendPacket: (String, JsonObj) -> Boolean,
+    private val useLocalNetwork: (Socket, InetAddress) -> Unit,
 ) : FeaturePlugin {
     private val nm = context.getSystemService(NotificationManager::class.java)
     private val wake = context.getSystemService(PowerManager::class.java)
@@ -133,6 +135,7 @@ class FilesPlugin(
                         output = out,
                         cancelled = tr.cancelled,
                         onSocket = tr::attach,
+                        prepare = useLocalNetwork,
                         onVerified = {
                             out.close()
                             target?.commit() ?: throw TransferException("io")

@@ -346,6 +346,21 @@ test "una llamada colgada no demora la reconexión, y una que ya conectó no se 
     assert out == []
 }
 
+test "de un equipo con Aesy y KDE Connect se ofrece solo Aesy, salvo que KDE Connect pida emparejar" {
+    let c = fresh()
+    let out: Vec<Action> = []
+    let official = std.bytes.of_str(std.text.from_utf8_lossy(identity(OTHER, "Redmi")).replace("\"aesy.beat\",", ""))
+    let link = c.accepted(at(0), HOST, mut out) ?? 0
+    c.received(at(0), link, official, mut out)
+    c.secured(at(0), link, BAD, std.bytes.of_str(OTHER), [8], mut out)
+    c.received(at(0), link, official, mut out)
+    assert view(c, OTHER) is .Some(_)
+    let _ = enter(mut c, at(1000), PHONE, GOOD)
+    assert view(c, OTHER) is .None && view(c, PHONE) is .Some(_)
+    c.received(at(1000), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":${at(1000).wall / 1000}}"), mut out)
+    assert view(c, OTHER) is .Some(v) && v.asking is .Some(_)
+}
+
 test "NA-3: de un desconocido solo se escucha el emparejamiento" {
     let c = fresh()
     let link = enter(mut c, at(0), PHONE, GOOD)
@@ -468,14 +483,23 @@ test "LI-2: un saludo a medias vence a los 5 segundos" {
     assert c.next_tick(at(5000)) is .None
 }
 
-test "LI-3: medio segundo entre intentos y un tope de desconocidos" {
+test "LI-3: cuatro intentos por dirección cada medio segundo, uno por ID, y un tope de desconocidos" {
+    let d = fresh()
+    let calls: Vec<Action> = []
+    // KDE Connect y Aesy en un mismo teléfono se anuncian y llaman casi juntos.
+    d.announced(at(0), HOST, identity(PHONE, "x"), mut calls)
+    d.announced(at(5), HOST, identity(OTHER, "x"), mut calls)
+    assert calls.len() == 2
+    d.announced(at(499), "10.0.0.3", identity(OTHER, "x"), mut calls)
+    assert calls.len() == 2
     let c = fresh()
     let out: Vec<Action> = []
-    assert c.accepted(at(0), HOST, mut out) is .Some(_)
+    for n in 0..4u64 { c.closed(c.accepted(at(n), HOST, mut out) ?? 0, false, mut out) }
     assert c.accepted(at(499), HOST, mut out) is .None
-    for n in 1..4u64 { assert c.accepted(at(500 * n), HOST, mut out) is .Some(_) }
-    // La quinta del mismo equipo no entra aunque espere.
-    assert c.accepted(at(2000), HOST, mut out) is .None
+    for n in 1..5u64 { assert c.accepted(at(500 * n), HOST, mut out) is .Some(_) }
+    out = []
+    // La quinta abierta del mismo equipo no entra aunque espere.
+    assert c.accepted(at(2500), HOST, mut out) is .None
     for n in 0..28u64 { assert c.accepted(at(2000), "10.1.0.$n", mut out) is .Some(_) }
     assert c.accepted(at(2000), "10.2.0.1", mut out) is .None
     c.announced(at(2000), "10.3.0.1", identity(PHONE, "x"), mut out)

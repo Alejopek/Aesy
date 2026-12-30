@@ -4,7 +4,7 @@ Package {
     name: "aesy.daemon"
     entry: "aesy.daemon.main"
     caps: [.Net, .Fs, .Env, .Stdio, .Clock, .Random, .Process]
-    ffi: Ffi { symbols: ["fallocate"] }
+    ffi: Ffi { symbols: ["fallocate", "setsockopt"] }
     deps: [
         Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }
         Dep { name: "aesy.model", source: .Path { path: "../model" }, caps: [] }

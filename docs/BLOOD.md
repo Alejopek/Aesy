@@ -76,7 +76,8 @@ Casi todo lo que no es Blood está en Android: servicio, TLS, avisos, archivos y
 
 ### Mediciones
 
-En la PC, con dos Aesy en una red virtual (`pruebas/`). **Nada de esto se midió todavía con el teléfono real.**
+En la PC, con dos Aesy en una red virtual (`pruebas/`), y con el Redmi (Android 16, HyperOS 3) por el Wi-Fi de casa,
+con la PC en 2,4 GHz.
 
 | Objetivo | Resultado | Cumple |
 |---|---|---|
@@ -85,8 +86,8 @@ En la PC, con dos Aesy en una red virtual (`pruebas/`). **Nada de esto se midió
 | Ventana oculta: 0 cuadros | 0 | Sí |
 | Ventana visible sin perder cuadros | 60 por segundo enviando; en reposo 1,3 % de CPU | Sí |
 | Entrada remota p95 < 20 ms | 0,21 ms, sin Wi-Fi ni pantalla en el medio | Falta el teléfono |
-| Transferencia >= 80 % de iperf3 | 99, 98 y 97 % en enlaces virtuales de 100, 400 y 800 Mbit/s con 4 ms de ida y vuelta | Falta el teléfono |
-| Reconexión < 3 s | 40 ms si el otro reinicia, 680 ms si se corta la red | Falta el teléfono |
+| Transferencia >= 80 % de iperf3 | 99, 98 y 97 % en enlaces virtuales de 100, 400 y 800 Mbit/s con 4 ms de ida y vuelta. Redmi: 84 a 104 Mbit/s de ida y 83 a 95 de vuelta, contra 92 a 102 de TCP pelado | Sí |
+| Reconexión < 3 s | 40 ms si el otro reinicia, 680 ms si se corta la red. Redmi: 74 a 321 ms al reiniciar la PC, 20 de 20 | Falta cortar el Wi-Fi del teléfono |
 | Resistencia, 8 h | RESISTENCIA | |
 
 La ventana usa 68 a 70 MB, contra 161 de la prueba B.

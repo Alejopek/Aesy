@@ -227,3 +227,25 @@ Tres revisiones seguidas encontraron variantes de las mismas fallas, así que se
 - **«Está conectado»** no alcanza para saber si el otro lado empezó de cero: un teléfono que pierde el Wi-Fi y vuelve
   antes de que la PC lo note nunca figuró desconectado. `core` da el número de la conexión, y quien guarda algo del
   otro lado lo compara.
+
+## 2026-12-30 · Lo que enseñó el primer teléfono real
+
+Con el emulador todo andaba. En el Redmi los dos Aesy no se encontraban, por tres supuestos que ninguna red de prueba
+ponía en duda:
+
+- **Un programa por equipo.** KDE Connect estaba abierto en los dos lados y tenía el UDP 1716. Ahora se comparte, y un
+  anuncio a toda la red les llega a los dos. Lo que se manda a una IP en particular le llega solo a Aesy: con los dos
+  abiertos, «agregar por IP» de KDE Connect no encuentra a la PC. El límite de intentos por dirección pasó de uno a
+  cuatro cada medio segundo, porque los dos programas del teléfono contestan juntos. No se ofrece el KDE Connect del
+  propio equipo, ni el de uno que ya tiene Aesy.
+- **Un teléfono sin VPN.** Con Tailscale, Android prohíbe elegir el Wi-Fi: la app no podía llamar ni anunciarse. Ahora
+  lo intenta y, si no puede, decide el sistema.
+- **Un anuncio siempre llega.** Por Wi-Fi se pierden. La PC repite cada segundo durante el primer medio minuto, y el
+  teléfono hasta tres veces. Si ya hay un equipo unido la PC no le grita a toda la red, porque ese volvería a llamar.
+
+## 2026-12-30 · Los avisos, por app
+
+Con un teléfono de verdad la lista de la ventana medía varias pantallas. Ahora hay un renglón por app con lo último que
+avisó, se abre de a una, y pasando cinco apps las demás quedan detrás de un botón. Se agrupa por el nombre de la app
+porque es lo único que el protocolo garantiza. «Descartar» una app o todas manda un pedido por aviso, igual que hacerlo
+a mano: KDE Connect no tiene uno para varios. No pide confirmar, como el botón del propio Android.

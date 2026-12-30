@@ -2,7 +2,9 @@
 
 Una función figura como **lista** solo si anda entre los equipos reales, tiene pruebas y la revisó otro
 proveedor. **Todavía no hay ninguna lista**: las de la etapa 1 están escritas, revisadas y probadas con un
-Android 16 emulado, y les falta la prueba con el Redmi.
+Android 16 emulado, y en el Redmi falta medir lo que se indica.
+
+"Usado en el Redmi" quiere decir que quien lo usa confirmó que anda, sin una medición aparte.
 
 "Oficial" es KDE Connect 26.08.3 para PC, hablando con el daemon en una red virtual. "Falso" es un servidor de
 prueba que imita al escritorio (avisos, música, volumen, compositor). "Emulado" es la app en un Android 16 de
@@ -10,18 +12,18 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 
 | Función | Paquetes | Etapa | Estado | Probado hasta hoy |
 |---|---|---|---|---|
-| Descubrimiento y emparejamiento | `identity`, `pair` | 1 | Falta el teléfono | Oficial, entre dos Aesy y emulado, también con la app cerrada; hostil (`pruebas/hostil.sh`) |
-| Conexión por IP y reconexión | `identity` | 1 | Falta el teléfono | Entre dos Aesy: 40 ms si el otro reinicia, 680 ms si se corta la red. Emulado: al cortar el Wi-Fi, al reiniciar Android y si la app se cae |
-| Batería | `battery` | 1 | Falta el teléfono | Oficial y emulado |
-| Ping | `ping` | 1 | Falta el teléfono | Oficial y emulado |
-| Encontrar teléfono, también en silencio | `findmyphone.request` | 1 | Falta el teléfono | De la PC, oficial. Emulado en silencio y con No molestar; falta oírlo |
-| Archivos y carpetas | `share.request`, `aesy.files` | 1 | Falta el teléfono | Entre dos Aesy, oficial, arrastrando a la ventana y emulado desde el menú compartir |
-| Texto y enlaces | `share.request` | 1 | Falta el teléfono | Oficial y emulado |
-| Portapapeles | `clipboard`, `clipboard.connect` | 1 | Falta el teléfono | De la PC, con compositor de prueba. Emulado con la app abierta y desde el mosaico |
-| Notificaciones | `notification.*` | 1 | Falta el teléfono | De la PC, falso. Emulado: ver, responder un SMS y filtrar por app |
-| Entrada remota | `mousepad.*` | 1 | Falta el teléfono | De la PC, con compositor de prueba. Emulado con teclado y con uno, dos y tres dedos: mover, clic, clic derecho y del medio, desplazar en los dos ejes y arrastrar |
-| Multimedia | `mpris.*` | 1 | Falta el teléfono | De la PC, falso. Emulado en los dos sentidos |
-| Volumen de la PC | `systemvolume.*` | 1 | Falta el teléfono | Falso y emulado |
+| Descubrimiento y emparejamiento | `identity`, `pair` | 1 | Anda en el Redmi | Redmi, con KDE Connect abierto en los dos lados y Tailscale activo. Oficial, entre dos Aesy y emulado, también con la app cerrada; hostil (`pruebas/hostil.sh`) |
+| Conexión por IP y reconexión | `identity` | 1 | Falta cortar el Wi-Fi | Redmi: 74 a 321 ms al reiniciar la PC. Entre dos Aesy: 40 ms si el otro reinicia, 680 ms si se corta la red. Emulado: al cortar el Wi-Fi, al reiniciar Android y si la app se cae |
+| Batería | `battery` | 1 | Anda en el Redmi | Redmi, oficial y emulado |
+| Ping | `ping` | 1 | Anda en el Redmi | Redmi, oficial y emulado |
+| Encontrar teléfono, también en silencio | `findmyphone.request` | 1 | Falta oírlo | De la PC, oficial. Emulado en silencio y con No molestar |
+| Archivos y carpetas | `share.request`, `aesy.files` | 1 | Anda en el Redmi | Redmi: 200 MB en los dos sentidos, con el mismo SHA-256; faltan carpetas. Entre dos Aesy, oficial, arrastrando a la ventana y emulado desde el menú compartir |
+| Texto y enlaces | `share.request` | 1 | Usado en el Redmi | Oficial y emulado |
+| Portapapeles | `clipboard`, `clipboard.connect` | 1 | Usado en el Redmi | De la PC, con compositor de prueba. Emulado con la app abierta y desde el mosaico |
+| Notificaciones | `notification.*` | 1 | Usado en el Redmi | Redmi, con muchas a la vez: por eso la ventana las agrupa por app. De la PC, falso. Emulado: ver, responder un SMS y filtrar por app |
+| Entrada remota | `mousepad.*` | 1 | Usado en el Redmi | Redmi, sin medir la demora. De la PC, con compositor de prueba. Emulado con teclado y con uno, dos y tres dedos: mover, clic, clic derecho y del medio, desplazar en los dos ejes y arrastrar |
+| Multimedia | `mpris.*` | 1 | Usado en el Redmi | Redmi, un video del navegador de la PC. De la PC, falso. Emulado en los dos sentidos |
+| Volumen de la PC | `systemvolume.*` | 1 | Usado en el Redmi | Falso y emulado |
 | Archivos del teléfono | `sftp.*` | 2 | Pendiente | |
 | Presentaciones | `presenter` | 2 | Pendiente | |
 | Comandos | `runcommand.*` | 2 | Pendiente | |

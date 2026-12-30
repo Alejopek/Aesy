@@ -30,12 +30,18 @@ NOTICES = [
     packet("notification", id="n2", appName="Correo", title="Tu pedido está en camino", text="Llega mañana entre las 9 y las 13. Podés seguirlo desde la app.",
            time="1767060000000", isClearable=True, silent=False),
 ]
+APPS = [("Mensajes", 7), ("Correo", 5), ("Banco", 1), ("Calendario", 2), ("Fotos", 1), ("Mapas", 1), ("Reloj", 1)]
+MANY = [packet("notification", id=f"{app}{i}", appName=app, title=f"{app} {i}", text="Un aviso con un texto bastante largo, de esos que en una ventana angosta no entran en un solo renglón.",
+               time="1767060000000", isClearable=app != "Reloj", silent=True, **({"requestReplyId": f"r{i}"} if app == "Mensajes" else {}))
+        for app, count in reversed(APPS) for i in range(count)]
 MEDIA = [packet("mpris", playerList=["Spotify"], supportAlbumArtPayload=False),
          packet("mpris", player="Spotify", title="La grasa de las capitales", artist="Serú Girán", album="", isPlaying=True, canPause=True, canPlay=True,
                 canGoNext=True, canGoPrevious=True, canSeek=True, pos=74000, length=272000, volume=60)]
 SCENES = {
     "nadie": [devices()],
     "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, BATTERY, *NOTICES, *MEDIA],
+    "avisos": [devices(PHONE), BATTERY, *MANY],
+    "responder": [devices(PHONE), BATTERY, *MANY, {"event": "reply", "id": PHONE["id"], "notice": "Mensajes5"}],
     "enviando": [devices(PHONE, LAPTOP), BATTERY, transfer(2, "fotos/IMG_2041.jpg", 0, 9000000, "failed", why="integrity"),
                  transfer(1, "contrato firmado.pdf", 482113, 482113, "done", True, path="/tmp/contrato firmado.pdf"),
                  transfer(3, "Viaje a Bariloche 4K.mp4", 100 << 20, 700 << 20, "active"), transfer(3, "Viaje a Bariloche 4K.mp4", 260 << 20, 700 << 20, "active")],

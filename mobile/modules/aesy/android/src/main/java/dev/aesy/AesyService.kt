@@ -29,6 +29,7 @@ import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -140,6 +141,7 @@ class AesyService : Service() {
                 eventSink?.invoke(line)
             },
             sendPacket = { id, p -> engine?.sendPacket(id, p) == true },
+            useLocalNetwork = ::useLocalNetwork,
         )
         notificationsPlugin = NotificationPlugin(this)
         mediaPlugin = MediaPlugin(this)
@@ -396,6 +398,7 @@ class AesyService : Service() {
     }
 
     private val trustedNetworks = CopyOnWriteArraySet<Network>()
+    @Volatile private var missingPaired = false
 
     fun broadcastAnnouncement(targetNetwork: Network? = null) {
         val eng = engine ?: return
@@ -406,24 +409,34 @@ class AesyService : Service() {
         }
         if (targets.isEmpty()) return
         Thread({
-            val data = eng.announcementBytesSync() ?: return@Thread
-            for (net in targets) {
-                try {
-                    DatagramSocket().use { sock ->
-                        sock.broadcast = true
-                        net.bindSocket(sock)
-                        try {
-                            Net.sendUdp(sock, "255.255.255.255", Net.FIRST_PORT, data)
-                        } catch (_: IOException) {}
-                        for (h in manualHosts.all()) {
-                            try {
-                                Net.sendUdp(sock, h, Net.FIRST_PORT, data)
-                            } catch (_: IOException) {}
-                        }
-                    }
-                } catch (_: IOException) {}
+            announceOnce(eng, targets)
+            // Por Wi-Fi lo que va a toda la red se puede perder y nadie lo reintenta.
+            repeat(2) {
+                try { Thread.sleep(1000L) } catch (_: InterruptedException) { return@Thread }
+                if (!missingPaired || shuttingDown) return@Thread
+                announceOnce(eng, targets)
             }
         }, "aesy-announce").apply { isDaemon = true; start() }
+    }
+
+    private fun announceOnce(eng: Engine, targets: List<Network>) {
+        val data = eng.announcementBytesSync() ?: return
+        for (net in targets) {
+            try {
+                DatagramSocket().use { sock ->
+                    sock.broadcast = true
+                    try { net.bindSocket(sock) } catch (_: IOException) {} // Ver `useLocalNetwork`.
+                    try {
+                        Net.sendUdp(sock, "255.255.255.255", Net.FIRST_PORT, data)
+                    } catch (_: IOException) {}
+                    for (h in manualHosts.all()) {
+                        try {
+                            Net.sendUdp(sock, h, Net.FIRST_PORT, data)
+                        } catch (_: IOException) {}
+                    }
+                }
+            } catch (_: IOException) {}
+        }
     }
 
     private fun startTcpAccept(tcp: ServerSocket, eng: Engine) {
@@ -431,7 +444,7 @@ class AesyService : Service() {
             while (!shuttingDown && !tcp.isClosed) {
                 try {
                     val client = tcp.accept()
-                    val remote = client.inetAddress?.hostAddress ?: run { client.close(); continue }
+                    val remote = client.inetAddress?.takeUnless(::isSelf)?.hostAddress ?: run { client.close(); continue }
                     eng.accepted(remote, client)
                 } catch (_: IOException) {
                     if (shuttingDown || tcp.isClosed) break
@@ -440,6 +453,9 @@ class AesyService : Service() {
             }
         }, "aesy-accept").apply { isDaemon = true; start() }
     }
+
+    /** El KDE Connect de este mismo teléfono no es otro equipo. */
+    private fun isSelf(address: InetAddress): Boolean = try { NetworkInterface.getByInetAddress(address) != null } catch (_: IOException) { false }
 
     private fun startUdpListener(eng: Engine) {
         val sock = try {
@@ -460,7 +476,7 @@ class AesyService : Service() {
                     val pkt = DatagramPacket(buf, buf.size)
                     sock.receive(pkt)
                     if (pkt.length > Net.MAX_UDP_BYTES) continue
-                    val remote = pkt.address?.hostAddress ?: continue
+                    val remote = pkt.address?.takeUnless(::isSelf)?.hostAddress ?: continue
                     eng.announced(remote, buf.copyOf(pkt.length))
                 } catch (_: IOException) {
                     if (shuttingDown || sock.isClosed) break
@@ -504,17 +520,23 @@ class AesyService : Service() {
         networkCallback = null
     }
 
+    /**
+     * Por la red donde está ese equipo, aunque el Wi-Fi no tenga internet y Android prefiera los datos móviles.
+     * Una VPN que no se deja saltear (Tailscale) prohíbe elegir: ahí decide el sistema, que igual usa el Wi-Fi.
+     */
+    private fun useLocalNetwork(socket: Socket, address: InetAddress) {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val network = trustedNetworks.firstOrNull { net -> cm.getLinkProperties(net)?.routes?.any { it.matches(address) } == true } ?: return
+        try { network.bindSocket(socket) } catch (_: IOException) {}
+    }
+
     private fun dialOnTrustedNetwork(host: String, port: Int): Socket {
-        val address = try { InetAddress.getByName(host) } catch (_: Exception) { return Net.dial(host, port) }
-        val cm = getSystemService(ConnectivityManager::class.java)
-        val network = trustedNetworks.firstOrNull { net ->
-            val props: LinkProperties? = cm?.getLinkProperties(net)
-            props?.routes?.any { it.matches(address) } == true
-        } ?: return Net.dial(host, port)
+        val address = InetAddress.getByName(host)
         val socket = Socket()
         try {
-            network.bindSocket(socket)
-            socket.connect(InetSocketAddress(address, port), 5000)
+            useLocalNetwork(socket, address)
+            socket.connect(InetSocketAddress(address, port), Net.DIAL_TIMEOUT_MS)
+            socket.tcpNoDelay = true
             return socket
         } catch (t: Exception) {
             try { socket.close() } catch (_: IOException) {}
@@ -584,6 +606,7 @@ class AesyService : Service() {
                 newNames[id] = name
             }
         }
+        missingPaired = hasDisconnectedPairedDevice
         synchronized(this) {
             if (hasDisconnectedPairedDevice && multicastLock?.isHeld != true) multicastLock?.acquire()
             if (!hasDisconnectedPairedDevice && multicastLock?.isHeld == true) multicastLock?.release()

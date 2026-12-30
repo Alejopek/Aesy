@@ -2,6 +2,7 @@ package dev.aesy
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.math.BigInteger
@@ -39,7 +40,8 @@ object KeystoreIdentity {
             generate(id)
         }
 
-        val name = Build.MODEL?.takeIf { it.isNotBlank() }?.take(32) ?: "Android"
+        val given = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        val name = (given?.takeIf { it.isNotBlank() } ?: Build.MODEL?.takeIf { it.isNotBlank() })?.take(32) ?: "Android"
         val kind = if (isTablet(context)) "tablet" else "phone"
         return IdentityMaterial(id, name, kind, privateKey, cert)
     }

@@ -62,6 +62,11 @@ enum Msg {
     Submit
     Permits
     Forget(str)
+    /// Abre o cierra los avisos de una app.
+    App(str)
+    Apps
+    /// Descarta los de una app, o todos.
+    Sweep { id: str, app: Option<str> }
     Motion(Motion)
     Spanish(bool)
     Source(aesy.theme.Source)
@@ -85,6 +90,9 @@ struct State {
     picked: str = ""
     page: Page = .Device
     permits: bool = false
+    /// La app cuyos avisos se ven enteros: de a una, así la lista no crece sin fin.
+    app: Option<str> = .None
+    all_apps: bool = false
     typing: Typing = .None
     draft: str = ""
     seed_dark: bool = true
@@ -139,6 +147,13 @@ fn State.notice(s: State, device: str, id: str) -> Option<aesy.core.Notice> {
     .None
 }
 
+/// Las apps que avisaron, primero la del aviso más nuevo.
+fn apps_of(notices: Vec<aesy.core.Notice>) -> Vec<str> {
+    let apps: Vec<str> = []
+    for n in notices { if !apps.any({ a => a == n.app }) { apps.push(n.app.clone()) } }
+    apps
+}
+
 fn State.name_of(s: State, id: str) -> str { if s.model.at(id) is .Some(i) { s.model.devices[i].name.clone() } else { s.t("ese equipo", "that device") } }
 
 /// Quien lo borra es `shell`, así ningún cartel queda pegado venga de donde venga.
@@ -164,6 +179,7 @@ fn State.take(mut s: State, news: aesy.model.News) {
             if s.notice(id, notice) is .Some(n) && n.reply_id is .Some(to) {
                 s.picked = id.clone()
                 s.page = .Device
+                s.app = .Some(n.app.clone())
                 s.write_in(.Reply { device: id.clone(), notice: notice.clone(), to: to.clone() })
             } else { s.say(s.t("Ese aviso ya no acepta respuestas.", "That notification no longer takes replies.")) }
             return
@@ -205,6 +221,15 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Draft(text) => s.draft = text
         .Submit => s.submit()
         .Permits => s.permits = !s.permits
+        .App(app) => s.app = if s.app == .Some(app.clone()) { .None } else { .Some(app) }
+        .Apps => s.all_apps = !s.all_apps
+        .Sweep { id, app } => {
+            let i = s.model.at(id) ?? return
+            let gone: Vec<str> = []
+            for n in s.model.devices[i].notices { if n.clearable && (app is .None || app == .Some(n.app.clone())) { gone.push(n.id.clone()) } }
+            for notice in gone { s.orders.push(send(id, .NoticeDismiss(notice.clone()))) }
+            s.model.devices[i].notices.retain { n => !gone.any({ g => g == n.id }) }
+        }
         .Forget(host) => s.orders.push(order("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) }))
         .Motion(motion) => { s.prefs.motion = motion; s.wishes.push(.Prefs) }
         .Spanish(on) => { s.prefs.spanish = on; s.wishes.push(.Prefs) }

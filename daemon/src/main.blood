@@ -24,12 +24,28 @@ priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { Setup } {
     fail Setup.NoPort
 }
 
-/// Con el 1716 ocupado igual se puede anunciar, pero no oír los anuncios de otros.
-priv fn discovery() -> std.os.Fd needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
-    let any = std.sys.Ipv4Addr.UNSPECIFIED
-    let fd = std.sys.bind_udp(std.sys.SocketAddr.v4(any, DISCOVERY)) ?? {
-        log("El puerto UDP $DISCOVERY está ocupado, quizás por KDE Connect. No se oyen los anuncios de otros equipos.")
-        std.sys.bind_udp(std.sys.SocketAddr.v4(any, 0))?
+/// La biblioteca estándar no deja compartir un puerto UDP.
+extern service Sock {
+    fn setsockopt(fd: i32, level: i32, option: i32, value: [u8]) -> i32 fails { std.os.Errno } = "setsockopt"
+}
+priv const SOL_SOCKET: i32 = 1
+priv const SO_REUSEADDR: i32 = 2
+
+/// KDE Connect también comparte el 1716, y un anuncio a toda la red les llega a los dos.
+/// shortcut: lo que se manda a esta IP en particular le llega solo a Aesy. Escuchar también en otro puerto si molesta.
+priv fn shared() -> std.os.Fd needs { std.sys.Net, Sock } fails { std.sys.IoError, std.os.Errno } {
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let _ = Sock.setsockopt(fd.borrow().raw_fd(), SOL_SOCKET, SO_REUSEADDR, [1, 0, 0, 0])?
+    std.sys.Net.bind(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, DISCOVERY))?
+    fd
+}
+
+/// Con el 1716 ocupado por quien no lo comparte igual se puede anunciar, pero no oír los anuncios de otros.
+priv fn discovery() -> std.os.Fd needs { std.sys.Net, std.sys.Stdio, Sock } fails { std.sys.IoError } {
+    let fd = shared() ?? {
+        log("El puerto UDP $DISCOVERY está ocupado. No se oyen los anuncios de otros equipos.")
+        std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, 0))?
     }
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_broadcast(fd, true)?
@@ -62,7 +78,7 @@ priv fn kind() -> str needs { std.sys.Fs } {
     if std.sys.Fs.exists("/sys/class/power_supply/BAT0") ?? false { "laptop" } else { "desktop" }
 }
 
-fn start() -> Daemon needs { World } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Setup } {
+fn start() -> Daemon needs { World, Sock } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Setup } {
     let uid = own_uid()?
     let dir = state_dir()?
     open_state(dir)?
@@ -115,7 +131,7 @@ fn Daemon.stop(move d: Daemon) needs { World } {
     identity.close()
 }
 
-priv fn serve() needs { World } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Setup } {
+priv fn serve() needs { World, Sock } fails { std.sys.IoError, std.Malformed, aesy.tls.Failure, Setup } {
     let dir = state_dir()?
     open_state(dir)?
     // `try_lock_path` crearía este archivo con 0644.
@@ -129,7 +145,7 @@ priv fn serve() needs { World } fails { std.sys.IoError, std.Malformed, aesy.tls
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys, aesy.wayland.Sys, Disk } {
+    provide { std.sys.Host, std.os.Libc, aesy.tls.Sys, aesy.wayland.Sys, Disk, Sock } {
         try { serve()?; 0 } catch {
             Setup.NoHome => stopped("falta la variable HOME"),
             Setup.NoRuntime => stopped("falta XDG_RUNTIME_DIR"),

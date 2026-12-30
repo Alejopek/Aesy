@@ -398,30 +398,77 @@ priv fn slide(mut v: ui.View<Msg>, key: str, label: str, value: f32, w: f32, swe
 
 // Notificaciones
 
+priv const APPS: u64 = 4
+
+/// Un renglón por app con lo último que avisó, y se abre de a una: cien avisos no empujan el resto fuera de la vista.
 priv fn notices(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
     if !d.allows("notifications") || d.notices.is_empty() { return }
     card(mut v, "notices", s.t("Notificaciones de ${d.name}", "Notifications from ${d.name}"), k) { v =>
-        for n in d.notices {
-            v.col("n${n.id}", ui.Box { gap: 6.0 }) { v =>
-                v.row("r", ui.Box { gap: 10.0 }) { v =>
-                    v.col("c", ui.Box { w: .Fill, gap: 2.0 }) { v =>
-                        write(mut v, "a", n.app, 12.0, PLAIN, k.soft)
-                        write(mut v, "t", if n.title.is_empty() { n.text } else { n.title }, 14.0, MEDIUM, k.ink)
-                        if !n.title.is_empty() && !n.text.is_empty() { write(mut v, "x", n.text, 13.0, PLAIN, k.ink) }
-                    }
-                    if n.clearable { round(mut v, "x", .Close, s.t("Descartar", "Dismiss"), 34.0, k.bare(), .Send { id: d.id.clone(), message: .NoticeDismiss(n.id.clone()) }) }
-                }
-                if s.typing is .Reply { notice, .. } && notice == n.id {
-                    v.row("reply", ui.Box { gap: 10.0, align: .Center }) { v =>
-                        input(mut v, "text", s.t("Responder", "Reply"), s.draft, k, .Submit)
-                        pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
-                    }
-                } else if n.reply_id is .Some(_) || !n.actions.is_empty() {
-                    v.row("acts", ui.Box { gap: 8.0 }) { v =>
-                        if n.reply_id is .Some(to) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.tonal(), .Type(.Reply { device: d.id.clone(), notice: n.id.clone(), to: to.clone() })) }
-                        for name in n.actions { pill(mut v, "a$name", .None, name, Skin { bg: k.low, ink: k.ink }, .Send { id: d.id.clone(), message: .NoticeAct { id: n.id.clone(), action: name.clone() } }) }
-                    }
-                }
+        let apps = apps_of(d.notices)
+        // Si sobra una sola, el botón para verla ocuparía lo mismo que ella.
+        let many = apps.len() > APPS + 1
+        for i in 0..apps.len() {
+            let open = s.app == .Some(apps[i].clone())
+            if many && !s.all_apps && i >= APPS && !open { continue }
+            app_row(s, d, apps[i], open, k, mut v)
+            if open { for n in d.notices { if n.app == apps[i] { notice(s, d, n, k, mut v) } } }
+        }
+        let loose: u64 = 0
+        for n in d.notices { if n.clearable { loose += 1 } }
+        if !many && loose < 2 { return }
+        v.row("end", ui.Box { gap: 8.0, align: .Center }) { v =>
+            if many { pill(mut v, "apps", .None, if s.all_apps { s.t("Ver menos", "Show less") } else { s.t("Ver las ${apps.len()} apps", "Show all ${apps.len()} apps") }, Skin { bg: k.low, ink: k.ink }, .Apps) }
+            // Lejos del otro: un clic errado acá borra avisos del teléfono.
+            v.space()
+            if loose > 1 { pill(mut v, "all", .None, s.t("Descartar todas", "Dismiss all"), k.bare(), .Sweep { id: d.id.clone(), app: .None }) }
+        }
+    }
+}
+
+priv fn app_row(s: State, d: aesy.model.Device, app: str, open: bool, k: Look, mut v: ui.View<Msg>) {
+    let count: u64 = 0
+    let loose = false
+    let last = ""
+    for n in d.notices {
+        if n.app != app { continue }
+        if count == 0 { last = (if n.title.is_empty() { n.text } else if n.text.is_empty() { n.title } else { "${n.title}: ${n.text}" }).replace("\n", " ") }
+        count += 1
+        loose = loose || n.clearable
+    }
+    let name = if count > 1 { "$app · $count" } else { app.clone() }
+    v.row("g$app", ui.Box { gap: 6.0, align: .Center }) { v =>
+        let b = ui.Box { w: .Fill, h: .Fixed(48.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
+        tap(mut v, "open", "$name. $last", Skin { bg: k.low, ink: k.ink, radius: 14.0 }, b, .App(app.clone())) { v =>
+            v.col("c", ui.Box { w: .Fill, gap: 1.0 }) { v =>
+                write(mut v, "a", name, 12.0, if open { MEDIUM } else { PLAIN }, k.soft)
+                if !open { v.text_box("t", last, .Fill, .Fixed(18.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(13.5, MEDIUM) })) }
+            }
+            draw_icon(mut v, "d", if open { .Minus } else { .Plus }, 16.0, k.soft)
+        }
+        if open { v.describe(ui.EXPANDED, "") }
+        if loose { round(mut v, "x", .Close, s.t("Descartar lo de $app", "Dismiss everything from $app"), 34.0, k.bare(), .Sweep { id: d.id.clone(), app: .Some(app.clone()) }) }
+    }
+}
+
+priv fn notice(s: State, d: aesy.model.Device, n: aesy.core.Notice, k: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { fade_enter: true, pad: ui.Insets { left: 12.0 } })
+    v.col("n${n.id}", ui.Box { style: st, gap: 6.0 }) { v =>
+        v.row("r", ui.Box { gap: 10.0 }) { v =>
+            v.col("c", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                write(mut v, "t", if n.title.is_empty() { n.text } else { n.title }, 14.0, MEDIUM, k.ink)
+                if !n.title.is_empty() && !n.text.is_empty() { write(mut v, "x", n.text, 13.0, PLAIN, k.ink) }
+            }
+            if n.clearable { round(mut v, "x", .Close, s.t("Descartar", "Dismiss"), 34.0, k.bare(), .Send { id: d.id.clone(), message: .NoticeDismiss(n.id.clone()) }) }
+        }
+        if s.typing is .Reply { notice, .. } && notice == n.id {
+            v.row("reply", ui.Box { gap: 10.0, align: .Center }) { v =>
+                input(mut v, "text", s.t("Responder", "Reply"), s.draft, k, .Submit)
+                pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
+            }
+        } else if n.reply_id is .Some(_) || !n.actions.is_empty() {
+            v.row("acts", ui.Box { gap: 8.0 }) { v =>
+                if n.reply_id is .Some(to) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.tonal(), .Type(.Reply { device: d.id.clone(), notice: n.id.clone(), to: to.clone() })) }
+                for name in n.actions { pill(mut v, "a$name", .None, name, Skin { bg: k.low, ink: k.ink }, .Send { id: d.id.clone(), message: .NoticeAct { id: n.id.clone(), action: name.clone() } }) }
             }
         }
     }

@@ -148,10 +148,11 @@ pub struct Core {
 priv struct Recent { seen: Vec<(str, u64)> = [] }
 
 /// Llena, rechaza: es preferible perder un anuncio que crecer sin tope.
-priv fn Recent.admit(mut r: Recent, key: str, now: Now) -> bool {
+priv fn Recent.admit(mut r: Recent, key: str, now: Now, most: u64) -> bool {
     r.seen.retain { e => now.mono < e.1 + RETRY_MS }
-    for e in r.seen { if e.0 == key { return false } }
-    if r.seen.len() >= MAX_RECENT { return false }
+    let same: u64 = 0
+    for e in r.seen { if e.0 == key { same += 1 } }
+    if same >= most || r.seen.len() >= MAX_RECENT { return false }
     r.seen.push((key.clone(), now.mono))
     true
 }
@@ -225,7 +226,7 @@ priv fn Core.calling(c: Core, host: str, id: str) -> Option<u64> {
 
 /// NA-2: un anuncio solo sirve para intentar una conexión, y siempre hacia quien lo mandó.
 pub fn Core.announced(mut c: Core, now: Now, host: str, datagram: [u8], mut out: Vec<Action>) {
-    if !c.heard.admit(host, now) { return }
+    if !c.heard.admit(host, now, MAX_GUESTS_PER_HOST) { return }
     let line = if datagram.len > 0 && datagram[datagram.len - 1] == '\n' { datagram[..datagram.len - 1] } else { datagram }
     let .Some(peer) = parse_identity(line) else { return }
     let .Some(port) = peer.port else { return }
@@ -233,7 +234,7 @@ pub fn Core.announced(mut c: Core, now: Now, host: str, datagram: [u8], mut out:
     let before = c.calling(host, peer.id)
     // Si la de antes ya conectó, sigue esa. Si no, puede estar colgada: un emparejado no espera a que venza.
     if before is .Some(i) && (c.links[i].stage != .Dialing || c.device_at(peer.id) is .None) { return }
-    if peer.id == c.me.id || !c.claimed.admit(peer.id, now) { return }
+    if peer.id == c.me.id || !c.claimed.admit(peer.id, now, 1) { return }
     if before is .Some(i) { c.drop(i, .Replaced, mut out) }
     if !c.make_room(host, mut out) { return }
     let link = c.add(now, host, .Dialing, move peer)
@@ -242,7 +243,7 @@ pub fn Core.announced(mut c: Core, now: Now, host: str, datagram: [u8], mut out:
 
 /// `None` si no se atiende: quien llama cierra el socket sin leer nada.
 pub fn Core.accepted(mut c: Core, now: Now, host: str, mut out: Vec<Action>) -> Option<u64> {
-    if !c.called.admit(host, now) || !c.make_room(host, mut out) { return .None }
+    if !c.called.admit(host, now, MAX_GUESTS_PER_HOST) || !c.make_room(host, mut out) { return .None }
     .Some(c.add(now, host, .Hello, Peer { id: "", name: "", kind: "", accepts: [] }))
 }
 
@@ -703,6 +704,8 @@ pub fn Core.views(c: Core, now: Now) -> Vec<View> {
             let confirmed = match q.pairing { .Ours { confirmed, .. } => confirmed, .Theirs => false }
             asking = .Some(Ask { code: q.code.clone(), theirs: q.pairing == .Theirs, confirmed, left: std.num.max(q.until, now.mono) - now.mono })
         }
+        // Un equipo con Aesy y KDE Connect es uno solo: se ofrece Aesy. Si KDE Connect pide emparejar, se ve.
+        if asking is .None && !l.peer.accepts.contains(BEAT) && c.links.any({ o => o.stage == .Open && o.host == l.host && o.peer.accepts.contains(BEAT) }) { continue }
         out.push(View { id: l.peer.id.clone(), name: l.peer.name.clone(), kind: l.peer.kind.clone(), paired: false, online: true, link: l.no, impostor: false, allowed: [], asking })
     }
     out

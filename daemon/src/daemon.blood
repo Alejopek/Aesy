@@ -17,7 +17,7 @@ priv const KINDS: u64 = 8
 
 priv const DISCOVERY: u16 = 1716
 priv const ADDRESSES_MS: u64 = 2000
-priv const SEEK_FAST_MS: u64 = 5000
+priv const SEEK_FAST_MS: u64 = 1000
 priv const SEEK_SLOW_MS: u64 = 30000
 priv const MAX_HOSTS: u64 = 16
 priv const NEVER: u64 = 1 << 60
@@ -60,6 +60,7 @@ linear struct Daemon {
     addresses: Vec<std.sys.Ipv4Addr> = []
     addresses_at: u64 = 0
     announce_at: u64 = 0
+    shout: bool = true
     /// Desde cuándo falta algún equipo emparejado.
     missing_since: Option<u64> = .None
     /// No se pudo guardar: se reintenta.
@@ -190,16 +191,17 @@ fn Daemon.link_ready(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.c
 
 fn Daemon.accept(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
     let .Ok(fd) = (try std.sys.Net.accept_nonblocking(d.listener)) else { return }
-    let link: Option<u64> = if (try std.os.peer_addr(fd)) is .Ok(bits) { d.core.accepted(at, std.sys.Ipv4Addr.from_bits(bits).text(), mut queue) } else { .None }
+    let link: Option<u64> = if (try std.os.peer_addr(fd)) is .Ok(bits) && !d.addresses.contains(std.sys.Ipv4Addr.from_bits(bits)) { d.core.accepted(at, std.sys.Ipv4Addr.from_bits(bits).text(), mut queue) } else { .None }
     let .Some(no) = link else { std.sys.Net.close_quiet(move fd); return }
     if (try d.add_conn(no, move fd, false)) is .Err(_) { d.core.closed(no, false, mut queue) }
 }
 
-/// NA-2: el anuncio no se responde por UDP ni cambia nada guardado. Se llama a quien lo mandó.
+/// NA-2: el anuncio no se responde por UDP ni cambia nada guardado. Se llama a quien lo mandó, salvo que sea de esta
+/// misma PC: el KDE Connect de al lado no es otro equipo.
 fn Daemon.hear(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
     let bytes = std.bytes.Bytes.new()
     let .Ok(info) = (try std.sys.Net.recv_from(d.udp, mut bytes, aesy.core.MAX_IDENTITY)) else { return }
-    if info.addr is .V4 { ip, .. } { d.core.announced(at, ip.text(), bytes, mut queue) }
+    if info.addr is .V4 { ip, .. } && !d.addresses.contains(ip) { d.core.announced(at, ip.text(), bytes, mut queue) }
 }
 
 fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
@@ -214,6 +216,8 @@ fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
         if (try std.sys.Net.local_addrs()) is .Ok(found) && found != d.addresses {
             d.addresses = found
             d.announce_at = 0
+            // Las conexiones que figuran abiertas pueden ser de la red anterior.
+            d.shout = true
         }
     }
     let missing = d.core.views(at).any { v => v.paired && !v.online }
@@ -229,9 +233,17 @@ fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
 
 fn Daemon.announce(mut d: Daemon, at: aesy.core.Now) needs { World } {
     let packet = d.core.announcement(at)
+    // Quien ya está unido toma el anuncio como un pedido de llamar de nuevo: a ese no se le manda.
+    let here: Vec<str> = []
+    for v in d.core.views(at) { if v.paired && d.core.channel(v.id) is .Some((_, host)) { here.push(host) } }
     // Sin red falla, y se repite cuando cambien las direcciones.
-    let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), DISCOVERY), packet)
-    for ip in d.hosts { let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(ip, DISCOVERY), packet) }
+    if d.shout || here.is_empty() {
+        let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), DISCOVERY), packet)
+    }
+    for ip in d.hosts {
+        if d.shout || !here.contains(ip.text()) { let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(ip, DISCOVERY), packet) }
+    }
+    d.shout = false
 }
 
 fn Daemon.wait_ms(d: Daemon, at: aesy.core.Now) -> u64 {

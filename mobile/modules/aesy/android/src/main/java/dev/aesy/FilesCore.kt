@@ -3,6 +3,7 @@ package dev.aesy
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -199,6 +200,7 @@ object FilesCore {
         output: OutputStream,
         cancelled: AtomicBoolean,
         onSocket: (Socket?) -> Unit = {},
+        prepare: (Socket, InetAddress) -> Unit = { _, _ -> },
         onVerified: () -> Unit = {},
         onProgress: (Long) -> Unit,
     ): Long {
@@ -208,7 +210,9 @@ object FilesCore {
         try {
             onSocket(raw)
             if (cancelled.get()) throw TransferException("cancelled")
-            raw.connect(InetSocketAddress(host, port), OFFER_TIMEOUT_MS)
+            val address = InetAddress.getByName(host)
+            prepare(raw, address)
+            raw.connect(InetSocketAddress(address, port), OFFER_TIMEOUT_MS)
             raw.soTimeout = STALL_TIMEOUT_MS
             val res = Tls.upgrade(raw, identity, server = false, pinned = pinnedCert)
             ssl = res.socket

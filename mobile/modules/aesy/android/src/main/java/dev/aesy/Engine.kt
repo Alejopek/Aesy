@@ -58,9 +58,9 @@ class Engine(
     /** LI-1: lo que mandan desconocidos y el motor todavía no atendió. Aparte: UDP se falsifica y no puede tapar a TCP. */
     private val callers = Semaphore(MAX_STRANGERS)
     private val announcers = Semaphore(MAX_STRANGERS)
-    /** LI-3: uno cada medio segundo por dirección, también antes de la cola. */
-    private val lastHeard = object : LinkedHashMap<String, Long>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>) = size > 256
+    /** LI-3: el mismo límite por dirección que `core`, también antes de la cola. */
+    private val lastHeard = object : LinkedHashMap<String, ArrayDeque<Long>>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArrayDeque<Long>>) = size > 256
     }
     private val tickTask = Runnable { step(JsonObj().put("do", "tick")) }
 
@@ -130,10 +130,9 @@ class Engine(
 
     private fun dueFrom(remoteHost: String): Boolean = synchronized(lastHeard) {
         val now = host.monoMs()
-        val last = lastHeard[remoteHost]
-        if (last != null && now - last < 500) return false
-        lastHeard[remoteHost] = now
-        true
+        val times = lastHeard.getOrPut(remoteHost) { ArrayDeque() }
+        while (times.isNotEmpty() && now - times.first() >= 500) times.removeFirst()
+        (times.size < 4).also { if (it) times.addLast(now) }
     }
 
     fun announcementBytesSync(timeoutMs: Long = 2000): ByteArray? {

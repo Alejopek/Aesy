@@ -13,7 +13,7 @@ tiene pruebas propias.
 El puente con Android (`mobile/bridge`) no tiene C: Blood exporta los símbolos JNI. Tampoco lo tienen D-Bus,
 PulseAudio, MPRIS ni los avisos del escritorio, que son bytes sobre un socket.
 
-Llamadas al sistema que `std` no ofrece y se declaran desde Blood, sin shim: `fallocate` (reservar el lugar de
+Llamadas al sistema que `std` no ofrece y se declaran desde Blood, sin shim: `setsockopt` (compartir el puerto UDP 1716 con KDE Connect) y `fallocate` (reservar el lugar de
 un archivo antes de recibirlo) e `inotify` (seguir los colores de Caelestia desde la ventana).
 
 Programas externos que se ejecutan sin reimplementar: `adb`, `scrcpy`, `sshfs`.

@@ -90,7 +90,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
   atendió también tiene tope: 4 lecturas por conexión, 32 llamadas y 32 anuncios de desconocidos, aparte para que
   UDP, que se falsifica, no tape a TCP.
 - **LI-2.** El saludo completo tiene 5 s y cada espera, su propio plazo.
-- **LI-3.** Un intento cada 500 ms por dirección y por ID, 32 conexiones sin emparejar como máximo y 4 por
+- **LI-3.** Cada 500 ms, cuatro intentos por dirección (en un teléfono pueden convivir KDE Connect y Aesy) y uno por
+  ID, 32 conexiones sin emparejar como máximo y 4 por
   dirección, y tablas de seguimiento acotadas.
 - **LI-4.** Los mapas con claves de la red usan `std.SecureMap`. `core/` no usa mapas: recorre listas cortas
   y acotadas.

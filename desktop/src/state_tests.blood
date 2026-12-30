@@ -141,6 +141,31 @@ test "las notificaciones tienen tope y una descartada no espera al teléfono" {
     assert s.orders.len() == 1
 }
 
+test "los avisos van por app: se abre de a una y se descarta solo lo pedido" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    for (id, app, clearable) in [("1", "Chat", "true"), ("2", "Correo", "true"), ("3", "Chat", "true"), ("4", "Música", "false"), ("5", "", "true")] {
+        let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"$id\",\"appName\":\"$app\",\"title\":\"t\",\"text\":\"x\",\"isClearable\":$clearable,\"requestReplyId\":\"r$id\"}}}", 0)
+    }
+    assert apps_of(s.model.devices[0].notices) == ["", "Música", "Chat", "Correo"]
+    press(mut s, .App("Chat"))
+    press(mut s, .App("Correo"))
+    assert s.app == .Some("Correo")
+    press(mut s, .App("Correo"))
+    assert s.app is .None
+    // Responder desde el aviso del escritorio abre su app: si no, el campo no se vería.
+    s.take(.Reply { id: A, notice: "1" })
+    assert s.app == .Some("Chat")
+    // Una app sin nombre es una app más, no "todas".
+    press(mut s, .Sweep { id: A, app: .Some("") })
+    assert s.orders.len() == 1 && s.model.devices[0].notices.len() == 4
+    press(mut s, .Sweep { id: A, app: .Some("Chat") })
+    assert s.orders.len() == 3 && apps_of(s.model.devices[0].notices) == ["Música", "Correo"]
+    // Lo que el teléfono no deja descartar se queda.
+    press(mut s, .Sweep { id: A, app: .None })
+    assert s.orders.len() == 4 && apps_of(s.model.devices[0].notices) == ["Música"]
+}
+
 test "la velocidad sale del avance real y una transferencia en curso no se olvida" {
     let s = fresh()
     let _ = hear(mut s, progress(1, 0, "active"), 0)
