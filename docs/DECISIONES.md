@@ -2,6 +2,78 @@
 
 La más nueva arriba.
 
+## 2026-12-29 · Lo que está abierto en pantalla es de un equipo
+
+Texto a medio escribir, permisos por aceptar, touchpad y barras quedan atados al equipo que se veía. Si ese
+equipo se va, se cierran. Antes, el siguiente de la lista heredaba lo que estaba escrito para otro.
+
+## 2026-12-29 · El teléfono usa copias de `core/`, `model/` y `theme/`
+
+Blood Native genera su propio `workspace.blood` y no admite paquetes locales, y Blood no acepta miembros de
+afuera ni enlaces simbólicos. `mobile/compartir.sh` copia las tres carpetas a `mobile/src/compartido/`, que
+git ignora. Alternativa descartada: duplicar el código a mano.
+
+## 2026-12-29 · Las dos interfaces comparten el estado (`model/`)
+
+Equipos, transferencias, avisos, música, textos en dos idiomas y la forma de los íconos se escriben una vez.
+Solo cambia cómo se dibujan: `pkg/ui` en la PC y Blood Native en el teléfono.
+
+## 2026-12-29 · El teléfono recibe los colores de la PC (`aesy.theme`)
+
+La PC manda 16 colores al unirse y cada vez que cambian. Es un permiso más, encendido de entrada: solo pinta.
+El daemon relee `scheme.json` cada 2 s: en el teléfono esa demora no se nota y evita otra llamada al sistema.
+La ventana, que sí se ve al lado de Caelestia, usa `inotify`.
+
+## 2026-12-29 · El permiso se mira también al enviar
+
+Apagar "portapapeles" para un equipo corta los dos sentidos. Si solo se mirara al recibir, la PC seguiría
+mandando lo copiado a un teléfono al que se le quitó el permiso.
+
+## 2026-12-29 · Sin lugar, sale el desconocido callado más viejo
+
+La revisión propuso un plazo para los equipos sin emparejar. Con un plazo, los equipos cercanos desaparecen de
+la lista y no se pueden elegir. Se desaloja al más viejo cuando hace falta el lugar (LI-3).
+
+## 2026-12-29 · Descargas puede ser un enlace
+
+Que la carpeta de Descargas sea un enlace simbólico lo decide la persona, y ningún equipo puede provocarlo. Los
+enlaces de adentro no se atraviesan nunca (AR-1).
+
+## 2026-12-29 · Los archivos se eligen con el portal del escritorio
+
+La ventana no lista carpetas: pide el diálogo a `xdg-desktop-portal`. Si falta, lo dice, y queda arrastrar.
+
+## 2026-12-29 · La unidad de systemd escribe en dos carpetas
+
+`ProtectSystem=strict` no cubre `/home`: hace falta `ProtectHome=read-only` y abrir solo el estado de Aesy y
+Descargas. `RestrictSUIDSGID` queda puesto. `instalar.sh` detecta la carpeta de Descargas y `--quitar` deshace
+todo.
+
+## 2026-12-29 · Gestos del touchpad
+
+Un toque es clic; dos dedos, clic derecho; tres, el del medio. Dos dedos desplazan, en sentido natural. Tocar
+dos veces y arrastrar mueve cosas. Un toque dura hasta 250 ms y el segundo llega antes de 200 ms. El botón se
+suelta siempre: al levantar el dedo, al salir de la pantalla y, en la PC, si el teléfono se corta.
+
+## 2026-12-29 · Lo que se copia en el teléfono sale solo con Aesy abierta
+
+Android 10 no deja leer el portapapeles en segundo plano y no se evade. Con Aesy cerrada están el mosaico de
+ajustes rápidos y el botón de la notificación. Lo marcado como sensible no sale por ningún camino.
+
+## 2026-12-29 · El tema elegido se guarda aparte
+
+`~/.config/aesy/tema.json`. No se toca la configuración de Caelestia ni la de Hyprland.
+
+## 2026-12-29 · La línea late solo si alguien la mira
+
+Con la ventana sin foco, tapada, minimizada o la app escondida no se dibuja ningún cuadro. "Ahorro" quita el
+latido y "Quieto" además las ondas. El movimiento reducido de Android cuenta como "Quieto".
+
+## 2026-12-29 · Cambió el reparto por las cuotas
+
+Todas las cuentas de Antigravity quedaron sin cuota hasta el 6 de enero. Lo que faltaba de Kotlin, C y revisión
+lo hizo Codex con GPT-6 Luna, y lo de Codex lo revisó Claude. Se mantiene la regla: revisa otro proveedor.
+
 ## 2026-12-29 · La integridad de un archivo la dan TLS y el tamaño
 
 TLS autentica cada tramo, así que nadie puede alterar los bytes en el camino, y AR-3 detecta si falta o

@@ -1,0 +1,233 @@
+namespace app
+
+// Lo que se abre encima de la pantalla del equipo.
+
+priv fn page(title: str, k: Look) -> native.Screen { native.Screen { title: title.clone(), tint: k.primary, bar: k.surface, title_color: k.ink, background: k.surface } }
+
+fn draw_pages(s: State, k: Look, mut v: native.View<Msg>) {
+    if s.pages.contains(.Pad) {
+        v.screen("pad", page(s.t("Mouse y teclado", "Mouse and keyboard"), k)) { v => v.on_back(.Back); draw_pad(s, k, mut v) }
+    }
+    if s.pages.contains(.Permits) {
+        v.screen("permits", page(s.t("Permisos", "Permissions"), k)) { v => v.on_back(.Back); draw_permits(s, k, mut v) }
+    }
+    if s.pages.contains(.Settings) {
+        v.screen("settings", page(s.t("Ajustes", "Settings"), k)) { v => v.on_back(.Back); draw_settings(s, k, mut v) }
+    }
+    if s.pages.contains(.Apps) {
+        v.screen("apps", page(s.t("Avisos por app", "Notifications by app"), k)) { v => v.on_back(.Back); draw_apps(s, k, mut v) }
+    }
+}
+
+priv fn draw_sheet(mut v: native.View<Msg>, k: Look, body: |mut native.View<Msg>| -> ()) {
+    v.scroll("page", native.Style { flex: 1.0, background: k.surface }) { v =>
+        v.col("body", native.Style { padding_x: SIDE, padding_top: 10.0, padding_bottom: std.num.max<f32>(v.env.bottom, v.env.keyboard) + 40.0, gap: 14.0 }) { v => body(mut v) }
+    }
+}
+
+// Mouse y teclado
+
+/// `specialKey` de KDE Connect.
+priv const KEYS: [(u64, str); 9] = [(14, "Esc"), (2, "Tab"), (1, "⌫"), (4, "←"), (5, "↑"), (7, "↓"), (6, "→"), (12, "↵"), (13, "Supr")]
+
+priv fn key_name(s: State, code: u64) -> str {
+    match code {
+        14 => "Escape", 2 => s.t("Tabulador", "Tab"), 1 => s.t("Borrar", "Backspace"), 4 => s.t("Izquierda", "Left"), 5 => s.t("Arriba", "Up")
+        7 => s.t("Abajo", "Down"), 6 => s.t("Derecha", "Right"), 12 => "Enter", _ => s.t("Suprimir", "Delete")
+    }
+}
+
+priv fn draw_pad(s: State, k: Look, mut v: native.View<Msg>) {
+    let d = s.device() ?? return
+    let below = std.num.max<f32>(v.env.bottom, v.env.keyboard)
+    v.col("page", native.Style { flex: 1.0, background: k.surface, padding_x: 12.0, padding_top: 4.0, padding_bottom: below + 10.0, gap: 10.0 }) { v =>
+        v.col("area", native.Style { flex: 1.0, radius: 30.0, background: k.low, overflow: .Hidden }) { v =>
+            v.col("hint", native.Style { position: .Absolute, left: 24.0, right: 24.0, bottom: 22.0, gap: 3.0 }) { v =>
+                for line in [
+                    s.t("Tocá para hacer clic. Dos dedos, clic derecho.", "Tap to click. Two fingers for right click.")
+                    s.t("Dos dedos desplazan.", "Two fingers scroll.")
+                    s.t("Tocá dos veces y arrastrá para mover cosas.", "Tap twice and drag to move things.")
+                    s.t("Si el puntero no se mueve, permití “Mouse y teclado” para este teléfono en la PC.", "If the pointer does not move, allow “Mouse and keyboard” for this phone on the PC.")
+                ] { v.text(line, line, small_type(k.soft)) }
+            }
+            let props = "{\"device\":${std.json.encode(d.id)},\"speed\":${s.prefs.speed.to_f64() / 100.0},\"keyboard\":${s.keyboard},\"modifiers\":${std.json.encode(std.text.join(s.modifiers, ","))}}"
+            v.native("touch", "Aesy.AesyTouchpad", props, native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 }) { _ => }
+        }
+        v.strip("keys", native.Style { gap: 8.0, height: 48.0, align: .Center }, native.ScrollOptions { bars: false, dismiss_keyboard: false }) { v =>
+            let shown = v.env.keyboard > 0.0
+            round(mut v, "keyboard", .Keyboard, s.t("Teclado", "Keyboard"), 48.0, if s.keyboard && shown { k.filled() } else { k.tonal() }, .Keys { shown })
+            for name in ["ctrl", "alt", "super", "shift"] {
+                let on = s.modifiers.contains(name)
+                let face = if name == "ctrl" { "Ctrl" } else if name == "alt" { "Alt" } else if name == "super" { "Super" } else { "Shift" }
+                draw_key(mut v, name, face, if on { s.t("$face apretada", "$face held") } else { face }, if on { k.filled() } else { k.quiet() }, .Modifier(name.clone()))
+            }
+            for i in 0..KEYS.len { let (code, face) = KEYS[i]; draw_key(mut v, "k$code", face, key_name(s, code), k.quiet(), .Key(code)) }
+        }
+    }
+}
+
+priv fn draw_key(mut v: native.View<Msg>, key: str, face: str, label: str, skin: Skin, msg: Msg) {
+    v.col(key, native.Style { height: 48.0, min_width: 52.0, padding_x: 14.0, radius: 16.0, align: .Center, justify: .Center, background: skin.bg, press_scale: 0.94, press_opacity: 0.8 }) { v =>
+        v.on_press(msg.clone())
+        v.label(label)
+        v.role(.Button)
+        v.text("t", face, native.Style { color: skin.ink, font_size: 15.0, weight: .Medium })
+    }
+}
+
+// Permisos de un equipo
+
+priv fn draw_toggle(mut v: native.View<Msg>, key: str, name: str, detail: str, on: bool, k: Look, msg: Msg) {
+    v.row(key, native.Style { gap: 14.0, align: .Center, min_height: 48.0 }) { v =>
+        v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 1.0 }) { v =>
+            v.text("n", name, native.Style { weight: .Medium, ..body_type(k.ink) })
+            if !detail.is_empty() { v.text("d", detail, small_type(k.soft)) }
+        }
+        v.switch("s", on, k.primary) { _ => msg.clone() }
+        v.label(name)
+    }
+}
+
+priv fn draw_permits(s: State, k: Look, mut v: native.View<Msg>) {
+    let d = s.device() ?? return
+    draw_sheet(mut v, k) { v =>
+        v.text("lead", s.t("Lo que ${d.name} puede hacer con este teléfono, y este teléfono con ella. En la PC hay una lista igual: hace falta que esté encendido en las dos.", "What ${d.name} can do with this phone, and this phone with it. The PC has the same list: it has to be on in both."), body_type(k.soft))
+        card(mut v, "list", "", k) { v =>
+            for f in aesy.core.FEATURES {
+                let name = f.name()
+                let on = d.allows(name)
+                draw_toggle(mut v, name, aesy.model.feature_name(s.spanish(), name), permit_detail(s, name), on, k, .Allow { id: d.id.clone(), feature: name.clone(), on: !on })
+            }
+        }
+        pill(mut v, "unpair", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.low, ink: k.error }, .Unpair(d.id.clone()))
+    }
+}
+
+// Ajustes
+
+priv fn choice(mut v: native.View<Msg>, key: str, label: str, on: bool, k: Look, msg: Msg) {
+    pill(mut v, key, if on { .Some(.Check) } else { .None }, label, if on { k.filled() } else { Skin { bg: k.low, ink: k.ink } }, msg)
+}
+
+priv const WRAP: native.Style = native.Style { gap: 8.0, wrap: true }
+
+/// Los que hacen inicio automático aparte y no dejan preguntar si está dado.
+priv fn has_autostart(maker: str) -> bool { maker == "xiaomi" || maker == "redmi" || maker == "poco" }
+
+/// `given`: `.None` si Android no deja saberlo.
+priv fn draw_access(mut v: native.View<Msg>, s: State, key: str, name: str, why: str, given: Option<bool>, k: Look) {
+    let missing = given == .Some(false)
+    v.row(key, native.Style { gap: 12.0, align: .Start }) { v =>
+        badge(mut v, "i", if missing { .Warning } else if given is .None { .Gear } else { .Check }, 36.0, if missing { k.danger() } else { k.tonal() })
+        v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 6.0 }) { v =>
+            v.text("n", name, native.Style { weight: .Medium, ..body_type(k.ink) })
+            v.text("d", why, small_type(k.soft))
+            v.row("go", native.Style {}) { v => pill(mut v, "b", .None, if given == .Some(true) { s.t("Ver en Android", "See in Android") } else { s.t("Abrir ajustes", "Open settings") }, if missing { k.filled() } else { Skin { bg: k.low, ink: k.ink } }, .Access(key.clone())) }
+        }
+    }
+}
+
+priv fn swatch(mut v: native.View<Msg>, scheme: aesy.theme.Scheme, on: bool, w: f32, k: Look) {
+    let p = scheme.palette
+    let skin = if on { k.tonal() } else { Skin { bg: k.low, ink: k.ink } }
+    v.row(scheme.id, native.Style { width: w, height: 52.0, radius: 18.0, padding_x: 12.0, gap: 10.0, align: .Center, background: skin.bg, press_opacity: 0.86 }) { v =>
+        v.on_press(.Paint(.Scheme(scheme.id.clone())))
+        v.label(scheme.name)
+        v.role(.Button)
+        v.row("c", native.Style { height: 28.0, padding_x: 6.0, radius: 14.0, align: .Center, background: native.rgb(p.surface) }) { v =>
+            v.space("a", native.Style { width: 14.0, height: 14.0, radius: 7.0, background: native.rgb(p.primary) })
+            v.space("b", native.Style { width: 14.0, height: 14.0, radius: 7.0, background: native.rgb(p.tertiary) })
+        }
+        v.lines("n", scheme.name, 2, native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, color: skin.ink, font_size: 13.0, line_height: 16.0, weight: .Medium })
+    }
+}
+
+priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
+    let w = v.env.width - v.env.left - v.env.right - SIDE * 2.0
+    draw_sheet(mut v, k) { v =>
+        if s.status.known {
+            card(mut v, "access", s.t("Permisos de Android", "Android permissions"), k) { v =>
+                draw_access(mut v, s, "notifications", s.t("Acceso a notificaciones", "Notification access"), s.t("Para ver tus avisos en la PC y para que maneje la música. Es un permiso amplio: Aesy puede leer todos los avisos. Abajo elegís de qué apps salen.", "To see your notifications on the PC and let it control music. It is a broad permission: Aesy can read every notification. Below you choose which apps are sent."), .Some(s.status.notifications), k)
+                draw_access(mut v, s, "post", s.t("Mostrar avisos", "Show notifications"), s.t("Para enterarte de lo que llega y del código al emparejar.", "To know what arrives and to see the pairing code."), .Some(s.status.post), k)
+                draw_access(mut v, s, "battery", s.t("Seguir en segundo plano", "Keep running in the background"), s.t("Sin esto, Android corta la conexión con la pantalla apagada.", "Without this, Android drops the connection when the screen is off."), .Some(s.status.battery), k)
+                if has_autostart(s.status.maker) {
+                    draw_access(mut v, s, "autostart", s.t("Inicio automático", "Autostart"), s.t("Xiaomi lo pide aparte para que Aesy vuelva sola al reiniciar, y no deja saber si ya está dado.", "Xiaomi asks for it separately so Aesy comes back after a restart, and does not tell whether it is already on."), .None, k)
+                }
+            }
+        }
+        card(mut v, "filter", s.t("Avisos por app", "Notifications by app"), k) { v =>
+            v.text("d", s.t("Elegí de qué apps ve la PC los avisos.", "Choose which apps the PC sees notifications from."), body_type(k.soft))
+            v.row("go", native.Style {}) { v => pill(mut v, "b", .Some(.Bell), s.t("Elegir apps", "Choose apps"), k.tonal(), .Open(.Apps)) }
+        }
+        draw_colours(s, k, w, mut v)
+        card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
+            v.row("m", WRAP) { v =>
+                choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))
+                choice(mut v, "saver", s.t("Ahorro", "Saver"), s.prefs.motion is .Saver, k, .Motion(.Saver))
+                choice(mut v, "still", s.t("Quieto", "Still"), s.prefs.motion is .Still, k, .Motion(.Still))
+            }
+            v.text("d", match s.prefs.motion {
+                .Full => s.t("La línea late mientras mirás la app.", "The line beats while you look at the app."),
+                .Saver => s.t("Sin latido. Las transiciones siguen.", "No beat. Transitions stay."),
+                .Still => s.t("Sin latido ni ondas.", "No beat and no waves."),
+            }, small_type(k.soft))
+        }
+        card(mut v, "speed", s.t("Velocidad del mouse", "Mouse speed"), k) { v =>
+            v.row("m", WRAP) { v =>
+                choice(mut v, "slow", s.t("Lenta", "Slow"), s.prefs.speed == 65, k, .Speed(65))
+                choice(mut v, "normal", "Normal", s.prefs.speed == 100, k, .Speed(100))
+                choice(mut v, "fast", s.t("Rápida", "Fast"), s.prefs.speed == 160, k, .Speed(160))
+            }
+        }
+        card(mut v, "language", s.t("Idioma", "Language"), k) { v =>
+            v.row("m", WRAP) { v =>
+                choice(mut v, "auto", s.t("El del teléfono", "Phone's"), s.prefs.language.is_empty(), k, .Language(""))
+                choice(mut v, "es", "Español", s.prefs.language == "es", k, .Language("es"))
+                choice(mut v, "en", "English", s.prefs.language == "en", k, .Language("en"))
+            }
+        }
+        draw_address(s, k, mut v)
+        card(mut v, "limits", s.t("Lo que Android no deja", "What Android does not allow"), k) { v =>
+            v.text("a", s.t("Portapapeles: desde Android 10, una app en segundo plano no puede leerlo. Con Aesy abierta, lo que copiás se manda solo. Con Aesy cerrada, usá el mosaico “Enviar portapapeles” de los ajustes rápidos o el botón de su notificación.", "Clipboard: since Android 10 a background app cannot read it. With Aesy open, what you copy is sent by itself. With Aesy closed, use the “Send clipboard” quick settings tile or the button in its notification."), body_type(k.ink))
+            v.text("b", s.t("Códigos: desde Android 15, el sistema oculta los códigos de un solo uso en los avisos. A la PC llegan ocultos, a propósito.", "Codes: since Android 15 the system hides one-time codes in notifications. They reach the PC hidden, on purpose."), body_type(k.ink))
+        }
+        v.text("about", s.t("Aesy es experimental, nadie la auditó y depende de un compilador en desarrollo. GPL-3.0-or-later.", "Aesy is experimental, unaudited and depends on a compiler still in development. GPL-3.0-or-later."), small_type(k.soft))
+    }
+}
+
+priv fn draw_colours(s: State, k: Look, w: f32, mut v: native.View<Msg>) {
+    card(mut v, "colours", s.t("Colores", "Colours"), k) { v =>
+        v.row("from", WRAP) { v =>
+            choice(mut v, "pc", s.t("Los de la PC", "The PC's"), s.prefs.paint is .Pc, k, .Paint(.Pc))
+            if s.status.accent is .Some(_) { choice(mut v, "system", "Material You", s.prefs.paint is .System, k, .Paint(.System)) }
+            choice(mut v, "seed", s.t("De un color", "From a colour"), s.prefs.paint is .Seed(_), k, .Type(if s.typing is .Seed { .None } else { .Seed }))
+        }
+        if s.prefs.paint is .Pc && s.prefs.pc is .None {
+            v.text("wait", s.t("Llegan cuando se una una PC con Aesy. KDE Connect no los manda.", "They arrive when a PC with Aesy connects. KDE Connect does not send them."), small_type(k.soft))
+        }
+        if s.typing is .Seed {
+            v.row("form", native.Style { gap: 10.0, align: .Center }) { v =>
+                write_in(mut v, "rgb", "#9ccfd5", s.draft, native.Field { capitalize: .None, autocorrect: false, return_key: .Done, max_length: 7 }, k)
+                pill(mut v, "ok", .None, s.t("Usar", "Use"), k.filled(), .Submit)
+            }
+        }
+        v.row("schemes", WRAP) { v =>
+            for scheme in aesy.theme.schemes() { swatch(mut v, scheme, s.prefs.paint == .Scheme(scheme.id.clone()), (w - 36.0 - 8.0) * 0.5 - 0.5, k) }
+        }
+    }
+}
+
+// Avisos por app
+
+priv fn draw_apps(s: State, k: Look, mut v: native.View<Msg>) {
+    draw_sheet(mut v, k) { v =>
+        v.text("lead", s.t("Aparecen acá después de su primer aviso. Las que apagues no salen del teléfono.", "Apps show up here after their first notification. The ones you turn off never leave the phone."), body_type(k.soft))
+        if s.apps.is_empty() {
+            v.text("none", if s.status.notifications { s.t("Todavía no llegó ningún aviso.", "No notifications yet.") } else { s.t("Falta el acceso a notificaciones. Se da en Ajustes.", "Notification access is missing. Allow it in Settings.") }, body_type(k.ink))
+            return
+        }
+        card(mut v, "list", "", k) { v =>
+            for a in s.apps { draw_toggle(mut v, a.id, a.name, "", a.on, k, .Filter { id: a.id.clone(), on: !a.on }) }
+        }
+    }
+}

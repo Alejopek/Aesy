@@ -1,3 +1,5 @@
+/// La app del teléfono: pantallas en Blood Native. La red vive en el servicio de Android, no acá. `core`, `model` y
+/// `theme` llegan copiados a `compartido/`.
 Package {
     name: "app"
     deps: [Dep { name: "native", source: .Path { path: "../.blood-native/native" } }]

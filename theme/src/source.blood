@@ -105,6 +105,18 @@ pub fn Palette.layered(p: Palette) -> Palette {
     out.error = legible(p.error, under, 4.5)
     out.on_primary = legible(p.on_primary, [out.primary], 4.5)
     out.on_error = legible(p.on_error, [out.error], 4.5)
-    out.on_primary_container = legible(p.on_primary_container, [p.primary_container], 4.5)
+    // Lo elegido va con este fondo encima de una tarjeta: si es el mismo color, no se ve qué está elegido.
+    if apart(p.primary_container, out.surface_high) < 24 { out.primary_container = blend(out.surface_high, out.primary, 0.26) }
+    out.on_primary_container = legible(p.on_primary_container, [out.primary_container], 4.5)
     out
+}
+
+/// La mayor diferencia entre los canales de dos colores.
+fn apart(a: u32, b: u32) -> u32 {
+    let far: u32 = 0
+    for shift in [0u32, 8, 16] {
+        let (x, y) = (a >> shift & 255, b >> shift & 255)
+        far = std.num.max(far, if x > y { x - y } else { y - x })
+    }
+    far
 }

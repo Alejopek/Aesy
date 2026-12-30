@@ -39,6 +39,17 @@ test "lo que se escribe va al equipo que se estaba mirando aunque se una otro" {
     assert s.typing is .None && s.draft.is_empty()
 }
 
+test "si el equipo se va, lo escrito no pasa a otro" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)},${device_json(B, true, true)}]}", 0)
+    press(mut s, .Type(.Text))
+    press(mut s, .Draft("hola"))
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(B, true, true)}]}", 0)
+    s.let_go()
+    press(mut s, .Submit)
+    assert s.orders.is_empty() && s.typing is .None && s.device() is .Some(d) && d.id == B
+}
+
 test "al cortarse la conexión no queda nada viejo del equipo" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)

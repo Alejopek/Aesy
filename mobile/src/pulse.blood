@@ -1,0 +1,214 @@
+namespace app
+
+// El pulso en el teléfono: el mismo dibujo que la ventana, como contornos de SVG. Cada parte es un solo trazo
+// relleno, así un cuadro le cuesta a Android tres o cuatro formas y no cientos de líneas.
+
+priv const TAU: f32 = 6.2831853
+
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn unit(x: f32) -> f32 { std.num.clamp<f32>(x, 0.0, 1.0) }
+
+/// Una loma de altura 1 centrada en `at`, y 0 fuera de `half`.
+priv fn hump(t: f32, at: f32, half: f32) -> f32 {
+    let d = (t - at) / half
+    if d <= -1.0 || d >= 1.0 { return 0.0 }
+    let q = 1.0 - d * d
+    q * q
+}
+
+const BEAT_MS: i64 = 2000
+/// Un golpe fuerte y otro suave, como un corazón. De 0 a 1.
+fn beat_height(ms: i64) -> f32 {
+    let t = (ms % BEAT_MS).to_f32() / BEAT_MS.to_f32()
+    hump(t, 0.14, 0.12) + 0.5 * hump(t, 0.40, 0.12)
+}
+
+/// Cómo está la línea. Todo va de 0 a 1 y se anima por fuera.
+@derive(Copy)
+struct Pulse {
+    join: f32 = 0.0
+    fuse: f32 = 0.0
+    lift: f32 = 0.0
+    moving: f32 = 0.0
+    flow: f32 = 0.0
+    incoming: bool = false
+    level: Option<f32> = .None
+}
+
+@derive(Copy)
+struct Inks { line: native.Color, body: native.Color, liquid: native.Color, on_body: native.Color, on_liquid: native.Color }
+
+/// Con un decimal alcanza, y el teléfono lee cada trazo en cada cuadro.
+priv fn put(mut d: str, x: f32, y: f32) {
+    d.push(" ")
+    d.push("${std.f32.round(x * 10.0) / 10.0}")
+    d.push(" ")
+    d.push("${std.f32.round(y * 10.0) / 10.0}")
+}
+
+@derive(Copy)
+priv struct Knot { x: f32, y: f32, half: f32 }
+
+/// El contorno de una línea con grosor propio en cada punto.
+priv fn ribbon(knots: Vec<Knot>) -> str {
+    let n = knots.len()
+    if n < 2 { return "" }
+    let above = ""
+    let below: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let a = knots[if i == 0 { 0 } else { i - 1 }]
+        let b = knots[if i + 1 == n { i } else { i + 1 }]
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        let len = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+        let k = knots[i]
+        let (nx, ny) = (dy / len * k.half, -dx / len * k.half)
+        above.push(if i == 0 { "M" } else { "L" })
+        put(mut above, k.x + nx, k.y + ny)
+        below.push((k.x - nx, k.y - ny))
+    }
+    for i in 0..n {
+        let p = below[n - 1 - i]
+        above.push("L")
+        put(mut above, p.0, p.1)
+    }
+    above.push("Z")
+    above
+}
+
+priv const MINE_HALF: f32 = 22.0
+priv const PC_HALF: f32 = 38.0
+priv const KNOTS: u64 = 72
+
+/// Dónde está cada forma: la de acá a la izquierda, la PC a la derecha.
+@derive(Copy)
+struct Places { y: f32, left: f32, left_w: f32, left_h: f32, right: f32, right_w: f32, right_h: f32 }
+
+fn places(w: f32, h: f32, p: Pulse) -> Places {
+    // Al fundirse, las dos se vuelven gotas iguales que se tocan.
+    Places {
+        y: h * 0.5
+        left: mix(MINE_HALF + 2.0, w * 0.5 - 22.0, p.fuse), left_w: mix(MINE_HALF, 34.0, p.fuse), left_h: mix(38.0, 34.0, p.fuse)
+        right: mix(w - PC_HALF - 2.0, w * 0.5 + 22.0, p.fuse), right_w: mix(PC_HALF, 34.0, p.fuse), right_h: mix(24.0, 34.0, p.fuse)
+    }
+}
+
+/// La línea, en uno o dos pedazos según esté unida o cortada.
+fn line_path(h: f32, p: Pulse, at: Places) -> str {
+    let x0 = at.left + at.left_w - 6.0
+    let x1 = at.right - at.right_w + 6.0
+    let len = x1 - x0
+    if len < 8.0 { return "" }
+    let gap = (1.0 - p.join) * 0.13
+    let half_drop = std.num.min<f32>(len * 0.12, 30.0)
+    let out = ""
+    let run: Vec<Knot> = []
+    for i in 0..(KNOTS + 1) {
+        let u = i.to_f32() / KNOTS.to_f32()
+        // En reposo hace falta más detalle en el medio, donde late.
+        let t = u + 0.8 * (1.0 - p.moving) * std.f32.sin(TAU * u) / TAU
+        if std.f32.abs(t - 0.5) < gap {
+            out.push(ribbon(run))
+            run.clear()
+            continue
+        }
+        let d = t * len
+        // Nace de cada forma como una gota que se estira.
+        let near = std.num.min<f32>(d, len - d)
+        let root = if near < 38.0 { 19.0 * std.f32.pow(1.0 - near / 38.0, 2.6) } else { 0.0 }
+        let torn = unit((std.f32.abs(t - 0.5) - gap) / 0.12)
+        let width = mix(3.6 * mix(torn, 1.0, p.join), 4.0, p.moving) + root
+        for n in 0..3 {
+            let place = p.flow + n.to_f32() / 3.0
+            let frac = place - std.f32.floor(place)
+            let middle = (if p.incoming { 1.0 - frac } else { frac }) * len
+            width += p.moving * 11.0 * hump(d, middle, half_drop)
+        }
+        let rise = hump(t, 0.50, 0.07) - 0.32 * hump(t, 0.41, 0.06) - 0.42 * hump(t, 0.592, 0.07)
+        let droop = (1.0 - p.join) * 16.0 * hump(t, 0.5, 0.5)
+        run.push(Knot { x: x0 + d, y: at.y - rise * p.lift * h * 0.30 * (1.0 - p.moving) + droop, half: std.num.max<f32>(width, 0.6) * 0.5 })
+    }
+    out.push(ribbon(run))
+    out
+}
+
+/// El cuello que las une cuando se acercan: cada vez más grueso, hasta ser una sola.
+fn neck_path(p: Pulse, at: Places) -> str {
+    let apart = at.right - at.left
+    if p.fuse <= 0.0 || apart >= 170.0 { return "" }
+    let near = unit(1.0 - (apart - 34.0) / 136.0)
+    let knots: Vec<Knot> = []
+    for i in 0..25 {
+        let t = i.to_f32() / 24.0
+        let pinch = 1.0 - (1.0 - near) * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0))
+        knots.push(Knot { x: mix(at.left, at.right, t), y: at.y, half: 34.0 * near * pinch })
+    }
+    ribbon(knots)
+}
+
+/// La batería del otro: líquido hasta donde llega, con una cresta que se mueve. Nunca sale de la forma.
+fn liquid_path(p: Pulse, at: Places) -> str {
+    let level = (p.level ?? 0.0) * (1.0 - p.fuse)
+    if level <= 0.01 { return "" }
+    let (w, h) = (at.right_w, at.right_h)
+    let corner = std.num.min<f32>(w, h)
+    let crest: f32 = if level >= 0.99 { 0.0 } else { 2.2 }
+    let surface = at.y + h - level * h * 2.0
+    let top = ""
+    let bottom: Vec<(f32, f32)> = []
+    let n: u64 = 32
+    for i in 0..(n + 1) {
+        let dx = -w + 2.0 * w * i.to_f32() / n.to_f32()
+        let over = std.num.max<f32>(std.f32.abs(dx) - (w - corner), 0.0)
+        let tall = h - corner + std.f32.sqrt(std.num.max<f32>(corner * corner - over * over, 0.0))
+        let wave = surface + crest * std.f32.sin(dx / w * 4.0 + p.flow * TAU + p.lift * 2.0)
+        top.push(if i == 0 { "M" } else { "L" })
+        put(mut top, at.right + dx, std.num.clamp<f32>(wave, at.y - tall, at.y + tall))
+        bottom.push((at.right + dx, at.y + tall))
+    }
+    for i in 0..(n + 1) {
+        let q = bottom[n - i]
+        top.push("L")
+        put(mut top, q.0, q.1)
+    }
+    top.push("Z")
+    top
+}
+
+/// Avance, volumen y tiempo: lo hecho ondula, lo que falta queda quieto.
+fn wave_path(w: f32, h: f32, part: f32, swell: f32, phase: f32) -> str {
+    let (x0, x1) = (3.0f32, w - 3.0)
+    let at = mix(x0, x1, unit(part))
+    let steps = std.num.clamp(((at - x0) / 4.0).to_u64(), 1, 120)
+    let knots: Vec<Knot> = []
+    for i in 0..(steps + 1) {
+        let x = mix(x0, at, i.to_f32() / steps.to_f32())
+        // Las puntas quedan sobre la línea, así no salta al empezar ni al terminar.
+        let calm = unit((x - x0) / 14.0) * unit((at - x) / 14.0)
+        knots.push(Knot { x, y: h * 0.5 + swell * calm * std.f32.sin(x / 34.0 * TAU - phase * TAU), half: 2.0 })
+    }
+    ribbon(knots)
+}
+
+/// Trazos de un ícono, como los pide SVG.
+fn icon_path(icon: aesy.model.Icon) -> str {
+    let d = ""
+    for s in icon.strokes() {
+        match s {
+            .Line(a, b, x, y) => { d.push("M"); put(mut d, a, b); d.push("L"); put(mut d, x, y) }
+            .Arc(x, y, r, from, to) => {
+                // Un arco de vuelta entera no tiene dirección en SVG: van dos medios.
+                let half = (to - from) * 0.5
+                d.push("M")
+                put(mut d, x + r * std.f32.cos(from * TAU), y + r * std.f32.sin(from * TAU))
+                for i in 1..3 {
+                    let a = (from + half * i.to_f32()) * TAU
+                    d.push("A")
+                    put(mut d, r, r)
+                    d.push(" 0 0 1")
+                    put(mut d, x + r * std.f32.cos(a), y + r * std.f32.sin(a))
+                }
+            }
+        }
+    }
+    d
+}

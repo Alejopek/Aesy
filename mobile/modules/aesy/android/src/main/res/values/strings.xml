@@ -2,6 +2,13 @@
 <resources>
     <string name="aesy_app_name">Aesy</string>
     <string name="aesy_notification_listener">Aesy notification access</string>
+    <string name="aesy_clipboard_send">Send clipboard</string>
+    <string name="aesy_clipboard_tile">Send clipboard</string>
+    <string name="aesy_clipboard_sensitive">Sensitive clipboard content was not sent</string>
+    <string name="aesy_clipboard_too_large">Clipboard text is too large to send</string>
+    <string name="aesy_clipboard_no_devices">No connected devices to send to</string>
+    <string name="aesy_clipboard_sent">Clipboard sent to %1$s</string>
+    <string name="aesy_clipboard_empty">Clipboard has no text to send</string>
     <string name="aesy_channel_service">Aesy connection</string>
     <string name="aesy_channel_ping">Ping</string>
     <string name="aesy_channel_alarm">Find phone</string>

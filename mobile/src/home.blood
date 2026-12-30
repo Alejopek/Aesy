@@ -1,0 +1,426 @@
+namespace app
+
+// La pantalla del equipo.
+
+const SIDE: f32 = 20.0
+
+/// Si hay algo que se mueve solo, y cada cuánto hay que dibujarlo.
+fn State.tempo(s: State) -> Option<f32> {
+    if !s.awake || !s.pages.is_empty() { return .None }
+    let d = s.device() ?? return .None
+    if !d.online || !d.paired { return .None }
+    let still = s.prefs.motion is .Still
+    if s.model.flowing(d.id) is .Some(_) { return if still { .None } else { .Some(33.0) } }
+    if s.prefs.motion is .Full { return .Some(83.0) }
+    if d.current() is .Some(p) && p.playing == .Some(true) { .Some(1000.0) } else { .None }
+}
+
+fn device_icon(d: aesy.model.Device) -> aesy.model.Icon { if d.kind == "phone" || d.kind == "tablet" { .Phone } else { .Computer } }
+
+fn device_state(s: State, d: aesy.model.Device) -> str {
+    if d.impostor { return s.t("Bloqueado: no es el mismo equipo", "Blocked: not the same device") }
+    if d.asking is .Some(_) { return s.t("Emparejando", "Pairing") }
+    if !d.paired { return s.t("Sin emparejar", "Not paired") }
+    if !d.online { return s.t("Sin conexión", "Offline") }
+    if d.battery is .Some(b) && b.percent is .Some(percent) {
+        return if b.charging { s.t("Conectada, cargando, $percent %", "Connected, charging, $percent%") } else { s.t("Conectada, batería al $percent %", "Connected, battery at $percent%") }
+    }
+    s.t("Conectada", "Connected")
+}
+
+fn draw_home(s: State, k: Look, mut v: native.View<Msg>) {
+    let w = v.env.width - v.env.left - v.env.right - SIDE * 2.0
+    let page = native.Style { flex: 1.0, background: k.surface }
+    v.scroll("page", page) { v =>
+        v.col("body", native.Style { padding_x: SIDE, padding_top: v.env.top + 14.0, padding_bottom: std.num.max<f32>(v.env.bottom, v.env.keyboard) + 96.0, gap: 14.0 }) { v =>
+            draw_top(s, k, mut v)
+            if !s.broken.is_empty() { draw_broken(s, k, w, mut v); return }
+            match s.device() {
+                .Some(d) => draw_device(s, d, k, w, mut v),
+                // Hasta que conteste el servicio no se sabe si hay alguien.
+                .None => if s.model.ready { draw_nobody(s, k, w, mut v) } else { draw_stage(k, w, Pulse {}, false, .Computer, mut v) }
+            }
+        }
+    }
+}
+
+priv fn draw_top(s: State, k: Look, mut v: native.View<Msg>) {
+    v.row("top", native.Style { align: .Center, gap: 8.0, min_height: 48.0 }) { v =>
+        if s.model.devices.len() > 1 {
+            let chosen = s.device()
+            v.strip("devices", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 8.0, align: .Center }, native.ScrollOptions { bars: false }) { v =>
+                for d in s.model.devices {
+                    let on = chosen is .Some(c) && c.id == d.id
+                    let skin = if on { k.tonal() } else { Skin { bg: k.low, ink: k.soft } }
+                    let box = native.Style { height: 44.0, padding_x: 14.0, radius: 22.0, gap: 8.0, align: .Center, background: skin.bg, press_opacity: 0.8 }
+                    v.row(d.id, box) { v =>
+                        v.on_press(.Pick(d.id.clone()))
+                        v.label("${d.name}, ${device_state(s, d)}")
+                        v.role(.Button)
+                        draw_icon(mut v, "i", device_icon(d), 18.0, skin.ink)
+                        v.text("n", d.name, native.Style { color: skin.ink, font_size: 14.0, weight: .Medium })
+                    }
+                }
+            }
+        } else {
+            v.text("name", "Aesy", native.Style { color: k.soft, font_size: 15.0, weight: .Semibold, grow: 1.0 })
+        }
+        round(mut v, "settings", .Gear, s.t("Ajustes", "Settings"), 48.0, Skin { bg: k.low, ink: k.soft }, .Open(.Settings))
+    }
+}
+
+priv fn draw_head(mut v: native.View<Msg>, title: str, detail: str, k: Look) {
+    v.col("head", native.Style { gap: 2.0, padding_x: 2.0 }) { v =>
+        v.role(.Header)
+        v.lines("title", title, 2, native.Style { color: k.ink, font_size: 30.0, line_height: 36.0, weight: .Bold, letter_spacing: -0.4 })
+        v.text("detail", detail, body_type(k.soft))
+    }
+}
+
+priv fn draw_stage(k: Look, w: f32, p: Pulse, on: bool, theirs: aesy.model.Icon, mut v: native.View<Msg>) {
+    let lit = unit(v.spring("lit", if on { 1.0 } else { 0.0 }, native.SMOOTH))
+    let inks = Inks { line: k.line.mix(k.primary, lit), body: k.high.mix(k.tint, lit), liquid: k.primary, on_body: k.soft.mix(k.on_tint, lit), on_liquid: k.on_primary }
+    let h: f32 = 132.0
+    let at = places(w, h, p)
+    v.col("stage", native.Style { height: h }) { v =>
+        v.svg("pulse", native.Svg { width: w, height: h }, native.Style {}) { v =>
+            v.path("line", line_path(h, p, at), native.Shape { fill: .Solid(inks.line) })
+            let neck = neck_path(p, at)
+            if !neck.is_empty() { v.path("neck", neck, native.Shape { fill: .Solid(inks.body) }) }
+            let (l, r) = (std.num.min<f32>(at.left_w, at.left_h), std.num.min<f32>(at.right_w, at.right_h))
+            v.rect("mine", at.left - at.left_w, at.y - at.left_h, at.left_w * 2.0, at.left_h * 2.0, l, l, native.Shape { fill: .Solid(inks.body) })
+            v.rect("theirs", at.right - at.right_w, at.y - at.right_h, at.right_w * 2.0, at.right_h * 2.0, r, r, native.Shape { fill: .Solid(inks.body) })
+            let liquid = liquid_path(p, at)
+            if !liquid.is_empty() { v.path("liquid", liquid, native.Shape { fill: .Solid(inks.liquid) }) }
+        }
+        if p.fuse < 0.5 {
+            // El ícono cambia de tinta cuando el líquido lo cubre.
+            let covered = p.level is .Some(level) && level > 0.55
+            v.col("i1", native.Style { position: .Absolute, left: at.left - 11.0, top: at.y - 11.0 }) { v => draw_icon(mut v, "i", .Phone, 22.0, inks.on_body) }
+            v.col("i2", native.Style { position: .Absolute, left: at.right - 12.0, top: at.y - 12.0 }) { v => draw_icon(mut v, "i", theirs, 24.0, if covered { inks.on_liquid } else { inks.on_body }) }
+        }
+    }
+}
+
+priv fn draw_nobody(s: State, k: Look, w: f32, mut v: native.View<Msg>) {
+    draw_head(mut v, s.t("Buscando la PC", "Looking for the PC"), s.t("Abrí Aesy o KDE Connect en la computadora, en la misma red Wi-Fi.", "Open Aesy or KDE Connect on the computer, on the same Wi-Fi network."), k)
+    draw_stage(k, w, Pulse {}, false, .Computer, mut v)
+    draw_address(s, k, mut v)
+}
+
+priv fn draw_broken(s: State, k: Look, w: f32, mut v: native.View<Msg>) {
+    let detail = match s.broken {
+        "keystore" => s.t("Android no dejó crear la clave que identifica a este teléfono.", "Android did not allow creating the key that identifies this phone."),
+        "tcp_bind" => s.t("Otra app usa los puertos de Aesy. Si tenés KDE Connect, cerralo y volvé a probar.", "Another app is using Aesy's ports. If you have KDE Connect, close it and try again."),
+        "invalid_state" => s.t("El archivo con los equipos emparejados está dañado. Aesy no lo borra solo.", "The file with the paired devices is damaged. Aesy does not delete it by itself."),
+        _ => s.t("Aesy trabaja en segundo plano. Sin eso no hay conexión con la PC.", "Aesy works in the background. Without it there is no link to the PC."),
+    }
+    draw_head(mut v, s.t("El servicio no arrancó", "The service did not start"), detail, k)
+    draw_stage(k, w, Pulse {}, false, .Computer, mut v)
+    v.row("again", native.Style {}) { v => pill(mut v, "go", .None, s.t("Probar de nuevo", "Try again"), k.filled(), .Return) }
+}
+
+fn draw_address(s: State, k: Look, mut v: native.View<Msg>) {
+    card(mut v, "address", s.t("¿No aparece?", "Not showing up?"), k) { v =>
+        v.text("why", s.t("Algunas redes no dejan que los equipos se vean. Con la dirección IP de la PC se conecta igual.", "Some networks keep devices from seeing each other. The PC's IP address still works."), body_type(k.soft))
+        if s.typing is .Address {
+            v.row("form", native.Style { gap: 10.0, align: .Center }) { v =>
+                write_in(mut v, "ip", "192.168.1.20", s.draft, native.Field { keyboard: .Decimal, return_key: .Done, max_length: 15 }, k)
+                pill(mut v, "ok", .None, s.t("Conectar", "Connect"), k.filled(), .Submit)
+            }
+        } else {
+            v.row("form", native.Style {}) { v => pill(mut v, "open", .Some(.Link), s.t("Conectar por IP", "Connect by IP"), k.tonal(), .Type(.Address)) }
+        }
+        for host in s.model.hosts {
+            v.row("h$host", native.Style { gap: 10.0, align: .Center }) { v =>
+                v.text("ip", host, native.Style { grow: 1.0, tabular: true, ..body_type(k.ink) })
+                round(mut v, "no", .Close, s.t("Olvidar $host", "Forget $host"), 44.0, Skin { bg: k.high, ink: k.soft }, .Forget(host.clone()))
+            }
+        }
+    }
+}
+
+priv fn draw_device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    let linked = d.online && d.paired
+    let flowing = s.model.flowing(d.id)
+    draw_head(mut v, d.name, if flowing is .Some(t) { aesy.model.flow_text(s.spanish(), t) } else { device_state(s, d) }, k)
+    let still = s.prefs.motion is .Still || v.env.reduce_motion
+    let ms = v.time()
+    let level: f32 = if linked && d.battery is .Some(b) && b.percent is .Some(percent) { percent.to_f32() / 100.0 } else { 0.0 }
+    let p = Pulse {
+        join: unit(v.spring("join", if linked || (d.online && d.asking is .Some(_)) { 1.0 } else { 0.0 }, native.SMOOTH))
+        fuse: v.spring("fuse", if d.asking is .Some(_) { 1.0 } else { 0.0 }, native.Motion { stiffness: 120.0, damping: 16.0 })
+        lift: if linked && flowing is .None && !still && s.prefs.motion is .Full { beat_height(ms) } else { 0.0 }
+        moving: unit(v.spring("moving", if flowing is .Some(_) { 1.0 } else { 0.0 }, native.SMOOTH))
+        flow: if still { 0.0 } else { (ms % 2400).to_f32() / 2400.0 }
+        incoming: flowing is .Some(t) && t.incoming
+        level: .Some(unit(v.spring("level", level, native.SMOOTH)))
+    }
+    draw_stage(k, w, p, linked || d.asking is .Some(_), device_icon(d), mut v)
+    if d.impostor { draw_impostor(s, d, k, mut v) }
+    if d.asking is .Some(ask) { draw_pairing(s, d, ask, k, mut v); return }
+    if !d.paired {
+        v.text("invite", s.t("Para usarlos juntos hay que emparejarlos una vez. Los dos van a mostrar el mismo código.", "To use them together, pair them once. Both will show the same code."), body_type(k.soft))
+        if d.online { pill(mut v, "pair", .Some(.Link), s.t("Emparejar", "Pair"), k.filled(), .Pair(d.id.clone())) }
+        draw_address(s, k, mut v)
+        return
+    }
+    if linked {
+        draw_missing(s, k, mut v)
+        draw_actions(s, d, k, w, mut v)
+        if s.typing is .Text { draw_compose(s, k, mut v) }
+        draw_transfers(s, d, k, w, mut v)
+        draw_media(s, d, k, w, mut v)
+        draw_volume(s, d, k, w, mut v)
+    } else {
+        if !d.impostor { v.text("wait", s.t("Se vuelve a unir sola cuando aparezca en la red.", "It will reconnect by itself when it shows up on the network."), body_type(k.soft)) }
+        draw_transfers(s, d, k, w, mut v)
+        draw_address(s, k, mut v)
+    }
+    let label = s.t("Permisos de ${d.name}", "Permissions for ${d.name}")
+    v.row("permits", native.Style { min_height: 60.0, padding_x: 18.0, radius: 26.0, gap: 12.0, align: .Center, background: k.high, press_background: k.low }) { v =>
+        v.on_press(.Open(.Permits))
+        v.label(label)
+        v.role(.Button)
+        draw_icon(mut v, "i", .Shield, 22.0, k.soft)
+        v.lines("t", label, 1, native.Style { grow: 1.0, shrink: 1.0, weight: .Medium, ..body_type(k.ink) })
+    }
+}
+
+/// Lo que Android todavía no dio y hace falta para que esto funcione.
+fn missing(s: State) -> u64 {
+    if !s.status.known { return 0 }
+    (if s.status.notifications { 0 } else { 1 }) + (if s.status.post { 0 } else { 1 }) + (if s.status.battery { 0 } else { 1 })
+}
+
+priv fn draw_missing(s: State, k: Look, mut v: native.View<Msg>) {
+    let n = missing(s)
+    if n == 0 { return }
+    let label = if n == 1 { s.t("Falta un permiso de Android", "One Android permission is missing") } else { s.t("Faltan $n permisos de Android", "$n Android permissions are missing") }
+    v.row("missing", native.Style { padding_y: 14.0, padding_x: 18.0, radius: 26.0, gap: 14.0, align: .Center, background: k.tint, press_opacity: 0.86 }) { v =>
+        v.on_press(.Open(.Settings))
+        v.label(label)
+        v.role(.Button)
+        draw_icon(mut v, "i", .Warning, 24.0, k.on_tint)
+        v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0 }) { v =>
+            v.text("a", label, native.Style { weight: .Semibold, ..body_type(k.on_tint) })
+            v.text("b", s.t("Sin ellos se corta o le faltan funciones.", "Without them it disconnects or lacks features."), small_type(k.on_tint))
+        }
+    }
+}
+
+priv fn draw_impostor(s: State, d: aesy.model.Device, k: Look, mut v: native.View<Msg>) {
+    v.col("impostor", native.Style { background: k.error, radius: 26.0, padding: 18.0, gap: 10.0 }) { v =>
+        v.text("t", s.t("Otro equipo se presentó como ${d.name}", "Another device claimed to be ${d.name}"), head_type(k.on_error))
+        v.text("d", s.t("Su certificado no es el que se guardó al emparejar, así que Aesy no lo dejó pasar. Si reinstalaste Aesy en la PC, desemparejá y volvé a emparejar. Si no, puede haber alguien en la red haciéndose pasar por ella.", "Its certificate is not the one saved when pairing, so Aesy kept it out. If you reinstalled Aesy on the PC, unpair and pair again. Otherwise someone on the network may be impersonating it."), body_type(k.on_error))
+        pill(mut v, "forget", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.on_error, ink: k.error }, .Unpair(d.id.clone()))
+    }
+}
+
+priv fn draw_pairing(s: State, d: aesy.model.Device, ask: aesy.model.Ask, k: Look, mut v: native.View<Msg>) {
+    let code = if ask.code.len() == 8 { "${ask.code[..4]} ${ask.code[4..]}" } else { "…" }
+    v.col("pairing", native.Style { gap: 14.0, align: .Center }) { v =>
+        v.col("c", native.Style {}) { v =>
+            v.label(s.t("Código de verificación $code", "Verification code $code"))
+            v.text("code", code, native.Style { color: k.primary, font_size: 46.0, line_height: 54.0, weight: .Bold, tabular: true, letter_spacing: 1.0 })
+        }
+        let hint = if !ask.theirs { s.t("Aceptalo en ${d.name} si muestra este mismo código.", "Accept it on ${d.name} if it shows this same code.") } else if ask.confirmed { s.t("Terminando…", "Finishing…") } else { s.t("Aceptá solo si ${d.name} muestra este mismo código.", "Accept only if ${d.name} shows this same code.") }
+        v.text("hint", hint, native.Style { text_align: .Center, ..body_type(k.soft) })
+        v.row("answer", native.Style { gap: 10.0, wrap: true, justify: .Center }) { v =>
+            pill(mut v, "no", .None, if ask.theirs { s.t("Rechazar", "Reject") } else { s.t("Cancelar", "Cancel") }, k.quiet(), .Reject(d.id.clone()))
+            if ask.theirs && !ask.confirmed && !ask.code.is_empty() { pill(mut v, "yes", .Some(.Check), s.t("Es el mismo", "It matches"), k.filled(), .Confirm { id: d.id.clone(), code: ask.code.clone() }) }
+        }
+    }
+}
+
+// Lo que se puede hacer
+
+priv fn draw_actions(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    v.row("main", native.Style { gap: 10.0, height: 152.0, align: .Stretch }) { v =>
+        // El touchpad es lo único que se usa mirando la otra pantalla: es el botón que hay que poder tocar sin buscar.
+        let tall = w * 0.54
+        let on = d.allows("input")
+        let skin = if on { k.filled() } else { k.tonal() }
+        v.col("pad", native.Style { width: tall, radius: 30.0, padding: 18.0, justify: .Between, overflow: .Hidden, background: skin.bg, press_scale: 0.97, press_opacity: 0.9 }) { v =>
+            v.on_press(.Do(.Pad))
+            v.label(s.t("Mouse y teclado", "Mouse and keyboard"))
+            v.role(.Button)
+            v.svg("trail", native.Svg { width: tall, height: 152.0 }, native.Style { position: .Absolute, left: 0.0, top: 0.0, opacity: 0.32 }) { v =>
+                v.path("p", trail_path(tall, 152.0), native.Shape { fill: .Solid(skin.ink) })
+            }
+            draw_icon(mut v, "i", .Pad, 30.0, skin.ink)
+            v.text("t", s.t("Mouse y teclado", "Mouse and keyboard"), native.Style { color: skin.ink, font_size: 18.0, line_height: 23.0, weight: .Semibold })
+        }
+        v.col("side", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 10.0 }) { v =>
+            draw_side(mut v, "files", .Send, s.t("Enviar archivos", "Send files"), k, .Do(.Files))
+            draw_side(mut v, "clip", .Copy, s.t("Enviar lo copiado", "Send what I copied"), k, .Do(.Clip))
+        }
+    }
+    v.row("more", native.Style { gap: 10.0 }) { v =>
+        draw_small(mut v, "text", .Text, s.t("Texto", "Text"), s.t("Enviar un texto o un enlace", "Send some text or a link"), k, if s.typing is .Text { .Type(.None) } else { .Do(.Text) })
+        draw_small(mut v, "ring", .Bell, s.t("Sonar", "Ring"), s.t("Hacer sonar la PC", "Ring the PC"), k, .Send { id: d.id.clone(), message: .Find })
+        draw_small(mut v, "ping", .Ping, "Ping", s.t("Mandar un aviso de prueba", "Send a test notice"), k, .Send { id: d.id.clone(), message: .Ping { text: "" } })
+    }
+}
+
+/// La huella de un dedo que pasa: fina al empezar, gruesa donde está ahora.
+priv fn trail_path(w: f32, h: f32) -> str {
+    let knots: Vec<Knot> = []
+    for i in 0..41 {
+        let t = i.to_f32() / 40.0
+        knots.push(Knot { x: w * (0.26 + 0.60 * t), y: h * (0.50 - 0.20 * t + 0.13 * std.f32.sin(t * 6.6 + 2.4)), half: 0.6 + 11.2 * t })
+    }
+    let end = knots[40]
+    let d = ribbon(knots)
+    d.push("M")
+    put(mut d, end.x - 11.8, end.y)
+    for side in [11.8f32, -11.8] { d.push("A"); put(mut d, 11.8, 11.8); d.push(" 0 0 1"); put(mut d, end.x + side, end.y) }
+    d.push("Z")
+    d
+}
+
+priv fn draw_side(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, label: str, k: Look, msg: Msg) {
+    v.row(key, native.Style { flex: 1.0, radius: 24.0, padding_x: 14.0, gap: 10.0, align: .Center, background: k.high, press_scale: 0.97, press_opacity: 0.86 }) { v =>
+        v.on_press(msg.clone())
+        v.label(label)
+        v.role(.Button)
+        draw_icon(mut v, "i", icon, 22.0, k.primary)
+        v.lines("t", label, 2, native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, color: k.ink, font_size: 14.0, line_height: 18.0, weight: .Medium })
+    }
+}
+
+priv fn draw_small(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, text: str, label: str, k: Look, msg: Msg) {
+    v.row(key, native.Style { flex: 1.0, height: 52.0, radius: 26.0, gap: 8.0, align: .Center, justify: .Center, background: k.low, press_scale: 0.96, press_opacity: 0.86 }) { v =>
+        v.on_press(msg.clone())
+        v.label(label)
+        v.role(.Button)
+        draw_icon(mut v, "i", icon, 19.0, k.soft)
+        v.text("t", text, native.Style { color: k.ink, font_size: 14.0, weight: .Medium })
+    }
+}
+
+priv fn draw_compose(s: State, k: Look, mut v: native.View<Msg>) {
+    card(mut v, "compose", "", k) { v =>
+        v.row("form", native.Style { gap: 10.0, align: .Center }) { v =>
+            write_in(mut v, "text", s.t("Un texto o un enlace", "Some text or a link"), s.draft, native.Field { return_key: .Send, max_length: 20000 }, k)
+            round(mut v, "ok", .Send, s.t("Enviar", "Send"), 52.0, k.filled(), .Submit)
+        }
+    }
+}
+
+// Transferencias
+
+priv fn draw_wave(mut v: native.View<Msg>, key: str, w: f32, h: f32, part: f32, swell: f32, phase: f32, k: Look) {
+    let at = mix(3.0, w - 3.0, unit(part))
+    v.svg(key, native.Svg { width: w, height: h }, native.Style {}) { v =>
+        if at + 9.0 < w - 3.0 { v.line("rest", at + 9.0, h * 0.5, w - 3.0, h * 0.5, native.Shape { stroke: .Solid(k.line), stroke_width: 4.0, stroke_cap: .Round }) }
+        v.path("done", wave_path(w, h, part, swell, phase), native.Shape { fill: .Solid(k.primary), stroke: .Solid(k.primary), stroke_width: 0.6, stroke_join: .Round })
+        v.line("now", at, h * 0.5 - 6.0, at, h * 0.5 + 6.0, native.Shape { stroke: .Solid(k.primary), stroke_width: 4.0, stroke_cap: .Round })
+    }
+}
+
+priv const SHOWN: u64 = 6
+
+priv fn draw_transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    let mine = [t.clone() for t in s.model.transfers if t.device == d.id]
+    if mine.is_empty() { return }
+    let phase = if s.prefs.motion is .Still { 0.0f32 } else { (v.time() % 1200).to_f32() / 1200.0 }
+    card(mut v, "transfers", s.t("Archivos", "Files"), k) { v =>
+        for i in 0..std.num.min(mine.len(), SHOWN) {
+            let t = mine[i]
+            v.row("t${t.no}", native.Style { gap: 12.0, align: .Center }) { v =>
+                let failed = t.progress is .Failed
+                let active = t.progress is .Active
+                badge(mut v, "i", if failed { .Warning } else if t.progress is .Done { .Check } else if t.incoming { .Down } else { .Up }, 40.0, if failed { k.danger() } else { k.tonal() })
+                v.col("c", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 2.0 }) { v =>
+                    v.lines("n", t.name, 1, native.Style { weight: .Medium, ..body_type(k.ink) })
+                    if active {
+                        let part = v.spring("part", t.part() ?? 1.0, native.SMOOTH)
+                        draw_wave(mut v, "w", w - 36.0 - 40.0 - 12.0 - 56.0, 20.0, part, 3.0, if t.incoming { -phase } else { phase }, k)
+                    }
+                    v.text("s", aesy.model.transfer_text(s.spanish(), t), native.Style { tabular: true, ..small_type(if failed { k.error } else { k.soft }) })
+                }
+                if active { round(mut v, "x", .Close, s.t("Cancelar ${t.name}", "Cancel ${t.name}"), 44.0, Skin { bg: k.high, ink: k.soft }, .Cancel(t.no)) }
+            }
+        }
+        if mine.len() > SHOWN { v.text("rest", s.t("y ${mine.len() - SHOWN} más", "and ${mine.len() - SHOWN} more"), small_type(k.soft)) }
+        if s.model.flowing(d.id) is .None {
+            v.row("end", native.Style {}) { v => pill(mut v, "clear", .None, s.t("Limpiar la lista", "Clear the list"), Skin { bg: k.low, ink: k.ink }, .Clear) }
+        }
+    }
+}
+
+// Multimedia y volumen de la PC
+
+/// Se arrastra desde donde está: apoyar el dedo no la hace saltar.
+priv fn draw_slider(mut v: native.View<Msg>, key: str, label: str, what: Slide, value: f32, w: f32, swell: f32, phase: f32, s: State, k: Look) {
+    let held = s.held is .Some(h) && h.what == what
+    let part = if s.held is .Some(h) && h.what == what { h.part } else { value }
+    v.col(key, native.Style { width: w, height: 48.0, justify: .Center, opacity: if held { 1.0 } else { 0.94 } }) { v =>
+        v.label("$label, ${(part * 100.0 + 0.5).to_u64()} %")
+        v.on_drag { d => .Slid { what, by: d.x / w, phase: d.phase } }
+        draw_wave(mut v, "w", w, 24.0, part, swell, phase, k)
+    }
+}
+
+priv fn draw_media(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    if !d.allows("media") { return }
+    let p = d.current() ?? return
+    let title = p.title ?? ""
+    let playing = p.playing == .Some(true)
+    if title.is_empty() && !playing { return }
+    let id = d.id.clone()
+    let name = p.name.clone()
+    card(mut v, "media", "", k) { v =>
+        v.col("t", native.Style { gap: 2.0 }) { v =>
+            v.lines("from", s.t("Sonando en $name", "Playing on $name"), 1, small_type(k.soft))
+            v.lines("title", if title.is_empty() { name } else { title }, 2, native.Style { color: k.ink, font_size: 19.0, line_height: 25.0, weight: .Semibold })
+            if p.artist is .Some(artist) && !artist.is_empty() { v.lines("artist", artist, 1, body_type(k.soft)) }
+        }
+        if p.length is .Some(len) && len > 0 {
+            let at = position(d, p, v.time())
+            let part = at.to_f32() / len.to_f32()
+            let swell = v.spring("swell", if playing { 3.2 } else { 0.0 }, native.SMOOTH)
+            let phase = if s.prefs.motion is .Full && !v.env.reduce_motion { (v.time() % 2400).to_f32() / 2400.0 } else { 0.0 }
+            draw_slider(mut v, "seek", s.t("Posición", "Position"), .Seek, part, w - 36.0, swell, phase, s, k)
+            v.row("times", native.Style { justify: .Between, margin_top: -14.0 }) { v =>
+                let shown = if s.held is .Some(h) && h.what is .Seek { (len.to_f64() * h.part.to_f64()).to_u64() } else { at }
+                v.text("a", aesy.model.time_text(shown / 1000), native.Style { tabular: true, ..small_type(k.soft) })
+                v.text("b", aesy.model.time_text(len / 1000), native.Style { tabular: true, ..small_type(k.soft) })
+            }
+        }
+        v.row("keys", native.Style { gap: 18.0, align: .Center, justify: .Center }) { v =>
+            let bare = Skin { bg: k.high, ink: k.ink }
+            if p.can_previous != .Some(false) { round(mut v, "prev", .Previous, s.t("Anterior", "Previous"), 52.0, bare, .Send { id: id.clone(), message: .PlayerDo { player: name.clone(), control: .Previous } }) }
+            // Suena: cuadrado blando. En pausa: círculo.
+            let shape = v.spring("shape", if playing { 22.0 } else { 34.0 }, native.SNAPPY)
+            v.col("play", native.Style { width: 68.0, height: 68.0, radius: shape, align: .Center, justify: .Center, background: k.primary, press_scale: 0.94, press_opacity: 0.86 }) { v =>
+                v.on_press(.Send { id: id.clone(), message: .PlayerDo { player: name.clone(), control: .Toggle } })
+                v.label(if playing { s.t("Pausar", "Pause") } else { s.t("Reproducir", "Play") })
+                v.role(.Button)
+                draw_icon(mut v, "i", if playing { .Pause } else { .Play }, 30.0, k.on_primary)
+            }
+            if p.can_next != .Some(false) { round(mut v, "next", .Next, s.t("Siguiente", "Next"), 52.0, bare, .Send { id: id.clone(), message: .PlayerDo { player: name.clone(), control: .Next } }) }
+        }
+    }
+}
+
+priv fn draw_volume(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    if !d.allows("volume") { return }
+    let sink = sink_of(d) ?? return
+    card(mut v, "volume", "", k) { v =>
+        v.row("top", native.Style { gap: 10.0, align: .Center }) { v =>
+            v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0 }) { v =>
+                v.text("a", s.t("Volumen de la PC", "PC volume"), head_type(k.ink))
+                if !sink.label.is_empty() { v.lines("b", sink.label, 1, small_type(k.soft)) }
+            }
+            round(mut v, "mute", if sink.muted { .Mute } else { .Volume }, if sink.muted { s.t("Volver a oír", "Unmute") } else { s.t("Silenciar", "Mute") }, 48.0, if sink.muted { k.tonal() } else { Skin { bg: k.low, ink: k.ink } }, .Mute)
+        }
+        v.row("bar", native.Style { gap: 6.0, align: .Center }) { v =>
+            let bare = Skin { bg: k.high, ink: k.soft }
+            round(mut v, "less", .Minus, s.t("Bajar", "Lower"), 44.0, bare, .Louder(-5))
+            draw_slider(mut v, "slide", s.t("Volumen", "Volume"), .Volume, volume_part(sink), w - 36.0 - 100.0, 0.0, 0.0, s, k)
+            round(mut v, "plus", .Plus, s.t("Subir", "Raise"), 44.0, bare, .Louder(5))
+        }
+    }
+}

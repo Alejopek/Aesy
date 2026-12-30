@@ -344,6 +344,16 @@ object LoopbackTest {
 
     private fun testMediaPolicy() {
         val policy = MediaPolicy()
+        val firstNames = policy.assignPlayerNames(listOf("session-a" to "Spotify", "session-b" to "Spotify"))
+        check(firstNames == mapOf("session-a" to "Spotify", "session-b" to "Spotify 2"), "MPRIS gives duplicate app sessions visible unique names")
+        val stableNames = policy.assignPlayerNames(listOf("session-b" to "Spotify", "session-a" to "Spotify"))
+        check(stableNames == firstNames, "MPRIS keeps a session name while it lives")
+        val positionPolicy = MediaPolicy()
+        val projected = positionPolicy.update(
+            listOf(MediaSnapshot("player", isPlaying = true, positionMs = 1000, lengthMs = 10_000, lastPositionUpdateTimeMs = 500, playbackSpeed = 1.5)),
+            1500,
+        ).filterIsInstance<MediaEmission.Delta>().single()
+        check(projected.fields["pos"] == 2500L, "MPRIS projects playing position from last position update and playback speed")
         val initial = MediaSnapshot("player", title = "title", artist = "artist", album = "album", canPlay = true, canPause = true, canSeek = true, canStop = true, canGoNext = true, canGoPrevious = true, lengthMs = 10_000, volume = 40)
         val first = policy.update(listOf(initial), 0)
         check(first.firstOrNull() == MediaEmission.PlayerList(listOf("player")), "MPRIS announces current players")
@@ -379,6 +389,28 @@ object LoopbackTest {
         check(rate.update(listOf(current), 400).filterIsInstance<MediaEmission.Delta>().isEmpty(), "MPRIS suppresses fifth packet in one second")
         check(rate.flush(1000).filterIsInstance<MediaEmission.Delta>().single().fields["title"] == "pending", "MPRIS sends latest state after rate window")
         println("OK MPRIS (deltas, límites, controles y ritmo)")
+    }
+
+    private fun testClipboardPolicy() {
+        val policy = ClipboardPolicy()
+        val text = "safe text"
+        check(policy.localText(text, sensitive = true, timestampMs = 10, manual = true) == LocalClipboardDecision.Sensitive, "EN-3 refuses sensitive clipboard text")
+        check(policy.localText(null, sensitive = false, timestampMs = 10, manual = true) == LocalClipboardDecision.Empty, "manual clipboard request reports empty text")
+        check(policy.localText("x".repeat(ClipboardPolicy.MAX_BYTES + 1), false, 10, true) == LocalClipboardDecision.TooLarge, "clipboard enforces 256 KiB")
+        check(policy.localText(text, false, 100, false) == LocalClipboardDecision.Send(text, 100), "clipboard sends changed text")
+        check(policy.localText(text, false, 101, false) == LocalClipboardDecision.Ignore, "clipboard deduplicates unchanged text")
+        check(policy.receive("older", 100, 1000) == RemoteClipboardDecision.Ignore, "clipboard connect ignores timestamp equal to own change")
+        check(policy.receive("older", 99, 1000) == RemoteClipboardDecision.Ignore, "clipboard connect ignores older timestamp")
+        check(policy.receive("newer", 102, 1000) == RemoteClipboardDecision.Apply("newer"), "clipboard connect applies newer timestamp")
+        check(policy.localText("newer", false, 1100, false) == LocalClipboardDecision.Ignore, "clipboard does not echo received content")
+        check(policy.localText("newer", false, 3000, false) == LocalClipboardDecision.Send("newer", 3000), "clipboard does not keep stale echo suppression")
+        check(policy.receive("plain", null, 3001) == RemoteClipboardDecision.Apply("plain"), "clipboard accepts unversioned clipboard packet")
+        check(policy.localText("plain", false, 3002, true) == LocalClipboardDecision.Send("plain", 3002), "clipboard honors an explicit send request")
+        check(policy.localText("a".repeat(ClipboardPolicy.MAX_BYTES), false, 103, true) is LocalClipboardDecision.Send, "clipboard accepts exactly 256 KiB")
+        val sensitiveOwn = ClipboardPolicy()
+        check(sensitiveOwn.localText("secret", true, 500, false) == LocalClipboardDecision.Sensitive, "EN-3 tracks sensitive local changes without sending them")
+        check(sensitiveOwn.receive("stale", 499, 500) == RemoteClipboardDecision.Ignore, "clipboard freshness includes a sensitive local change")
+        println("OK EN-3 (portapapeles: sensible, eco, frescura y límites)")
     }
 
     private fun testNoClientCertRejected() {
@@ -481,17 +513,49 @@ object LoopbackTest {
         println("OK LI-2 (saludo TLS sin respuesta -> corte en ${elapsedMs.get()} ms)")
     }
 
-    private fun testEventBuffer() {
-        val buf = EventBuffer(4)
-        buf.push("""{"event":"devices","n":1}""", isDevices = true)
-        buf.push("""{"event":"packet","n":2}""", isDevices = false)
-        buf.push("""{"event":"packet","n":3}""", isDevices = false)
-        buf.push("""{"event":"packet","n":4}""", isDevices = false)
-        buf.push("""{"event":"packet","n":5}""", isDevices = false)
-        val out = buf.drainJson()
-        check(out.contains("\"devices\"") && out.contains("\"n\":5"), "EventBuffer must keep last devices event")
-        check(!out.contains("\"n\":2"), "EventBuffer must drop oldest non-devices event")
-        println("OK EventBuffer (tope y conservacion del ultimo devices)")
+    private fun testSnapshotState() {
+        val state = SnapshotState()
+        state.hosts(listOf("192.0.2.1"))
+        state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":true},{"id":"off","paired":true,"online":false}]}""")
+        state.packet("phone", JsonObj().put("type", "kdeconnect.battery").put("body", JsonObj().put("level", 72)))
+        state.packet("phone", JsonObj().put("type", "aesy.theme").put("body", JsonObj().put("accent", 123)))
+        for (n in 1L..45L) state.transfer("""{"event":"transfer","no":$n,"state":"done"}""")
+        val events = Json.parseObj(state.snapshotJson())?.arr("events")?.items.orEmpty()
+        check(events.size == 44, "snapshot has devices, hosts, two packets, and only 40 transfers")
+        check((events[0] as JsonObj).str("event") == "devices", "snapshot starts with devices")
+        check((events[1] as JsonObj).str("event") == "hosts", "snapshot includes manual hosts second")
+        check((events[2] as JsonObj).obj("packet")?.str("type") == "kdeconnect.battery", "battery packet follows devices")
+        check((events[3] as JsonObj).obj("packet")?.str("type") == "aesy.theme", "theme packet follows battery")
+        check((events[4] as JsonObj).long("no") == 6L && (events.last() as JsonObj).long("no") == 45L, "snapshot keeps latest 40 transfers")
+        state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":false}]}""")
+        check(!state.snapshotJson().contains("kdeconnect.battery") && !state.snapshotJson().contains("aesy.theme"), "disconnect forgets battery and theme")
+        println("OK snapshot (orden, paquetes conectados, transfers acotadas y limpieza al desconectar)")
+    }
+
+    private fun testManualHosts() {
+        val hosts = ManualHosts()
+        for (n in 1..16) check(hosts.update("192.0.2.$n", true), "host below limit accepted")
+        check(!hosts.update("192.0.2.17", true), "host cap is 16")
+        check(hosts.update("192.0.2.1", false) && hosts.all().size == 15, "on false removes host")
+        check(hosts.update("192.0.2.17", true), "removed slot is reusable")
+        check(!hosts.update("999.0.2.1", true), "invalid IPv4 refused")
+        println("OK hosts (tope 16, alta, baja y dirección inválida)")
+    }
+
+    private fun testPluginContracts() {
+        val sends = PluginContracts.SENDS.toSet()
+        val accepts = PluginContracts.ACCEPTS.toSet()
+        check(sends.size == PluginContracts.SENDS.size, "plugin send capabilities are unique")
+        check(accepts.size == PluginContracts.ACCEPTS.size, "plugin receive capabilities are unique")
+        for (type in listOf(
+            "kdeconnect.mpris.request", "kdeconnect.systemvolume.request", "kdeconnect.ping",
+            "kdeconnect.findmyphone.request", "kdeconnect.share.request", "kdeconnect.mousepad.request",
+        )) check(type in sends, "plugin sends $type")
+        for (type in listOf("kdeconnect.mpris", "kdeconnect.systemvolume", "aesy.theme")) {
+            check(type in accepts, "plugin accepts $type")
+        }
+        check("kdeconnect.share.request" in sends && "kdeconnect.clipboard" in sends, "share text/link and clipboard can be sent")
+        println("OK PE-2 (capacidades anunciadas cubren paquetes emitidos y atendidos)")
     }
 
     private fun testFilesCore() {
@@ -767,7 +831,9 @@ object LoopbackTest {
     fun main(args: Array<String>) {
         check(args.isNotEmpty(), "usage: LoopbackTest <path-to-libaesy.so>")
         Core.loadPath(args[0])
-        testEventBuffer()
+        testSnapshotState()
+        testManualHosts()
+        testPluginContracts()
         testFilesCore()
         testIdentityTooLong()
         testNoClientCertRejected()
@@ -775,6 +841,7 @@ object LoopbackTest {
         testEngineFilePacketsBothDirections()
         testNotificationPolicy()
         testMediaPolicy()
+        testClipboardPolicy()
         testFileTlsCommitAndCancel()
         testMutualTlsAndPinning()
         println("OK TODAS LAS PRUEBAS PASARON")

@@ -9,6 +9,7 @@ export EXPO_NO_TELEMETRY=1 CI=1 NODE_ENV=production
 out="$PWD/modules/aesy/android/src/main/jniLibs/arm64-v8a"
 mkdir -p "$out"
 rm -f workspace.blood
+bash compartir.sh
 (cd bridge && blood build . --emit cdylib --target android-arm64 -o "$out/libaesy.so")
 npx expo prebuild -p android --no-install --no-clean
 cd android

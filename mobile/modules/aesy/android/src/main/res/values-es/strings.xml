@@ -2,6 +2,13 @@
 <resources>
     <string name="aesy_app_name">Aesy</string>
     <string name="aesy_notification_listener">Acceso a notificaciones de Aesy</string>
+    <string name="aesy_clipboard_send">Enviar portapapeles</string>
+    <string name="aesy_clipboard_tile">Enviar portapapeles</string>
+    <string name="aesy_clipboard_sensitive">No se envió el contenido sensible del portapapeles</string>
+    <string name="aesy_clipboard_too_large">El texto del portapapeles es demasiado grande</string>
+    <string name="aesy_clipboard_no_devices">No hay equipos conectados para enviar</string>
+    <string name="aesy_clipboard_sent">Portapapeles enviado a %1$s</string>
+    <string name="aesy_clipboard_empty">El portapapeles no tiene texto para enviar</string>
     <string name="aesy_channel_service">Conexión de Aesy</string>
     <string name="aesy_channel_ping">Ping</string>
     <string name="aesy_channel_alarm">Encontrar teléfono</string>

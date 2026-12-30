@@ -15,6 +15,8 @@ data class MediaSnapshot(
     val positionMs: Long = 0,
     val lengthMs: Long = 0,
     val volume: Int? = null,
+    val lastPositionUpdateTimeMs: Long = 0,
+    val playbackSpeed: Double = 1.0,
 )
 
 sealed interface MediaEmission {
@@ -38,13 +40,39 @@ class MediaPolicy {
     private val current = LinkedHashMap<String, MediaSnapshot>()
     private val lastSent = LinkedHashMap<String, MediaSnapshot>()
     private val sentAt = LinkedHashMap<String, java.util.ArrayDeque<Long>>()
+    private val playerNamesBySession = LinkedHashMap<String, String>()
+
+    @Synchronized
+    fun assignPlayerNames(sessions: List<Pair<String, String>>): Map<String, String> {
+        val unique = LinkedHashMap<String, String>()
+        for ((session, application) in sessions.take(MAX_PLAYERS)) {
+            if (session.isNotEmpty() && session !in unique) {
+                unique[session] = application.trim().take(MAX_TEXT_CHARS).ifEmpty { "Media player" }
+            }
+        }
+        playerNamesBySession.keys.retainAll(unique.keys)
+        val occupied = playerNamesBySession.values.toMutableSet()
+        for ((session, base) in unique) {
+            if (session in playerNamesBySession) continue
+            var name = base
+            var suffix = 2
+            while (name in occupied) {
+                val tail = " $suffix"
+                name = base.take(MAX_TEXT_CHARS - tail.length) + tail
+                suffix++
+            }
+            playerNamesBySession[session] = name
+            occupied.add(name)
+        }
+        return LinkedHashMap(playerNamesBySession)
+    }
 
     @Synchronized
     fun update(snapshots: List<MediaSnapshot>, nowMs: Long): List<MediaEmission> {
         val next = LinkedHashMap<String, MediaSnapshot>()
         for (snapshot in snapshots.take(MAX_PLAYERS)) {
             val key = snapshot.player.take(MAX_TEXT_CHARS)
-            if (key.isNotEmpty() && key !in next) next[key] = normalize(snapshot.copy(player = key))
+            if (key.isNotEmpty() && key !in next) next[key] = normalize(snapshot.copy(player = key), nowMs)
         }
         val output = mutableListOf<MediaEmission>()
         if (current.keys.toList() != next.keys.toList()) output.add(MediaEmission.PlayerList(next.keys.toList()))
@@ -151,14 +179,19 @@ class MediaPolicy {
         "length" to state.lengthMs,
     ).apply { state.volume?.let { put("volume", it) } }
 
-    private fun normalize(state: MediaSnapshot): MediaSnapshot {
+    private fun normalize(state: MediaSnapshot, nowMs: Long): MediaSnapshot {
         val length = state.lengthMs.coerceIn(0, MAX_POSITION_MS)
-        val position = state.positionMs.coerceIn(0, if (length > 0) length else MAX_POSITION_MS)
+        val maxPosition = if (length > 0) length else MAX_POSITION_MS
+        val basePosition = state.positionMs.coerceIn(0, maxPosition)
+        val elapsed = (nowMs - state.lastPositionUpdateTimeMs).coerceAtLeast(0L)
+        val projected = if (state.isPlaying && state.playbackSpeed.isFinite()) {
+            (basePosition.toDouble() + elapsed.toDouble() * state.playbackSpeed).coerceIn(0.0, maxPosition.toDouble()).toLong()
+        } else basePosition
         return state.copy(
             title = state.title.take(MAX_TEXT_CHARS),
             artist = state.artist.take(MAX_TEXT_CHARS),
             album = state.album.take(MAX_TEXT_CHARS),
-            positionMs = position,
+            positionMs = projected,
             lengthMs = length,
             volume = state.volume?.coerceIn(0, MAX_VOLUME),
         )

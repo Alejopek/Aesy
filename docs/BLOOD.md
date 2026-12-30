@@ -2,6 +2,90 @@
 
 Registro honesto, actualizado al cerrar cada etapa. Versión: 0.0.26.
 
+## Etapa 1: la primera versión
+
+### El veredicto, corto
+
+Blood **sirvió** para una aplicación real de red, con daemon, interfaz de escritorio y app de Android, y el 66 %
+del código propio está en Blood. Lo mejor fue `core/`: el mismo código decide en la PC y en el teléfono, sin
+tocar un socket. Lo peor son los bordes: lo que `std`, `pkg/ui` y Blood Native todavía no cubren obliga a
+escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de lo que enseñan.
+
+### Salió bien
+
+- **Un solo cerebro en dos sistemas.** `core/` no declara `needs`: recibe bytes y hora, y devuelve acciones. El
+  daemon lo enlaza y Android lo carga por JNI, sin C en el medio. Los permisos y el emparejamiento se
+  escribieron una vez.
+- **Protocolos enteros en Blood puro.** D-Bus, PulseAudio, MPRIS y los avisos del escritorio son bytes sobre un
+  socket y no necesitaron ningún shim.
+- **Los programas son chicos y quietos.** El daemon pesa 1,3 MB, usa 12 MB de memoria y no gasta CPU en reposo.
+- **`verify.property` y `--fuzz` en el compilador.** Los parsers de red se probaron con entradas al azar sin
+  sumar ninguna herramienta.
+- **`blood check` en menos de un segundo** y mensajes que dicen el arreglo. Escribir de a poco funciona.
+- **Probar la interfaz sin pantalla.** `native.Test` y `ui` dejan tocar, escribir y leer lo dibujado en
+  milisegundos. La vista previa web de Blood Native mostró un error que las pruebas no podían ver: suponíamos
+  mal cómo llega la respuesta de un módulo, y las pruebas repetían el mismo supuesto.
+
+### Costó
+
+- **Closures y préstamos.** No se guarda en una variable un closure que captura, no se mueve lo capturado y los
+  parámetros mutables se anotan distinto que en una función. Se aprende a pedir copias.
+- **`.Some` y `.None` necesitan tipo esperado**, las listas literales también, y `a == .Some(x)` mueve `x`.
+- **Fallas dichas a medias en `Vec`.** `remove`, `pop` e `insert` obligan a atender un `NotFound` aunque el
+  índice venga de un `for` sobre la misma lista.
+- **No hay enteros de 128 bits**, ni crear carpetas de una vez, ni pasar descriptores por un socket, ni reservar
+  lugar para un archivo sin escribirlo.
+- **Un paquete local no entra en Blood Native.** Genera un `workspace.blood` con tres miembros fijos, y Blood no
+  acepta carpetas de afuera ni enlaces. Copiamos el código antes de compilar (`mobile/compartir.sh`).
+- **Blood Native da un solo dedo.** El touchpad necesita dos y tres: es una vista en Kotlin.
+- **`pkg/ui` en Linux:** no recibe archivos arrastrados (shim de 448 líneas), pide cuadros sin parar si se usa
+  `sh.frame()`, admite 256 trazos por lienzo, y no tiene lector de pantalla ni método de entrada. Las dos
+  últimas son una falta de accesibilidad que Aesy hereda.
+- **No hay nadie a quien preguntarle.** Ningún modelo conoce el lenguaje: todo sale de `blood guide`, `blood map`
+  y leer la fuente. Alcanza, pero se paga en cada función nueva.
+
+### Bugs encontrados
+
+| Bug | Caso mínimo | Qué hicimos |
+|---|---|---|
+| El compilador se corta con `FillOccupied` al compilar un programa que `check` acepta | `blood-bugs/001-build-fill-occupied` | Reescribir la expresión |
+
+No se abrió ningún issue.
+
+### Porcentaje de código en Blood
+
+Líneas con contenido, sin pruebas, sin lo generado y sin los programas de prueba.
+
+| Parte | Blood | Otro |
+|---|---:|---:|
+| `core/`, `model/`, `theme/` | 2826 | 0 |
+| `daemon/`, `cli/` | 1997 | 0 |
+| `linux/` | 3535 | 0 |
+| `desktop/` | 1414 | 0 |
+| `native/` | 297 | 1708 C |
+| `mobile/src`, `mobile/bridge` | 1646 | 33 Java |
+| `mobile/modules` | 0 | 4393 Kotlin |
+| **Total** | **11715 (66 %)** | **6134** |
+
+Casi todo lo que no es Blood está en Android: servicio, TLS, avisos, archivos y sesiones multimedia.
+
+### Mediciones
+
+En la PC, con dos Aesy en una red virtual (`pruebas/`). **Nada de esto se midió todavía con el teléfono real.**
+
+| Objetivo | Resultado | Cumple |
+|---|---|---|
+| CPU del daemon en reposo < 0,5 % | 0,000 % en 30 s, unido a otro | Sí |
+| Memoria del daemon < 40 MB | 11,8 MB; 12,5 MB después de 120 archivos | Sí |
+| Ventana oculta: 0 cuadros | 0 | Sí |
+| Ventana visible sin perder cuadros | 60 por segundo enviando; en reposo 1,3 % de CPU | Sí |
+| Entrada remota p95 < 20 ms | 0,21 ms, sin Wi-Fi ni pantalla en el medio | Falta el teléfono |
+| Transferencia >= 80 % de iperf3 | 343 MiB/s entre dos daemons | Falta el Wi-Fi |
+| Reconexión < 3 s | 40 ms si el otro reinicia, 680 ms si se corta la red | Falta el teléfono |
+| Resistencia, 8 h | RESISTENCIA | |
+
+La ventana usa 68 a 70 MB, contra 161 de la prueba B.
+
 ## Fase 0
 
 ### Salió bien

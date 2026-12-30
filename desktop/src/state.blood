@@ -117,6 +117,13 @@ fn State.device(s: State) -> Option<aesy.model.Device> {
     if s.model.devices.is_empty() { .None } else { .Some(s.model.devices[0].clone()) }
 }
 
+/// Se fue el equipo que se estaba mirando: lo que quedó a medio escribir o confirmar era para él, no para el que sigue.
+fn State.let_go(mut s: State) {
+    if s.picked.is_empty() || s.model.at(s.picked) is .Some(_) { return }
+    s.picked = ""
+    if s.typing is .Text || s.typing is .Reply(_) || s.typing is .Unpair { s.write_in(.None) }
+}
+
 priv fn State.say(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = text.clone()
     s.toast_no += 1

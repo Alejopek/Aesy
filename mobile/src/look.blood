@@ -1,0 +1,97 @@
+namespace app
+
+// Colores y las piezas que se repiten.
+
+@derive(Copy, Eq)
+struct Look {
+    dark: bool
+    surface: native.Color
+    low: native.Color
+    high: native.Color
+    ink: native.Color
+    soft: native.Color
+    line: native.Color
+    primary: native.Color
+    on_primary: native.Color
+    tint: native.Color
+    on_tint: native.Color
+    error: native.Color
+    on_error: native.Color
+}
+
+priv fn blend(a: u32, b: u32, t: f32) -> native.Color { native.rgb(a).mix(native.rgb(b), t) }
+
+/// Un cambio de paleta pasa por los tonos del medio.
+fn Look.between(a: aesy.theme.Palette, b: aesy.theme.Palette, t: f32) -> Look {
+    Look {
+        dark: b.dark
+        surface: blend(a.surface, b.surface, t), low: blend(a.surface_low, b.surface_low, t), high: blend(a.surface_high, b.surface_high, t)
+        ink: blend(a.on_surface, b.on_surface, t), soft: blend(a.on_surface_variant, b.on_surface_variant, t), line: blend(a.outline, b.outline, t)
+        primary: blend(a.primary, b.primary, t), on_primary: blend(a.on_primary, b.on_primary, t)
+        tint: blend(a.primary_container, b.primary_container, t), on_tint: blend(a.on_primary_container, b.on_primary_container, t)
+        error: blend(a.error, b.error, t), on_error: blend(a.on_error, b.on_error, t)
+    }
+}
+
+@derive(Copy)
+struct Skin { bg: native.Color, ink: native.Color }
+
+fn Look.filled(k: Look) -> Skin { Skin { bg: k.primary, ink: k.on_primary } }
+fn Look.tonal(k: Look) -> Skin { Skin { bg: k.tint, ink: k.on_tint } }
+fn Look.quiet(k: Look) -> Skin { Skin { bg: k.high, ink: k.ink } }
+fn Look.danger(k: Look) -> Skin { Skin { bg: k.error, ink: k.on_error } }
+
+/// Un título de sección, un párrafo y lo secundario.
+fn head_type(ink: native.Color) -> native.Style { native.Style { color: ink, font_size: 17.0, line_height: 23.0, weight: .Semibold } }
+fn body_type(ink: native.Color) -> native.Style { native.Style { color: ink, font_size: 15.0, line_height: 21.0 } }
+fn small_type(ink: native.Color) -> native.Style { native.Style { color: ink, font_size: 13.0, line_height: 18.0 } }
+
+fn draw_icon(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, ink: native.Color) {
+    let shape = native.Shape { fill: .None, stroke: .Solid(ink), stroke_width: icon.weight(), stroke_cap: .Round, stroke_join: .Round }
+    v.svg(key, native.Svg { width: size, height: size, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v => v.path("p", icon_path(icon), shape) }
+}
+
+/// Un círculo de color con el ícono adentro.
+fn badge(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, skin: Skin) {
+    v.col(key, native.Style { width: size, height: size, radius: size * 0.5, background: skin.bg, align: .Center, justify: .Center }) { v =>
+        draw_icon(mut v, "i", icon, size * 0.5, skin.ink)
+    }
+}
+
+fn pill(mut v: native.View<Msg>, key: str, icon: Option<aesy.model.Icon>, label: str, skin: Skin, msg: Msg) {
+    let box = native.Style {
+        height: 48.0, padding_x: 20.0, radius: 24.0, gap: 8.0, align: .Center, justify: .Center, background: skin.bg, press_scale: 0.96, press_opacity: 0.86
+    }
+    v.row(key, box) { v =>
+        v.on_press(msg.clone())
+        v.label(label)
+        v.role(.Button)
+        if icon is .Some(i) { draw_icon(mut v, "i", i, 20.0, skin.ink) }
+        v.text("t", label, native.Style { color: skin.ink, font_size: 15.0, weight: .Semibold })
+    }
+}
+
+/// Un botón redondo: el dibujo no dice solo qué hace, así que siempre lleva `label`.
+fn round(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, label: str, size: f32, skin: Skin, msg: Msg) {
+    v.col(key, native.Style { width: size, height: size, radius: size * 0.5, align: .Center, justify: .Center, background: skin.bg, press_scale: 0.92, press_opacity: 0.8 }) { v =>
+        v.on_press(msg.clone())
+        v.label(label)
+        v.role(.Button)
+        draw_icon(mut v, "i", icon, size * 0.46, skin.ink)
+    }
+}
+
+fn card(mut v: native.View<Msg>, key: str, title: str, k: Look, body: |mut native.View<Msg>| -> ()) {
+    v.col(key, native.Style { background: k.high, radius: 26.0, padding: 18.0, gap: 14.0 }) { v =>
+        if !title.is_empty() {
+            v.col("head", native.Style {}) { v => v.role(.Header); v.text("t", title, head_type(k.ink)) }
+        }
+        body(mut v)
+    }
+}
+
+fn write_in(mut v: native.View<Msg>, key: str, hint: str, value: str, field: native.Field, k: Look) {
+    let look = native.Style { height: 52.0, padding_x: 16.0, radius: 18.0, background: k.low, color: k.ink, font_size: 16.0, grow: 1.0, shrink: 1.0, basis: 0.0 }
+    v.field(key, value, native.Field { placeholder: hint.clone(), placeholder_color: k.soft, tint: k.primary, autofocus: true, ..field }, look) { move t => .Draft(move t) }
+    v.on_submit(.Submit)
+}

@@ -1,0 +1,70 @@
+package dev.aesy
+
+sealed interface LocalClipboardDecision {
+    data object Ignore : LocalClipboardDecision
+    data object Empty : LocalClipboardDecision
+    data object Sensitive : LocalClipboardDecision
+    data object TooLarge : LocalClipboardDecision
+    data object NoDevices : LocalClipboardDecision
+    data class Sent(val names: List<String>) : LocalClipboardDecision
+    data class Send(val content: String, val timestamp: Long) : LocalClipboardDecision
+}
+
+sealed interface RemoteClipboardDecision {
+    data object Ignore : RemoteClipboardDecision
+    data class Apply(val content: String) : RemoteClipboardDecision
+}
+
+/** Clipboard filtering and freshness rules, kept independent of Android. */
+class ClipboardPolicy {
+    private var latestOwnChangeMs = 0L
+    private var latestRemoteTimestampMs = 0L
+    private var lastSentText: String? = null
+    private var remoteTextToSuppress: String? = null
+    private var remoteSuppressionUntilMs = 0L
+
+    @Synchronized
+    fun localText(content: String?, sensitive: Boolean, timestampMs: Long, manual: Boolean): LocalClipboardDecision {
+        if (content == null) {
+            if (manual) return LocalClipboardDecision.Empty
+            if (!manual && remoteTextToSuppress != null && timestampMs <= remoteSuppressionUntilMs) {
+                remoteTextToSuppress = null
+                return LocalClipboardDecision.Ignore
+            }
+            if (!manual) latestOwnChangeMs = maxOf(latestOwnChangeMs, timestampMs)
+            remoteTextToSuppress = null
+            return LocalClipboardDecision.Ignore
+        }
+        if (!manual && content == remoteTextToSuppress && timestampMs <= remoteSuppressionUntilMs) {
+            remoteTextToSuppress = null
+            return LocalClipboardDecision.Ignore
+        }
+        if (timestampMs > remoteSuppressionUntilMs) remoteTextToSuppress = null
+        if (!manual) latestOwnChangeMs = maxOf(latestOwnChangeMs, timestampMs)
+        if (sensitive) return LocalClipboardDecision.Sensitive
+        if (content.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return LocalClipboardDecision.TooLarge
+        if (!manual && content == lastSentText) return LocalClipboardDecision.Ignore
+        lastSentText = content
+        return LocalClipboardDecision.Send(content, timestampMs)
+    }
+
+    @Synchronized
+    fun receive(content: String?, timestampMs: Long?, observedAtMs: Long): RemoteClipboardDecision {
+        if (content == null || content.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return RemoteClipboardDecision.Ignore
+        if (timestampMs != null) {
+            if (timestampMs <= maxOf(latestOwnChangeMs, latestRemoteTimestampMs)) return RemoteClipboardDecision.Ignore
+            latestRemoteTimestampMs = timestampMs
+        }
+        remoteTextToSuppress = content
+        remoteSuppressionUntilMs = observedAtMs + ECHO_WINDOW_MS
+        return RemoteClipboardDecision.Apply(content)
+    }
+
+    @Synchronized
+    fun latestOwnChangeMs(): Long = latestOwnChangeMs
+
+    companion object {
+        const val MAX_BYTES = 256 * 1024
+        private const val ECHO_WINDOW_MS = 1500L
+    }
+}

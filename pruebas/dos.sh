@@ -3,7 +3,11 @@
 a() { XDG_RUNTIME_DIR=$tmp/a aesy "$@"; }
 b() { XDG_RUNTIME_DIR=$tmp/b aesy "$@"; }
 prender_a() { env XDG_RUNTIME_DIR=$tmp/a AESY_STATE=$tmp/a/s AESY_NAME=Uno AESY_DOWNLOADS=$tmp/a/bajadas "${entorno_a[@]}" aesyd 2>>"$tmp/a.log" & pa=$!; }
-prender_b() { XDG_RUNTIME_DIR=$tmp/b AESY_STATE=$tmp/b/s AESY_NAME=Dos AESY_DOWNLOADS=$tmp/b/bajadas en_b env "${entorno_b[@]}" "$(command -v aesyd)" 2>>"$tmp/b.log" & pb=$!; }
+# Con `exec`, $pb es el daemon y no un shell que lo espera.
+prender_b() {
+    ( export XDG_RUNTIME_DIR=$tmp/b AESY_STATE=$tmp/b/s AESY_NAME=Dos AESY_DOWNLOADS=$tmp/b/bajadas
+      exec nsenter --net="/proc/$otra/ns/net" --preserve-credentials -- env "${entorno_b[@]}" "$(command -v aesyd)" ) 2>>"$tmp/b.log" & pb=$!
+}
 # Espera hasta N centésimas a que se cumpla una orden.
 hasta() { local n=$1; shift; for _ in $(seq "$n"); do if "$@" >/dev/null 2>&1; then return 0; fi; sleep 0.01; done; return 1; }
 ok() { echo "OK    $1"; }

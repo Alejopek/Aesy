@@ -17,17 +17,18 @@ class AesyModule : Module() {
             Prop("modifiers") { view: AesyTouchpad, value: String? -> view.setModifiers(value) }
         }
 
-        OnCreate {
-            AesyService.eventSink = { line ->
-                sendEvent("onEvent", mapOf("line" to line))
-            }
-        }
-
         OnActivityEntersForeground {
+            attach()
             AesyService.active?.broadcastAnnouncement()
         }
 
+        OnActivityEntersBackground {
+            AesyService.eventSink = null
+        }
+
         Function("start") {
+            // La pantalla ya puede estar al frente cuando se carga el módulo.
+            attach()
             val context = appContext.reactContext ?: return@Function false
             val intent = Intent(context, AesyService::class.java).putExtra("announce", true)
             context.startForegroundService(intent)
@@ -41,9 +42,9 @@ class AesyModule : Module() {
                 .toJson()
             svc.request(json)
         }
+    }
 
-        Function("drain") {
-            AesyService.events.drainJson()
-        }
+    private fun attach() {
+        AesyService.eventSink = { line -> sendEvent("onEvent", mapOf("line" to line)) }
     }
 }

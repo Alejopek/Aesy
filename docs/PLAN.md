@@ -22,6 +22,9 @@ core/            Blood puro, sin E/S: paquetes, estados, emparejamiento, permiso
 daemon/          Blood, Linux: red, plugins, IPC
 desktop/         Blood + pkg/ui
 cli/             Blood: controla el daemon
+linux/           Blood: D-Bus, avisos, MPRIS y volumen
+model/           Blood: el estado y los textos que comparten las dos interfaces
+theme/           Blood: paletas, contraste y colores de Caelestia
 mobile/          Blood Native (Expo)
 mobile/modules/  Kotlin mínimo
 native/          Shims en C
@@ -59,16 +62,16 @@ De punta a punta, una función por vez. El orden reduce riesgo: primero lo que t
 
 La interfaz de cada función se hace junto con ella. **Se para al terminar.**
 
-| Pieza | Escribe | Revisa |
+| Pieza | Escribió | Revisó |
 |---|---|---|
-| `core/` | Claude | Antigravity |
-| `native/wayland` (C): puntero, teclado y portapapeles | Codex | Claude y Antigravity |
-| `linux/dbus` y `linux/pulse` (Blood) | Claude | Antigravity |
-| `daemon/`, `cli/` | Claude | Antigravity |
-| `desktop/` | Claude | Antigravity |
+| `core/`, `daemon/`, `cli/` | Claude | Antigravity, y Codex la segunda vuelta ([daemon](revisiones/daemon.md)) |
+| `native/tls` | Codex | Claude y Antigravity |
+| `native/wayland`, `native/drop` | Codex | Claude |
+| `linux/` (D-Bus, avisos, MPRIS, volumen) | Antigravity | Claude |
+| `desktop/`, `model/` | Claude | Codex ([ventana](revisiones/ventana.md)) |
 | Paletas oficiales y su prueba de contraste | Antigravity | Claude |
-| `mobile/modules` (Kotlin): TLS, servicio, notificaciones | Codex | Claude y Antigravity |
-| `mobile/` (Blood Native) | Claude | Antigravity |
+| `mobile/modules` (Kotlin) | Antigravity y Codex | Claude |
+| Touchpad, `mobile/src` | Claude, sobre una base de Codex | Codex ([app](revisiones/app.md)) |
 
 ## Etapa 2
 

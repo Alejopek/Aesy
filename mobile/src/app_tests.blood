@@ -1,0 +1,144 @@
+namespace app
+
+priv const PC: str = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"desktop\",\"paired\":true,\"online\":true,\"allowed\":[\"battery\",\"media\",\"volume\",\"clipboard\",\"text\",\"theme\"]}"
+priv const HEAD: str = "root/nav/home/page/body/head/title"
+priv const DETAIL: str = "root/nav/home/page/body/head/detail"
+
+/// Abierta, con los ajustes leídos y el servicio en marcha.
+priv fn open(events: str) -> native.Test<State, Msg> {
+    let t = native.Test.open<State, Msg>(init(), draw, on)
+    t.reply("storage", 404, "")
+    t.reply("Aesy", 200, "true")
+    t.reply("Aesy", 200, "{\"ok\":true,\"events\":[$events]}")
+    t.reply("Aesy", 200, "{\"ok\":true,\"notifications\":true,\"post\":true,\"battery\":true,\"maker\":\"xiaomi\",\"language\":\"es\",\"accent\":8421504}")
+    t
+}
+
+priv fn devices(list: str) -> str { "{\"event\":\"devices\",\"devices\":[$list]}" }
+priv fn packet_event(id: str, kind: str, body: str) -> str { "{\"event\":\"packet\",\"id\":\"$id\",\"packet\":{\"type\":\"kdeconnect.$kind\",\"body\":$body}}" }
+priv fn hear(mut t: native.Test<State, Msg>, line: str) { t.emit("Aesy", "onEvent", "{\"line\":${std.json.encode(line)}}") }
+
+test "al abrir espera al servicio y muestra la PC unida" {
+    let t = native.Test.open<State, Msg>(init(), draw, on)
+    t.reply("storage", 404, "")
+    t.reply("Aesy", 200, "true")
+    // Recién arrancado todavía no contesta: se vuelve a preguntar.
+    t.reply("Aesy", 200, "{\"ok\":false,\"why\":\"stopped\"}")
+    t.reply("Aesy", 200, "{\"ok\":true,\"language\":\"es\"}")
+    assert !t.has(HEAD) && t.has("root/nav/home/page/body/stage")
+    t.wait(250.0)
+    t.reply("Aesy", 200, "{\"ok\":true,\"events\":[${devices(PC)}]}")
+    assert t.text(HEAD) == "arch-ale" && t.text(DETAIL) == "Conectada"
+    hear(mut t, packet_event("pc", "battery", "{\"currentCharge\":64,\"isCharging\":false}"))
+    assert t.text(DETAIL) == "Conectada, batería al 64 %"
+}
+
+test "si el servicio no arranca lo dice y deja probar de nuevo" {
+    let t = native.Test.open<State, Msg>(init(), draw, on)
+    t.reply("storage", 404, "")
+    t.reply("Aesy", 200, "true")
+    for i in 0..MAX_TRIES {
+        t.reply("Aesy", 200, "{\"ok\":false,\"why\":\"tcp_bind\"}")
+        if i == 0 { t.reply("Aesy", 200, "{\"ok\":true,\"language\":\"es\"}") }
+        t.wait(250.0)
+    }
+    assert t.text(HEAD) == "El servicio no arrancó"
+    t.tap("root/nav/home/page/body/again/go")
+    t.reply("Aesy", 200, "{\"ok\":true,\"events\":[${devices(PC)}]}")
+    assert t.text(HEAD) == "arch-ale"
+}
+
+test "PE-1: lo apagado se ofrece encender, no se usa" {
+    let t = open(devices(PC))
+    t.tap("root/nav/home/page/body/main/side/files")
+    assert !t.called("Aesy", "request").contains("pick")
+    assert t.app.state.asks.is_empty()
+    t.reply("alert", 1, "Encender")
+    assert [a.body.clone() for a in t.app.state.asks] == ["{\"do\":\"allow\",\"id\":\"pc\",\"feature\":\"files\",\"on\":true}".clone(), "{\"do\":\"pick\",\"id\":\"pc\"}"]
+    t.tap("root/nav/home/page/body/main/side/clip")
+    assert t.called("Aesy", "request") == argument("{\"do\":\"clip\",\"id\":\"pc\"}")
+}
+
+test "EM-1: solo se confirma un pedido del otro lado, y con el código que se ve" {
+    let asking = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"desktop\",\"paired\":false,\"online\":true,\"allowed\":[],\"asking\":{\"code\":\"1A2B3C4D\",\"theirs\":false,\"confirmed\":false}}"
+    let t = open(devices(asking))
+    assert t.text("root/nav/home/page/body/pairing/c/code") == "1A2B 3C4D"
+    assert !t.has("root/nav/home/page/body/pairing/answer/yes")
+    hear(mut t, devices(asking.replace("\"theirs\":false", "\"theirs\":true")))
+    t.tap("root/nav/home/page/body/pairing/answer/yes")
+    assert t.called("Aesy", "request") == argument("{\"do\":\"confirm\",\"id\":\"pc\",\"code\":\"1A2B3C4D\"}")
+}
+
+test "un equipo que aparece no cambia el destino de lo que se está usando" {
+    let t = open(devices(PC.replace("\"text\"", "\"text\",\"input\"")))
+    t.tap("root/nav/home/page/body/main/pad")
+    assert t.has("root/nav/pad/page/area/touch")
+    let other = "{\"id\":\"b\",\"name\":\"otra\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"input\"]}"
+    hear(mut t, devices("$other,${PC.replace("\"text\"", "\"text\",\"input\"")}"))
+    t.tap("root/nav/pad/page/keys/k14")
+    assert t.called("Aesy", "request").contains("\\\"id\\\":\\\"pc\\\"")
+    // Si se va la que se manejaba, el touchpad se cierra en vez de pasar a la otra.
+    hear(mut t, devices("$other,${PC.replace("\"online\":true", "\"online\":false")}"))
+    assert !t.has("root/nav/pad/page/area/touch")
+}
+
+test "PE-1: si el equipo se va, ni lo aceptado ni lo escrito pasan a otro" {
+    let other = "{\"id\":\"b\",\"name\":\"otra\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"text\"]}"
+    let t = open(devices("$PC,$other"))
+    t.tap("root/nav/home/page/body/main/side/files")
+    t.tap("root/nav/home/page/body/more/text")
+    t.type_text("root/nav/home/page/body/compose/form/text", "para arch-ale")
+    hear(mut t, devices(other))
+    assert t.text(HEAD) == "otra" && !t.has("root/nav/home/page/body/compose") && t.app.state.draft.is_empty()
+    t.reply("alert", 1, "Encender")
+    assert !t.called("Aesy", "request").contains("allow") && !t.called("Aesy", "request").contains("\\\"b\\\"")
+    assert t.text("root/toast") == "El equipo no está conectado."
+}
+
+test "la línea no se mueve si nadie la mira" {
+    let t = open(devices(PC))
+    assert t.app.state.tempo() == .Some(83.0f32)
+    t.tap("root/nav/home/page/body/permits")
+    assert t.has("root/nav/permits/page") && t.app.state.tempo() is .None
+    t.back()
+    t.leave()
+    assert t.app.state.tempo() is .None
+    t.come_back()
+    hear(mut t, devices(PC.replace("\"online\":true", "\"online\":false")))
+    assert t.app.state.tempo() is .None
+}
+
+test "el volumen se manda al soltar en el lugar donde quedó" {
+    let t = open(devices(PC))
+    hear(mut t, packet_event("pc", "systemvolume", "{\"sinkList\":[{\"name\":\"x\",\"description\":\"Parlantes\",\"volume\":50,\"maxVolume\":100,\"enabled\":true}]}"))
+    t.drag("root/nav/home/page/body/volume/bar/slide", 63.25, 0.0, 200.0)
+    let volume = t.app.state.model.devices[0].sinks[0].volume
+    assert volume > 65 && volume < 85
+    assert t.called("Aesy", "request").contains("\\\"volume\\\":$volume")
+}
+
+test "los ajustes vuelven como se guardaron y un archivo roto no molesta" {
+    let theme = aesy.core.Theme { dark: false, colours: [i.to_u32() * 1000 for i in 0..16] }
+    for paint in [Paint.Pc, .System, .Scheme("nord"), .Seed(0x9ccfd5)] {
+        let p = Prefs { paint: paint.clone(), motion: .Saver, language: "en", speed: 160, pc: .Some(theme.clone()) }
+        assert Prefs.parse(p.encode()) == p
+    }
+    for junk in ["", "null", "[1]", "{\"paint\":7,\"speed\":-1,\"pc\":{\"colours\":[1]}}"] { assert Prefs.parse(junk) == Prefs {} }
+}
+
+test "todas las pantallas se dibujan en los dos idiomas" {
+    for language in ["es", "en"] {
+        let t = open("${devices(PC)},{\"event\":\"hosts\",\"hosts\":[\"192.168.1.20\"]},{\"event\":\"transfer\",\"no\":1,\"id\":\"pc\",\"name\":\"foto.jpg\",\"incoming\":true,\"done\":10,\"total\":100,\"state\":\"active\"}")
+        t.tap("root/nav/home/page/body/top/settings")
+        t.tap("root/nav/settings/page/body/language/m/$language")
+        assert t.text("root/nav/settings/page/body/language/head/t") == if language == "es" { "Idioma" } else { "Language" }
+        t.tap("root/nav/settings/page/body/colours/schemes/nord")
+        t.settle()
+        let nord = (aesy.theme.Source.Scheme("nord")).palette("") ?? aesy.theme.Palette.from_seed(0, true)
+        assert t.app.state.to == nord.layered()
+        t.tap("root/nav/settings/page/body/filter/go/b")
+        t.reply("Aesy", 200, "{\"ok\":true,\"apps\":[{\"package\":\"org.x\",\"name\":\"Equis\",\"on\":true}]}")
+        t.flip("root/nav/apps/page/body/list/org.x/s", false)
+        assert t.called("Aesy", "request") == argument("{\"do\":\"app\",\"package\":\"org.x\",\"on\":false}")
+    }
+}

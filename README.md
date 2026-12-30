@@ -8,7 +8,45 @@ remoto y pantalla. Habla el protocolo 8 de KDE Connect y está escrito en
 > Aesy no fue auditado y depende de Blood, un compilador pre-alpha que rompe compatibilidad entre
 > versiones y cuyo verificador de ownership todavía acepta algunos programas inseguros.
 
-Estado: primera versión en construcción. Todavía no hay una aplicación para usar.
+Estado: primera versión escrita y probada en la PC. **Falta probarla con un teléfono real**, así que todavía no
+la des por buena. Qué anda y con qué evidencia: [paridad](docs/PARIDAD.md).
+
+## Qué hace
+
+Entre una PC con Linux y Wayland y un Android 9 o posterior: batería, ping, encontrar el teléfono, archivos y
+carpetas, texto y enlaces, portapapeles, notificaciones con respuesta, mouse y teclado, música y volumen. También
+habla con KDE Connect, de los dos lados.
+
+Mouse, teclado, archivos y portapapeles empiezan apagados para cada equipo nuevo.
+
+## Compilar
+
+Hace falta Blood 0.0.26, OpenSSL 3, Clang 22 y wgpu-native. Para el teléfono, además, el SDK y el NDK de Android y Node.
+
+```sh
+export PATH="$HOME/.blood/toolchains/v0.0.26:$PATH" BLOOD_CC=/usr/lib/llvm22/bin/clang
+blood build daemon -o build/aesyd
+blood build cli -o build/aesy
+BLOOD_CC=wgpu-clang blood build desktop -o build/aesy-ventana   # ver docs/BLOOD.md
+mobile/release.sh                                               # APK para arm64
+```
+
+`./instalar.sh` copia los tres programas a `~/.local` y enciende el servicio de usuario, sin root.
+`./instalar.sh --quitar` lo deshace. Aesy y KDE Connect usan el mismo puerto: con los dos prendidos, Aesy toma el
+siguiente libre.
+
+## Probar
+
+```sh
+blood test core                              # y model, theme, daemon, desktop
+pruebas/red.sh pruebas/hostil.sh             # también archivos.sh, oficial.sh y resistencia.sh
+pruebas/escritorio.sh && pruebas/servicio.sh
+(cd mobile && bash compartir.sh && npx blood-native test)
+```
+
+Las pruebas de red corren en una red virtual, sin root y sin tocar la tuya.
+
+## Más
 
 - [Plan](docs/PLAN.md)
 - [Modelo de amenazas](docs/AMENAZAS.md)

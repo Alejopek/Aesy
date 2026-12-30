@@ -32,7 +32,8 @@ rm -f ../../workspace.blood
 SOURCES=(
   android/src/main/java/dev/aesy/Core.kt
   android/src/main/java/dev/aesy/Json.kt
-  android/src/main/java/dev/aesy/EventBuffer.kt
+  android/src/main/java/dev/aesy/SnapshotState.kt
+  android/src/main/java/dev/aesy/PluginContracts.kt
   android/src/main/java/dev/aesy/Identity.kt
   android/src/main/java/dev/aesy/Tls.kt
   android/src/main/java/dev/aesy/Transport.kt
@@ -40,6 +41,7 @@ SOURCES=(
   android/src/main/java/dev/aesy/FilesCore.kt
   android/src/main/java/dev/aesy/NotificationPolicy.kt
   android/src/main/java/dev/aesy/MediaPolicy.kt
+  android/src/main/java/dev/aesy/ClipboardPolicy.kt
   android/src/test/java/dev/aesy/LoopbackTest.kt
 )
 

@@ -75,3 +75,56 @@
 - **JVM medido:** `mobile/modules/aesy/test.sh` pasó. Las pruebas cubren lista y delta, deduplicación, topes de sesiones/texto/posición/volumen, acciones válidas e inválidas y el límite de cuatro paquetes con envío del estado más reciente al abrirse la ventana.
 - **Android medido:** `:aesy:compileReleaseKotlin` pasó con el SDK local (`BUILD SUCCESSFUL`, 45 tareas: 1 ejecutada y 44 actualizadas; no se generó APK). Una primera pasada encontró firmas Android incorrectas para el callback y el control de volumen; se corrigieron antes de la pasada final.
 - **No probado:** no se usó un teléfono. No se comprobó el acceso concedido a sesiones, el control real de reproductores, la disponibilidad de volumen absoluto ni la interoperabilidad multimedia en vivo con la PC; tampoco se generó APK en este paso.
+
+## Multimedia · correcciones de concurrencia y nombres
+
+- `onPacket` y `sessionsChanged` ejecutan sus accesos a controladores en el handler principal. Las respuestas salen por `AesyService.sendPacket`; la acción recibida sigue sujeta a la sesión y los permisos de Core.
+- `MediaPolicy` asigna nombres visibles desde la etiqueta de aplicación, con sufijos por sesión repetida, y conserva la asignación mientras esa sesión siga activa. `MediaPlugin` compara sesiones por `sessionToken` y retiene el controlador y callback existentes cuando Android entrega wrappers nuevos.
+- `pos` se proyecta desde `PlaybackState.position` y `lastPositionUpdateTime` usando `elapsedRealtime` y `playbackSpeed`, y se limita por la duración configurada.
+- **Medido:** `mobile/modules/aesy/test.sh` pasó con pruebas de nombres duplicados estables y posición proyectada (1000 ms + 1000 ms × 1.5 = 2500 ms). `:aesy:compileReleaseKotlin` pasó (45 tareas; 1 ejecutada y 44 actualizadas).
+- **No probado:** no se ejecutó en teléfono; la identidad real de sesiones repetidas y el avance de posición de reproductores reales quedan pendientes de medición en Android.
+
+## Portapapeles
+
+- `ClipboardPolicy.kt` decide si aceptar texto local/remoto, descarta más de 256 KiB UTF-8, registra el tiempo del último cambio propio incluso si era sensible, deduplica cambios locales y suprime el eco del texto remoto durante una ventana corta. Un `.connect` solo se aplica si su `timestamp` supera el último cambio propio; el paquete sin timestamp se aplica directamente.
+- `ClipboardPlugin.kt` escribe entradas remotas como texto plano sin devolverlas. Escucha cambios mientras la app vive; si Android no deja leer en segundo plano, no obtiene ni envía el contenido. La Activity translúcida lee y envía solo por acción manual, y cierra enseguida. Un mosaico de ajustes rápidos y una acción en la notificación del servicio abren esa Activity.
+- `ClipboardReadActivity` es `exported=false` porque solo se inicia explícitamente desde Aesy. `ClipboardTileService` es exportado porque Android tiene que enlazarse para mostrar y accionar el mosaico; `BIND_QUICK_SETTINGS_TILE` limita el enlace al sistema. No se agregaron entradas de portapapeles a registros (RE-1); si una persona pide enviar contenido marcado sensible, se muestra un aviso breve (EN-3).
+- `ACCEPTS` y `SENDS` incluyen los paquetes de portapapeles y los tipos MPRIS, volumen, teclado, tema y acciones de la interfaz especificados.
+- **JVM medido:** `mobile/modules/aesy/test.sh` pasó; cubre sensible, no texto, 256 KiB exactos y exceso, duplicados, eco, timestamps anteriores/iguales/nuevos y cambio sensible propio (EN-3).
+- **Android medido:** `:aesy:compileReleaseKotlin` pasó; no se generó APK.
+- **No probado:** no se usó un teléfono para comprobar el enfoque requerido por Android 10+, extracción de extras sensibles, mosaico ni acción de notificación.
+
+## Correcciones del portapapeles · 2026-12-29
+
+- En API 34+ el mosaico abre la actividad con `startActivityAndCollapse(PendingIntent)` inmutable; las versiones previas conservan el overload de `Intent`.
+- `ClipboardReadActivity` espera `onWindowFocusChanged(true)` y lee una vez, cuando Android puede exponer el portapapeles a la app enfocada.
+- Los envíos manuales y en vivo usan `kdeconnect.clipboard` sin timestamp, que evita descartar cambios cuando los relojes de los equipos difieren. `SENDS` anuncia ese tipo.
+- El envío manual avisa si el portapapeles está marcado sensible, supera 256 KiB o no hay equipo conectado; cuando se manda, muestra los nombres de los destinatarios.
+- **Medido:** `mobile/modules/aesy/test.sh` pasó. `:aesy:compileReleaseKotlin` no arrancó porque Gradle no encontró el Android SDK (`ANDROID_HOME`/`sdk.dir`).
+- **No probado:** no se usó el teléfono; quedan por comprobar el enfoque real del portapapeles y el mosaico en API 34+.
+
+## Estado para la interfaz · 2026-12-29
+
+- `snapshot` devuelve el último `devices`, los hosts manuales, los últimos paquetes de batería y tema por equipo emparejado conectado, y hasta 40 transferencias conocidas. Las cachés de batería y tema se eliminan al desconectar. El estado conserva solo eventos necesarios para la pantalla y no registra su contenido (RE-1).
+- `connect` agrega una dirección con `on` ausente/verdadero o la quita con `on:false`, limita la lista a 16 y publica `hosts` al cambiar.
+- **Medido:** `mobile/modules/aesy/test.sh` pasó con pruebas de orden/caché/limite de transferencias y altas/bajas/tope de direcciones.
+- **No probado:** no se usó el teléfono. `:aesy:compileReleaseKotlin` sigue pendiente por falta de `ANDROID_HOME` o `sdk.dir` en este entorno.
+
+## Eventos solo en primer plano · 2026-12-29
+
+- `eventSink` se instala al volver la Activity al primer plano y se quita al entrar en segundo plano; `snapshot` entrega la reconstrucción completa al pedirla.
+- Se retiró `EventBuffer`, su prueba y la función nativa `drain`; así el servicio no acumula novedades mientras la interfaz está oculta.
+- **Medido:** las pruebas JVM ya no compilan ni ejercitan `EventBuffer`; snapshot y transferencias acotadas siguen cubiertas. La compilación Android está pendiente porque no hay ubicación de SDK configurada.
+- **No probado:** no se midió el ciclo real de foreground/background en teléfono. La llamada de `drain` de `mobile/src/main.blood` queda fuera del límite de archivos de esta tarea.
+
+## Estado, accesos y selector · 2026-12-29
+
+- `status` informa el acceso al listener de notificaciones, `POST_NOTIFICATIONS`, la exclusión de batería, fabricante, idioma, API y acento Material You (solo API 31+).
+- `AccessActivity` es transparente y no exportada: Android exige una Activity para pedir `POST_NOTIFICATIONS` en contexto visible y para abrir pantallas de ajustes. La segunda denegación permanente dirige a ajustes de notificación de Aesy. `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` se declara porque `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` lo requiere; la app nunca cambia el ajuste directamente. Xiaomi/HyperOS/MIUI intenta su pantalla de autoinicio y cae a ajustes de Aesy.
+- `PickActivity` es transparente y no exportada porque `ACTION_OPEN_DOCUMENT` necesita una Activity. Abre varios archivos de cualquier tipo, abre los descriptores antes de finalizar y los entrega al mismo `FilesPlugin` que `ShareActivity`.
+- `clip` envía a un solo equipo conectado con la interfaz al frente y devuelve `empty` o `sensitive` cuando corresponde. La lista de capacidades compartida anuncia los pedidos de la interfaz y una prueba JVM verifica los tipos requeridos de salida y entrada.
+- **Medido:** `mobile/modules/aesy/test.sh` pasó, incluyendo snapshot, hosts y capacidades. La tarea `:aesy:compileReleaseKotlin` no pudo empezar porque falta el Android SDK configurado (`ANDROID_HOME`/`sdk.dir`).
+- **No probado:** no se usó el teléfono; quedan pendientes los ajustes MIUI, el diálogo de permiso, SAF y el envío real con descriptors.
+
+- **Verificación final:** `mobile/modules/aesy/test.sh` pasó después de los cambios finales; `ANDROID_HOME=/home/ale/Android/Sdk ./gradlew :aesy:compileReleaseKotlin` terminó `BUILD SUCCESSFUL` (45 tareas, 1 ejecutada y 44 actualizadas). No se generó APK ni se usó teléfono.
+- **Integración fuera del límite:** `mobile/src/main.blood` todavía llama `drain`; esta tarea no lo pudo actualizar porque el alcance excluye `mobile/src`. La UI debe migrar esa llamada a `snapshot` y pedirlo al volver a primer plano.

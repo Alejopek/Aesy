@@ -105,7 +105,9 @@ priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
                 let root = aesy.core.parse_json(line, aesy.core.MAX_PACKET * 2) ?? continue
                 changed = true
                 if aesy.core.flag(root, "ok") == .Some(false) { s.refused(aesy.core.text(root, "why") ?? "") }
-                if s.model.apply(root, s.now) is .Some(news) { s.take(news) }
+                let news = s.model.apply(root, s.now)
+                s.let_go()
+                if news is .Some(fresh) { s.take(fresh) }
             }
             .Ok(.None) => break,
             .Err(_) => { links.daemon[0].broken = true; break }

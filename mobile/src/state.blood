@@ -1,0 +1,568 @@
+namespace app
+
+@derive(Copy, Eq)
+enum Page { Pad, Permits, Settings, Apps }
+
+@derive(Copy, Eq)
+enum Motion { Full, Saver, Still }
+
+/// De dónde salen los colores.
+@derive(Eq)
+enum Paint { Pc, System, Scheme(str), Seed(u32) }
+
+@derive(Eq)
+enum Typing { None, Text, Address, Seed }
+
+/// Lo que necesita que la función esté prendida de este lado.
+@derive(Copy, Eq)
+enum Act { Pad, Files, Clip, Text }
+
+@derive(Copy, Eq)
+enum Slide { Seek, Volume }
+
+@derive(Eq)
+struct Prefs {
+    paint: Paint = .Pc
+    motion: Motion = .Full
+    /// Vacío: el del sistema.
+    language: str = ""
+    speed: u64 = 100
+    /// Los últimos colores de la PC, para no arrancar con otros.
+    pc: Option<aesy.core.Theme> = .None
+}
+
+/// Lo que Android dio o no dio. Lo contesta el servicio.
+@derive(Eq)
+struct Status {
+    known: bool = false
+    notifications: bool = false
+    post: bool = false
+    battery: bool = false
+    maker: str = ""
+    language: str = ""
+    accent: Option<u32> = .None
+}
+
+@derive(Eq)
+struct App { id: str, name: str, on: bool }
+
+/// Qué se hace con la respuesta del servicio.
+@derive(Copy, Eq)
+enum Question { Snapshot, Status, Apps, Order }
+
+@derive(Eq)
+struct Ask { no: u64, body: str, what: Question }
+
+/// Una barra que se está arrastrando.
+@derive(Copy, Eq)
+struct Held { what: Slide, from: f32, part: f32, sent: i64 }
+
+@derive(Eq)
+pub struct State {
+    model: aesy.model.Model = aesy.model.Model {}
+    prefs: Prefs = Prefs {}
+    loaded: bool = false
+    status: Status = Status {}
+    apps: Vec<App> = []
+    /// Por qué no anda el servicio, si no anda.
+    broken: str = ""
+    tries: u64 = 0
+    from: aesy.theme.Palette
+    to: aesy.theme.Palette
+    /// Cuenta los cambios de paleta: mueve el resorte entre `from` y `to`.
+    themes: u64 = 0
+    dark: bool = true
+    picked: str = ""
+    pages: Vec<Page> = []
+    typing: Typing = .None
+    draft: str = ""
+    asks: Vec<Ask> = []
+    asked: u64 = 0
+    held: Option<Held> = .None
+    keyboard: bool = false
+    modifiers: Vec<str> = []
+    toast: str = ""
+    toast_no: u64 = 0
+    awake: bool = true
+    ticks: u64 = 0
+}
+
+pub fn init() -> State {
+    let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true).layered()
+    State { from: p, to: p }
+}
+
+@derive(Eq)
+pub enum Msg {
+    Loaded(str)
+    Started(bool)
+    Look
+    Event(str)
+    Answer { no: u64, ok: bool, body: str }
+    Leave
+    Return
+    Tick
+    Dark(bool)
+    Pick(str)
+    Open(Page)
+    Back
+    Do(Act)
+    AllowThen { act: Act, id: str }
+    Pair(str)
+    Confirm { id: str, code: str }
+    Reject(str)
+    Unpair(str)
+    Allow { id: str, feature: str, on: bool }
+    Send { id: str, message: aesy.core.Message }
+    Cancel(u64)
+    Clear
+    Type(Typing)
+    Draft(str)
+    Submit
+    Forget(str)
+    Slid { what: Slide, by: f32, phase: native.DragPhase }
+    Louder(i64)
+    Mute
+    Paint(Paint)
+    Motion(Motion)
+    Language(str)
+    Speed(u64)
+    Keys { shown: bool }
+    KeysOn
+    Modifier(str)
+    Key(u64)
+    Filter { id: str, on: bool }
+    Access(str)
+    Hush(u64)
+}
+
+fn State.spanish(s: State) -> bool {
+    let chosen = if s.prefs.language.is_empty() { s.status.language.clone() } else { s.prefs.language.clone() }
+    chosen != "en" && (chosen.is_empty() || chosen == "es")
+}
+fn State.t(s: State, es: str, en: str) -> str { if s.spanish() { es.clone() } else { en.clone() } }
+
+/// El elegido o, si ya no está, el primero que valga la pena mirar.
+fn State.device(s: State) -> Option<aesy.model.Device> {
+    if s.model.at(s.picked) is .Some(i) { return .Some(s.model.devices[i].clone()) }
+    for d in s.model.devices { if d.asking is .Some(_) { return .Some(d.clone()) } }
+    for d in s.model.devices { if d.paired && d.online { return .Some(d.clone()) } }
+    for d in s.model.devices { if d.paired { return .Some(d.clone()) } }
+    if s.model.devices.is_empty() { .None } else { .Some(s.model.devices[0].clone()) }
+}
+
+fn sink_of(d: aesy.model.Device) -> Option<aesy.core.Sink> {
+    for s in d.sinks { if s.active { return .Some(s.clone()) } }
+    if d.sinks.is_empty() { .None } else { .Some(d.sinks[0].clone()) }
+}
+
+fn feature_of(act: Act) -> str { match act { .Pad => "input", .Files => "files", .Clip => "clipboard", .Text => "text" } }
+
+/// Milisegundos de lo que suena, contando lo que pasó desde que la PC lo dijo.
+fn position(d: aesy.model.Device, p: aesy.core.Player, now: i64) -> u64 {
+    let at = p.position ?? return 0
+    let heard = (d.heard / 1000000).to_i64()
+    let there = if p.playing == .Some(true) && now > heard { at + (now - heard).to_u64() } else { at }
+    if p.length is .Some(len) && len > 0 { std.num.min(there, len) } else { there }
+}
+
+fn volume_part(sink: aesy.core.Sink) -> f32 { unit(sink.volume.to_f32() / sink.max.to_f32()) }
+
+// Pedidos al servicio
+
+priv fn request(name: str, body: (mut std.json.Writer) -> ()) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        o.field_str("do", name)
+        body(mut o)
+    }
+    (try w.finish_bytes().to_str()).ok() ?? "{}"
+}
+
+/// El módulo recibe un texto con el pedido adentro.
+fn argument(body: str) -> str { "[${std.json.encode(body)}]" }
+
+priv fn State.ask(mut s: State, what: Question, move body: str) {
+    s.asked += 1
+    s.asks.push(Ask { no: s.asked, body: move body, what })
+}
+
+priv fn State.order(mut s: State, name: str, id: str) { s.ask(.Order, request(name, { mut o => o.field_str("id", id) })) }
+
+priv fn packet(id: str, message: aesy.core.Message) -> str {
+    let text = message.encode(0).to_str() ?? "{}"
+    request("send", { mut o =>
+        o.field_str("id", id)
+        o.field_raw("packet", text.trim()) ?? ()
+    })
+}
+
+priv fn State.refresh(mut s: State) {
+    s.ask(.Snapshot, request("snapshot", { mut _ => }))
+    s.ask(.Status, request("status", { mut _ => }))
+}
+
+// Colores
+
+priv fn State.repaint(mut s: State) {
+    let seed = s.status.accent ?? aesy.theme.FALLBACK_SEED
+    let system = aesy.theme.Palette.from_seed(seed, s.dark)
+    let p = match s.prefs.paint {
+        .Pc => match s.prefs.pc { .Some(t) => aesy.theme.Palette.from_colours(t.dark, t.colours) ?? system, .None => system },
+        .System => system,
+        .Seed(rgb) => aesy.theme.Palette.from_seed(rgb, s.dark),
+        .Scheme(id) => (aesy.theme.Source.Scheme(id.clone())).palette("") ?? system,
+    }.layered()
+    if s.to == p { return }
+    s.from = s.to
+    s.to = p
+    s.themes += 1
+}
+
+fn Prefs.encode(p: Prefs) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        match p.paint {
+            .Pc => o.field_str("paint", "pc"),
+            .System => o.field_str("paint", "system"),
+            .Scheme(id) => { o.field_str("paint", "scheme"); o.field_str("scheme", id) }
+            .Seed(rgb) => { o.field_str("paint", "seed"); o.field_u64("rgb", rgb.to_u64()) }
+        }
+        o.field_str("motion", match p.motion { .Full => "full", .Saver => "saver", .Still => "still" })
+        o.field_str("language", p.language)
+        o.field_u64("speed", p.speed)
+        if p.pc is .Some(t) { o.field_raw("pc", (aesy.core.Message.Theme(t.clone()).encode(0).to_str() ?? "{}").trim()) ?? () }
+    }
+    (try w.finish_bytes().to_str()).ok() ?? "{}"
+}
+
+/// Un archivo roto o de otra versión no rompe nada: lo que no se entiende queda como viene.
+fn Prefs.parse(text: str) -> Prefs {
+    let o = aesy.core.parse_json(std.bytes.of_str(text), 65536) ?? return Prefs {}
+    let paint: Paint = match aesy.core.text(o, "paint") ?? "" {
+        "system" => .System,
+        "scheme" => .Scheme(aesy.core.text(o, "scheme") ?? ""),
+        "seed" => .Seed(std.num.min(aesy.core.count(o, "rgb") ?? 0, 0xffffff).to_u32()),
+        _ => .Pc,
+    }
+    let pc: Option<aesy.core.Theme> = .None
+    if o.get_view("pc") is .Some(t) && aesy.core.parse_message("aesy.theme", t) is .Some(.Theme(found)) { pc = .Some(found.clone()) }
+    Prefs {
+        paint, pc
+        motion: match aesy.core.text(o, "motion") ?? "" { "saver" => .Saver, "still" => .Still, _ => .Full }
+        language: match aesy.core.text(o, "language") ?? "" { "es" => "es", "en" => "en", _ => "" }
+        speed: std.num.clamp(aesy.core.count(o, "speed") ?? 100, 40, 300)
+    }
+}
+
+// Novedades
+
+priv fn State.say(mut s: State, text: str, mut cmds: native.Cmds<Msg>) {
+    s.toast = text.clone()
+    s.toast_no += 1
+    cmds.after(4500.0, .Hush(s.toast_no))
+}
+
+priv fn State.reason(s: State, why: str) -> str {
+    match why {
+        "empty" => s.t("No hay texto copiado.", "There is no copied text."),
+        "sensitive" => s.t("Lo copiado está marcado como sensible, así que no sale del teléfono.", "What you copied is marked as sensitive, so it stays on the phone."),
+        "stopped" => s.t("El servicio de Aesy no está andando.", "Aesy's service is not running."),
+        _ => aesy.core.reason(why, s.spanish()),
+    }
+}
+
+priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) {
+    let linked = [d.id.clone() for d in s.model.devices if d.paired && d.online]
+    let running = [t.no for t in s.model.transfers if t.progress is .Active]
+    let news = s.model.apply(e, cmds.time().to_u64() * 1000000)
+    for d in s.model.devices {
+        // Nada de esto se guarda: al unirse, y al abrir la app, se pregunta de nuevo.
+        if !d.paired || !d.online || linked.contains(d.id) { continue }
+        if d.allows("media") { cmds.call("Aesy", "request", argument(packet(d.id, .PlayersAsk))) }
+        if d.allows("volume") { cmds.call("Aesy", "request", argument(packet(d.id, .SinksAsk))) }
+    }
+    for t in s.model.transfers { if t.progress is .Done && running.contains(t.no) { cmds.haptic(.Success) } }
+    if !s.picked.is_empty() && s.model.at(s.picked) is .None {
+        // Lo que estaba abierto era de ese equipo: no puede pasar a otro.
+        s.picked = ""
+        s.typing = .None
+        s.draft = ""
+        s.held = .None
+        s.pages.retain { p => !(p is .Pad) && !(p is .Permits) }
+    }
+    if s.device() is .Some(d) && !(d.online && d.paired) && s.pages.contains(.Pad) { s.pages.retain { p => !(p is .Pad) }; s.keyboard = false }
+    match news {
+        .None | .Some(.Reply { .. }) => {}
+        .Some(.Theme(t)) => {
+            if s.prefs.pc == .Some(t.clone()) { return }
+            s.prefs.pc = .Some(t.clone())
+            cmds.save("prefs", s.prefs.encode())
+            s.repaint()
+        }
+        .Some(.Blocked { feature, .. }) => {
+            let name = aesy.model.feature_name(s.spanish(), feature)
+            s.say(s.t("Se bloqueó un pedido de $name: está apagado para esa PC.", "Blocked a $name request: it is off for that PC."), mut cmds)
+        }
+        .Some(.Pairing { how, .. }) => {
+            cmds.haptic(if how == "paired" { .Success } else { .Warning })
+            s.say(match how {
+                "paired" => s.t("Emparejados.", "Paired."),
+                "expired" => s.t("Se venció el pedido para emparejar.", "The pairing request expired."),
+                "clocks" => s.t("Los relojes de los dos equipos no coinciden. Corregí la hora y probá de nuevo.", "The clocks of the two devices do not match. Fix the time and try again."),
+                "lost" => s.t("Se cortó la conexión antes de terminar.", "The connection dropped before finishing."),
+                _ => s.t("No se emparejaron.", "Not paired."),
+            }, mut cmds)
+        }
+    }
+}
+
+priv const MAX_TRIES: u64 = 25
+
+priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: native.Cmds<Msg>) {
+    let o: std.json.Value = if ok { aesy.core.parse_json(std.bytes.of_str(body), 4194304) ?? .Null } else { .Null }
+    if !aesy.core.yes(o, "ok") {
+        let why = aesy.core.text(o, "why") ?? "stopped"
+        if ask.what is .Snapshot {
+            // Recién arrancado, el servicio tarda un momento en contestar.
+            s.tries += 1
+            if s.tries < MAX_TRIES { cmds.after(200.0, .Look) } else { s.broken = why }
+        } else if ask.what is .Order { s.say(s.reason(why), mut cmds) }
+        return
+    }
+    match ask.what {
+        .Order => {}
+        .Snapshot => {
+            s.tries = 0
+            s.broken = ""
+            let events = o.get_view("events") ?? return
+            for i in 0..events.len() { if events.at_view(i) is .Some(e) { s.hear(e.to_owned(), mut cmds) } }
+        }
+        .Status => {
+            s.status = Status {
+                known: true, notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
+                maker: aesy.core.text(o, "maker") ?? "", language: aesy.core.text(o, "language") ?? ""
+                accent: if aesy.core.count(o, "accent") is .Some(rgb) && rgb <= 0xffffff { .Some(rgb.to_u32()) } else { .None }
+            }
+            s.repaint()
+        }
+        .Apps => {
+            let list = o.get_view("apps") ?? return
+            s.apps.clear()
+            for i in 0..list.len() {
+                let a = list.at_view(i) ?? continue
+                s.apps.push(App { id: aesy.core.text(a, "package") ?? continue, name: aesy.core.text(a, "name") ?? "", on: aesy.core.yes(a, "on") })
+            }
+        }
+    }
+}
+
+// Lo que se toca
+
+priv fn State.run(mut s: State, act: Act, id: str) {
+    match act {
+        .Pad => { s.pages.push(.Pad); s.modifiers.clear(); s.keyboard = false }
+        .Files => s.order("pick", id),
+        .Clip => s.order("clip", id),
+        .Text => { s.typing = .Text; s.draft = "" }
+    }
+}
+
+priv fn State.set_volume(mut s: State, part: f32, mut cmds: native.Cmds<Msg>) {
+    let d = s.device() ?? return
+    let sink = sink_of(d) ?? return
+    let volume = (part * sink.max.to_f32() + 0.5).to_u64()
+    if s.model.at(d.id) is .Some(i) {
+        for k in 0..s.model.devices[i].sinks.len() { if s.model.devices[i].sinks[k].name == sink.name { s.model.devices[i].sinks[k].volume = volume } }
+    }
+    cmds.call("Aesy", "request", argument(packet(d.id, .SinkSet(aesy.core.SinkChange { name: sink.name, volume: .Some(volume) }))))
+}
+
+priv fn State.seek(mut s: State, part: f32, mut cmds: native.Cmds<Msg>) {
+    let d = s.device() ?? return
+    let p = d.current() ?? return
+    let at = ((p.length ?? 0).to_f64() * part.to_f64()).to_u64()
+    if s.model.at(d.id) is .Some(i) {
+        s.model.devices[i].heard = cmds.time().to_u64() * 1000000
+        for k in 0..s.model.devices[i].players.len() { if s.model.devices[i].players[k].name == p.name { s.model.devices[i].players[k].position = .Some(at) } }
+    }
+    cmds.call("Aesy", "request", argument(packet(d.id, .PlayerDo { player: p.name, control: .Position(at) })))
+}
+
+priv const SEND_EVERY: i64 = 60
+
+priv fn State.slide(mut s: State, what: Slide, by: f32, phase: native.DragPhase, mut cmds: native.Cmds<Msg>) {
+    if phase is .Start {
+        let d = s.device() ?? return
+        s.picked = d.id.clone()
+        let from: f32 = 0.0
+        if what is .Volume { from = volume_part(sink_of(d) ?? return) } else {
+            let p = d.current() ?? return
+            from = unit(position(d, p, cmds.time()).to_f32() / std.num.max(p.length ?? 1, 1).to_f32())
+        }
+        s.held = .Some(Held { what, from, part: from, sent: 0 })
+    }
+    let held = s.held ?? return
+    if held.what != what { return }
+    held.part = unit(held.from + by)
+    if phase is .Lift {
+        if what is .Volume { s.set_volume(held.part, mut cmds) } else { s.seek(held.part, mut cmds) }
+    }
+    if phase is .Lift || phase is .Cancel { s.held = .None; return }
+    // El volumen se oye mientras se mueve; la posición, recién al soltar.
+    if what is .Volume && phase is .Move && cmds.time() - held.sent >= SEND_EVERY {
+        held.sent = cmds.time()
+        s.set_volume(held.part, mut cmds)
+    }
+    s.held = .Some(held)
+}
+
+priv fn State.submit(mut s: State, mut cmds: native.Cmds<Msg>) {
+    let text = s.draft.trim().clone()
+    if text.is_empty() { return }
+    match s.typing {
+        .Text => {
+            let d = s.device() ?? return
+            s.ask(.Order, packet(d.id, if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }))
+        }
+        .Address => s.ask(.Order, request("connect", { mut o => o.field_str("host", text) })),
+        .Seed => {
+            let .Some(.Seed { rgb, .. }) = aesy.theme.Source.parse("{\"source\":\"seed\",\"rgb\":${std.json.encode(text.replace("#", "").lower())},\"dark\":true}") else {
+                s.say(s.t("Escribí un color como #9ccfd5.", "Type a colour like #9ccfd5."), mut cmds)
+                return
+            }
+            s.prefs.paint = .Seed(rgb)
+            cmds.save("prefs", s.prefs.encode())
+            s.repaint()
+        }
+        .None => return,
+    }
+    s.typing = .None
+    s.draft = ""
+    cmds.blur()
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .Loaded(body) => {
+            s.prefs = Prefs.parse(body)
+            s.loaded = true
+            s.repaint()
+        }
+        .Started(_) => s.refresh(),
+        .Look => s.ask(.Snapshot, request("snapshot", { mut _ => })),
+        .Event(body) => {
+            let o = aesy.core.parse_json(std.bytes.of_str(body), 8388608) ?? return
+            let line = aesy.core.text(o, "line") ?? return
+            s.hear(aesy.core.parse_json(std.bytes.of_str(line), 4194304) ?? return, mut cmds)
+        }
+        .Answer { no, ok, body } => for i in 0..s.asks.len() {
+            if s.asks[i].no != no { continue }
+            let ask = s.asks[i].clone()
+            s.asks.retain { a => a.no != no }
+            s.answered(ask, ok, body, mut cmds)
+            return
+        }
+        .Leave => { s.awake = false; s.held = .None }
+        .Return => { s.awake = true; s.tries = 0; s.refresh() }
+        .Tick => s.ticks += 1,
+        .Dark(dark) => { s.dark = dark; s.repaint() }
+        .Pick(id) => { s.picked = move id; s.typing = .None }
+        .Open(page) => {
+            s.pages.push(page)
+            s.typing = .None
+            if page is .Permits && s.device() is .Some(d) { s.picked = d.id.clone() }
+            if page is .Apps { s.ask(.Apps, request("apps", { mut _ => })) }
+        }
+        .Back => { let _ = s.pages.pop() ?? Page.Pad; s.typing = .None; s.keyboard = false }
+        .Do(act) => {
+            let d = s.device() ?? return
+            // Fija el equipo: si mientras tanto se une otro, nada cambia de destino.
+            s.picked = d.id.clone()
+            if d.allows(feature_of(act)) { s.run(act, d.id); return }
+            let name = aesy.model.feature_name(s.spanish(), feature_of(act))
+            cmds.ask(s.t("$name está apagado para ${d.name}", "$name is off for ${d.name}"), permit_detail(s, feature_of(act)), [
+                native.Choice<Msg> { label: s.t("Ahora no", "Not now"), msg: .Tick, cancel: true }
+                native.Choice<Msg> { label: s.t("Encender", "Turn on"), msg: .AllowThen { act, id: d.id.clone() } }
+            ])
+        }
+        .AllowThen { act, id } => {
+            // Mientras se preguntaba pudo irse: lo que se aceptó era para ese equipo y para ningún otro.
+            if s.picked != id { s.say(s.reason("offline"), mut cmds); return }
+            let d = s.device() ?? return
+            s.ask(.Order, request("allow", { mut o => o.field_str("id", d.id); o.field_str("feature", feature_of(act)); o.field_bool("on", true) }))
+            s.run(act, d.id)
+        }
+        .Pair(id) => { s.picked = id.clone(); s.order("pair", id) }
+        .Confirm { id, code } => s.ask(.Order, request("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) })),
+        .Reject(id) => { s.pages.clear(); s.order("reject", id) }
+        .Unpair(id) => {
+            cmds.ask(s.t("¿Desemparejar?", "Unpair?"), s.t("Para volver a usarlos juntos hay que emparejar de nuevo.", "You will have to pair again to use them together."), [
+                native.Choice<Msg> { label: s.t("Cancelar", "Cancel"), msg: .Tick, cancel: true }
+                native.Choice<Msg> { label: s.t("Desemparejar", "Unpair"), msg: .Reject(id), danger: true }
+            ])
+        }
+        .Allow { id, feature, on } => {
+            s.ask(.Order, request("allow", { mut o => o.field_str("id", id); o.field_str("feature", feature); o.field_bool("on", on) }))
+            if on && s.model.at(id) is .Some(_) {
+                if feature == "media" { s.ask(.Order, packet(id, .PlayersAsk)) }
+                if feature == "volume" { s.ask(.Order, packet(id, .SinksAsk)) }
+            }
+        }
+        .Send { id, message } => s.ask(.Order, packet(id, message)),
+        .Cancel(no) => s.ask(.Order, request("cancel", { mut o => o.field_u64("transfer", no) })),
+        .Clear => { cmds.animate(); s.model.transfers.retain { t => t.progress is .Active } }
+        .Type(what) => { s.typing = what; s.draft = "" }
+        .Draft(text) => s.draft = move text,
+        .Submit => s.submit(mut cmds),
+        .Forget(host) => s.ask(.Order, request("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) })),
+        .Slid { what, by, phase } => s.slide(what, by, phase, mut cmds),
+        .Louder(step) => {
+            let sink = sink_of(s.device() ?? return) ?? return
+            s.set_volume(unit(volume_part(sink) + step.to_f32() / 100.0), mut cmds)
+        }
+        .Mute => {
+            let d = s.device() ?? return
+            let sink = sink_of(d) ?? return
+            s.ask(.Order, packet(d.id, .SinkSet(aesy.core.SinkChange { name: sink.name.clone(), muted: .Some(!sink.muted) })))
+        }
+        .Paint(paint) => { s.prefs.paint = paint; s.typing = .None; cmds.save("prefs", s.prefs.encode()); s.repaint() }
+        .Motion(motion) => { s.prefs.motion = motion; cmds.save("prefs", s.prefs.encode()) }
+        .Language(language) => { s.prefs.language = move language; cmds.save("prefs", s.prefs.encode()) }
+        .Speed(speed) => { s.prefs.speed = speed; cmds.save("prefs", s.prefs.encode()) }
+        .Keys { shown } => {
+            if s.keyboard && !shown {
+                // Lo cerró Android con el gesto de volver: se apaga y se vuelve a pedir.
+                s.keyboard = false
+                cmds.after(60.0, .KeysOn)
+            } else { s.keyboard = !s.keyboard }
+        }
+        .KeysOn => s.keyboard = true,
+        .Modifier(name) => if s.modifiers.contains(name) { s.modifiers.retain { m => m != name } } else { s.modifiers.push(move name) }
+        .Key(code) => {
+            let d = s.device() ?? return
+            let input = aesy.core.Input {
+                gesture: .Special(code), ctrl: s.modifiers.contains("ctrl"), alt: s.modifiers.contains("alt"), shift: s.modifiers.contains("shift"), meta: s.modifiers.contains("super")
+            }
+            cmds.call("Aesy", "request", argument(packet(d.id, .Input(input))))
+        }
+        .Filter { id, on } => {
+            for i in 0..s.apps.len() { if s.apps[i].id == id { s.apps[i].on = on } }
+            s.ask(.Order, request("app", { mut o => o.field_str("package", id); o.field_bool("on", on) }))
+        }
+        .Access(what) => s.ask(.Order, request("open", { mut o => o.field_str("what", what) })),
+        .Hush(no) => if no == s.toast_no { s.toast = "" }
+    }
+}
+
+/// Lo que se deja hacer, dicho desde el teléfono.
+fn permit_detail(s: State, feature: str) -> str {
+    match feature {
+        "files" => s.t("Mandar y recibir archivos. Llegan a Descargas", "Send and receive files, into Downloads"),
+        "notifications" => s.t("La PC ve, responde y descarta tus avisos", "The PC sees, answers and dismisses your notifications"),
+        "input" => s.t("Usar el teléfono como mouse y teclado de la PC", "Use the phone as the PC's mouse and keyboard"),
+        "theme" => s.t("Usar en el teléfono los colores de la PC", "Use the PC's colours on the phone"),
+        "volume" => s.t("Manejar el volumen de la PC", "Control the PC's volume"),
+        _ => aesy.model.feature_detail(s.spanish(), feature),
+    }
+}

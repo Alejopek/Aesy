@@ -33,6 +33,7 @@ test "las tarjetas se distinguen del fondo y el texto se sigue leyendo (WCAG AA)
         assert contrast(l.on_primary, l.primary) >= 4.5
         assert contrast(l.on_primary_container, l.primary_container) >= 4.5
         assert contrast(l.on_error, l.error) >= 4.5
+        assert apart(l.primary_container, l.surface_high) >= 24
     }
 }
 

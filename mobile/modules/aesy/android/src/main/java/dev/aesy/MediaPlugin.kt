@@ -1,5 +1,6 @@
 package dev.aesy
 
+import android.content.Context
 import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaController
@@ -9,24 +10,35 @@ import android.os.Looper
 import android.os.SystemClock
 
 /** Bridges Android media sessions to the bounded, Android-free MPRIS policy. */
-class MediaPlugin : FeaturePlugin {
+class MediaPlugin(context: Context) : FeaturePlugin {
+    private val appContext = context.applicationContext
     private val policy = MediaPolicy()
     private val handler = Handler(Looper.getMainLooper())
     private val controllers = LinkedHashMap<String, MediaController>()
     private val callbacks = LinkedHashMap<String, MediaController.Callback>()
+    private val playerNames = LinkedHashMap<String, String>()
     private var flushPosted = false
 
     fun sessionsChanged(sessions: List<MediaController>) {
+        if (Looper.myLooper() != handler.looper) {
+            handler.post { sessionsChanged(sessions) }
+            return
+        }
         val accepted = sessions.take(MediaPolicy.MAX_PLAYERS)
         val next = LinkedHashMap<String, MediaController>()
-        accepted.forEach { next[playerId(it)] = it }
+        val identities = accepted.map { sessionId(it) to appName(it.packageName) }
+        val names = policy.assignPlayerNames(identities)
+        accepted.forEach { fresh ->
+            val id = sessionId(fresh)
+            next[id] = controllers[id] ?: fresh
+        }
         for ((id, controller) in controllers.toMap()) {
-            if (id !in next || next[id] !== controller) {
+            if (id !in next) {
                 callbacks.remove(id)?.let { controller.unregisterCallback(it) }
             }
         }
         for ((id, controller) in next) {
-            if (controllers[id] !== controller) {
+            if (callbacks[id] == null) {
                 val callback = object : MediaController.Callback() {
                     override fun onPlaybackStateChanged(state: PlaybackState?) = refreshSessions()
                     override fun onMetadataChanged(metadata: MediaMetadata?) = refreshSessions()
@@ -38,24 +50,32 @@ class MediaPlugin : FeaturePlugin {
         }
         controllers.clear()
         controllers.putAll(next)
-        publish(policy.update(next.values.map(::snapshot), SystemClock.elapsedRealtime()))
+        playerNames.clear()
+        playerNames.putAll(names)
+        publish(policy.update(next.map { (id, controller) -> snapshot(controller, names[id].orEmpty()) }, SystemClock.elapsedRealtime()))
     }
 
     override fun onPacket(deviceId: String, packet: JsonObj, send: (String, JsonObj) -> Unit) {
+        handler.post { handlePacket(deviceId, packet) }
+    }
+
+    private fun handlePacket(deviceId: String, packet: JsonObj) {
         if (deviceId !in AesyService.active?.onlinePairedDevices().orEmpty().map { it.first }.toSet()) return
         if (packet.str("type") != "kdeconnect.mpris.request") return
         val body = packet.obj("body") ?: return
         if (body.bool("requestPlayerList") == true) {
             refreshSessions()
-            send(deviceId, playerListPacket(policy.playerList()))
-            for (player in policy.playerList()) policy.nowPlaying(player, SystemClock.elapsedRealtime())?.let { send(deviceId, it.packet()) }
+            AesyService.active?.sendPacket(deviceId, playerListPacket(policy.playerList()))
+            for (player in policy.playerList()) {
+                policy.nowPlaying(player, SystemClock.elapsedRealtime())?.let { AesyService.active?.sendPacket(deviceId, it.packet()) }
+            }
             return
         }
         val player = body.str("player")?.take(MediaPolicy.MAX_TEXT_CHARS) ?: return
         val now = SystemClock.elapsedRealtime()
         if (body.bool("requestNowPlaying") == true || body.bool("requestVolume") == true) {
             refreshSessions()
-            policy.nowPlaying(player, now)?.let { send(deviceId, it.packet()) }
+            policy.nowPlaying(player, now)?.let { AesyService.active?.sendPacket(deviceId, it.packet()) }
             return
         }
         val command = policy.accept(
@@ -65,12 +85,13 @@ class MediaPlugin : FeaturePlugin {
             setPositionMs = body.long("SetPosition"),
             setVolume = body.long("setVolume"),
         ) ?: return
-        val controller = controllers[player] ?: return
+        val session = playerNames.entries.firstOrNull { it.value == player }?.key ?: return
+        val controller = controllers[session] ?: return
         try {
             when (command) {
                 MediaCommand.Play -> controller.transportControls.play()
                 MediaCommand.Pause -> controller.transportControls.pause()
-                MediaCommand.Toggle -> if (snapshot(controller).isPlaying) controller.transportControls.pause() else controller.transportControls.play()
+                MediaCommand.Toggle -> if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) controller.transportControls.pause() else controller.transportControls.play()
                 MediaCommand.Stop -> controller.transportControls.stop()
                 MediaCommand.Next -> controller.transportControls.skipToNext()
                 MediaCommand.Previous -> controller.transportControls.skipToPrevious()
@@ -86,10 +107,15 @@ class MediaPlugin : FeaturePlugin {
     }
 
     override fun stop() {
+        if (Looper.myLooper() != handler.looper) {
+            handler.post { stop() }
+            return
+        }
         handler.removeCallbacksAndMessages(null)
         for ((id, controller) in controllers) callbacks[id]?.let { controller.unregisterCallback(it) }
         callbacks.clear()
         controllers.clear()
+        playerNames.clear()
         policy.update(emptyList(), SystemClock.elapsedRealtime())
     }
 
@@ -98,7 +124,7 @@ class MediaPlugin : FeaturePlugin {
             ?: sessionsChanged(emptyList())
     }
 
-    private fun snapshot(controller: MediaController): MediaSnapshot {
+    private fun snapshot(controller: MediaController, player: String): MediaSnapshot {
         val metadata = controller.metadata
         val state = controller.playbackState
         val actions = state?.actions ?: 0L
@@ -108,7 +134,7 @@ class MediaPlugin : FeaturePlugin {
         val volume = info?.takeIf { it.maxVolume > 0 && it.volumeControl == VolumeProvider.VOLUME_CONTROL_ABSOLUTE }
             ?.let { (it.currentVolume * 100 / it.maxVolume).coerceIn(0, 100) }
         return MediaSnapshot(
-            player = playerId(controller),
+            player = player,
             title = metadata?.getText(MediaMetadata.METADATA_KEY_TITLE)?.toString().orEmpty(),
             artist = metadata?.getText(MediaMetadata.METADATA_KEY_ARTIST)?.toString().orEmpty(),
             album = metadata?.getText(MediaMetadata.METADATA_KEY_ALBUM)?.toString().orEmpty(),
@@ -122,11 +148,16 @@ class MediaPlugin : FeaturePlugin {
             positionMs = position,
             lengthMs = duration,
             volume = volume,
+            lastPositionUpdateTimeMs = state?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime(),
+            playbackSpeed = state?.playbackSpeed?.toDouble() ?: 1.0,
         )
     }
 
-    private fun playerId(controller: MediaController): String =
-        "${controller.packageName}:${controller.sessionToken.hashCode()}".take(MediaPolicy.MAX_TEXT_CHARS)
+    private fun sessionId(controller: MediaController): String = controller.sessionToken.toString()
+
+    private fun appName(packageName: String): String = try {
+        appContext.packageManager.getApplicationLabel(appContext.packageManager.getApplicationInfo(packageName, 0)).toString()
+    } catch (_: Exception) { packageName }
 
     private fun publish(emissions: List<MediaEmission>) {
         emissions.forEach { emission ->

@@ -17,6 +17,8 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.Build
+import android.provider.Settings
 import android.util.AtomicFile
 import android.util.Log
 import dev.aesy.module.R
@@ -39,29 +41,9 @@ class AesyService : Service() {
         private const val PREFS_HOSTS = "aesy_hosts"
         private const val KEY_HOSTS = "manual_hosts"
 
-        val ACCEPTS = listOf(
-            "kdeconnect.ping",
-            "kdeconnect.battery",
-            "kdeconnect.findmyphone.request",
-            "kdeconnect.share.request",
-            "kdeconnect.notification",
-            "kdeconnect.notification.request",
-            "kdeconnect.notification.reply",
-            "kdeconnect.notification.action",
-            "kdeconnect.mpris.request",
-            "aesy.beat",
-            "aesy.files",
-        )
-        val SENDS = listOf(
-            "kdeconnect.battery",
-            "kdeconnect.share.request",
-            "kdeconnect.notification",
-            "kdeconnect.mpris",
-            "aesy.beat",
-            "aesy.files",
-        )
+        val ACCEPTS = PluginContracts.ACCEPTS
+        val SENDS = PluginContracts.SENDS
 
-        val events = EventBuffer(256)
         @Volatile var active: AesyService? = null
         @Volatile var fatalError: String? = null
         @Volatile var eventSink: ((String) -> Unit)? = null
@@ -90,7 +72,8 @@ class AesyService : Service() {
     private var acceptThread: Thread? = null
     private var udpThread: Thread? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private val manualHosts = CopyOnWriteArraySet<String>()
+    private val manualHosts = ManualHosts()
+    private val snapshotState = SnapshotState()
     private val connectedIds = LinkedHashSet<String>()
     private val onlineNamesById = LinkedHashMap<String, String>()
     private val plugins = mutableListOf<FeaturePlugin>()
@@ -99,6 +82,8 @@ class AesyService : Service() {
     lateinit var notificationsPlugin: NotificationPlugin
         private set
     lateinit var mediaPlugin: MediaPlugin
+        private set
+    lateinit var clipboardPlugin: ClipboardPlugin
         private set
     @Volatile private var shuttingDown = false
 
@@ -149,13 +134,14 @@ class AesyService : Service() {
             identity = identity,
             channelOf = { id -> engine?.channelSync(id) },
             emitEvent = { line ->
-                events.push(line, isDevices = false)
+                snapshotState.transfer(line)
                 eventSink?.invoke(line)
             },
             sendPacket = { id, p -> engine?.sendPacket(id, p) },
         )
         notificationsPlugin = NotificationPlugin(this)
-        mediaPlugin = MediaPlugin()
+        mediaPlugin = MediaPlugin(this)
+        clipboardPlugin = ClipboardPlugin(this)
         plugins.add(batteryPlugin)
         plugins.add(PingPlugin(this))
         plugins.add(FindMyPhonePlugin(this))
@@ -163,6 +149,7 @@ class AesyService : Service() {
         plugins.add(filesPlugin)
         plugins.add(notificationsPlugin)
         plugins.add(mediaPlugin)
+        plugins.add(clipboardPlugin)
 
         handlerThread = HandlerThread("aesy-engine").apply { start() }
         handler = Handler(handlerThread.looper)
@@ -218,8 +205,19 @@ class AesyService : Service() {
                 override fun monoMs() = SystemClock.elapsedRealtime()
                 override fun wallMs() = System.currentTimeMillis()
                 override fun onEvent(line: String, isDevices: Boolean) {
-                    if (isDevices) updateDevicesState(line)
-                    events.push(line, isDevices)
+                    if (isDevices) {
+                        snapshotState.devices(line)
+                        updateDevicesState(line)
+                    } else {
+                        Json.parseObj(line)?.let { event ->
+                            if (event.str("event") == "packet") {
+                                val id = event.str("id")
+                                val packet = event.obj("packet")
+                                if (id != null && packet != null) snapshotState.packet(id, packet)
+                            }
+                            if (event.str("event") == "transfer") snapshotState.transfer(line)
+                        }
+                    }
                     eventSink?.invoke(line)
                 }
                 override fun onPacket(deviceId: String, packet: JsonObj) {
@@ -296,6 +294,34 @@ class AesyService : Service() {
             }
             return JsonObj().put("ok", true).put("apps", JsonArray(apps.toMutableList())).toJson()
         }
+        if (parsed.str("do") == "status") return statusJson()
+        if (parsed.str("do") == "open") {
+            val what = parsed.str("what") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            if (what !in setOf("notifications", "post", "battery", "autostart", "app")) {
+                return JsonObj().put("ok", false).put("why", "bad").toJson()
+            }
+            startActivity(Intent(this, AccessActivity::class.java)
+                .putExtra("what", what).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return JsonObj().put("ok", true).toJson()
+        }
+        if (parsed.str("do") == "pick") {
+            val id = parsed.str("id") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            if (onlinePairedDevices().none { it.first == id }) return JsonObj().put("ok", false).put("why", "offline").toJson()
+            startActivity(Intent(this, PickActivity::class.java).putExtra("id", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return JsonObj().put("ok", true).toJson()
+        }
+        if (parsed.str("do") == "clip") {
+            val id = parsed.str("id") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            if (onlinePairedDevices().none { it.first == id }) return JsonObj().put("ok", false).put("why", "offline").toJson()
+            return when (val result = clipboardPlugin.sendCurrent(manual = true, targetId = id)) {
+                LocalClipboardDecision.Sensitive -> JsonObj().put("ok", false).put("why", "sensitive").toJson()
+                LocalClipboardDecision.Ignore -> JsonObj().put("ok", false).put("why", "empty").toJson()
+                LocalClipboardDecision.NoDevices -> JsonObj().put("ok", false).put("why", "offline").toJson()
+                LocalClipboardDecision.Empty -> JsonObj().put("ok", false).put("why", "empty").toJson()
+                LocalClipboardDecision.TooLarge -> JsonObj().put("ok", false).put("why", "big").toJson()
+                else -> JsonObj().put("ok", true).toJson()
+            }
+        }
         if (parsed.str("do") == "app") {
             val pkg = parsed.str("package") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
             val on = parsed.bool("on") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
@@ -304,10 +330,17 @@ class AesyService : Service() {
         }
         if (parsed.str("do") == "connect") {
             val host = parsed.str("host")?.trim().orEmpty()
-            if (isValidIpv4(host)) {
-                manualHosts.add(host)
-                saveManualHosts()
-                broadcastAnnouncement()
+            val on = parsed.bool("on") != false
+            val before = manualHosts.all()
+            if (manualHosts.update(host, on)) {
+                val after = manualHosts.all()
+                if (after != before) {
+                    saveManualHosts()
+                    snapshotState.hosts(after)
+                    if (on) broadcastAnnouncement()
+                    eventSink?.invoke(JsonObj().put("event", "hosts")
+                        .put("hosts", JsonArray(after.map { JsonStr(it) }.toMutableList())).toJson())
+                }
                 return JsonObj().put("ok", true).toJson()
             }
             return JsonObj().put("ok", false).put("why", "bad").toJson()
@@ -316,6 +349,7 @@ class AesyService : Service() {
             val ok = filesPlugin.cancel(parsed.long("transfer"), parsed.str("id"))
             return if (ok) JsonObj().put("ok", true).toJson() else JsonObj().put("ok", false).put("why", "refused").toJson()
         }
+        if (parsed.str("do") == "snapshot") return snapshotState.snapshotJson()
         return engine?.requestSync(json) ?: JsonObj().put("ok", false).put("why", "stopped").toJson()
     }
 
@@ -327,6 +361,30 @@ class AesyService : Service() {
         filesPlugin.enqueueOpenedSend(deviceId, files)
 
     fun sendPacket(deviceId: String, packet: JsonObj): Boolean = engine?.sendPacket(deviceId, packet) == true
+
+    private fun statusJson(): String {
+        val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
+        val notificationAccess = enabled.split(':').any { flat ->
+            val component = android.content.ComponentName.unflattenFromString(flat)
+            component?.packageName == packageName && component.className == AesyNotificationListener::class.java.name
+        }
+        val post = Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        val locale = if (Build.VERSION.SDK_INT >= 24) resources.configuration.locales[0] else {
+            @Suppress("DEPRECATION")
+            resources.configuration.locale
+        }
+        val accent = if (Build.VERSION.SDK_INT >= 31) resources.getColor(android.R.color.system_accent1_500, theme) and 0x00ffffff else null
+        val out = JsonObj().put("ok", true)
+            .put("notifications", notificationAccess)
+            .put("post", post)
+            .put("battery", battery)
+            .put("maker", Build.MANUFACTURER.lowercase(java.util.Locale.ROOT))
+            .put("language", locale?.language ?: "")
+            .put("sdk", Build.VERSION.SDK_INT)
+        out.put("accent", accent?.let { JsonNum(it.toString()) } ?: JsonNull)
+        return out.toJson()
+    }
 
     private val trustedNetworks = CopyOnWriteArraySet<Network>()
 
@@ -348,7 +406,7 @@ class AesyService : Service() {
                         try {
                             Net.sendUdp(sock, "255.255.255.255", Net.FIRST_PORT, data)
                         } catch (_: IOException) {}
-                        for (h in manualHosts) {
+                        for (h in manualHosts.all()) {
                             try {
                                 Net.sendUdp(sock, h, Net.FIRST_PORT, data)
                             } catch (_: IOException) {}
@@ -506,29 +564,35 @@ class AesyService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
+        val clipboardIntent = Intent(this, ClipboardReadActivity::class.java)
+        val clipboardPending = android.app.PendingIntent.getActivity(
+            this,
+            2,
+            clipboardIntent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
         return Notification.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(getString(R.string.aesy_app_name))
             .setContentText(text)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_set_as, getString(R.string.aesy_clipboard_send), clipboardPending)
             .build()
     }
 
     private fun loadManualHosts() {
         val prefs = getSharedPreferences(PREFS_HOSTS, Context.MODE_PRIVATE)
         val saved = prefs.getStringSet(KEY_HOSTS, emptySet()) ?: emptySet()
-        manualHosts.addAll(saved.filter(::isValidIpv4))
+        manualHosts.all().forEach { manualHosts.update(it, false) }
+        for (host in saved) manualHosts.update(host, true)
+        snapshotState.hosts(manualHosts.all())
     }
 
     private fun saveManualHosts() {
         getSharedPreferences(PREFS_HOSTS, Context.MODE_PRIVATE)
             .edit()
-            .putStringSet(KEY_HOSTS, manualHosts.toSet())
+            .putStringSet(KEY_HOSTS, manualHosts.all().toSet())
             .apply()
     }
 
-    private fun isValidIpv4(ip: String): Boolean {
-        val parts = ip.split('.')
-        return parts.size == 4 && parts.all { it.isNotEmpty() && it.length <= 3 && it.all(Char::isDigit) && it.toIntOrNull() in 0..255 }
-    }
 }
