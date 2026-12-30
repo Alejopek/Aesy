@@ -41,7 +41,7 @@ class TextLinkPlugin(private val context: Context) : FeaturePlugin {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val b = Notification.Builder(context, CHANNEL_SHARE)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.aesy_mark)
             .setContentTitle(context.getString(if (isLink) R.string.aesy_share_received_link else R.string.aesy_share_received_text))
             .setContentText(text.take(200))
             .setAutoCancel(true)

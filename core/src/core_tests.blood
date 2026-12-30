@@ -103,6 +103,28 @@ test "PA-1: un pedido ajeno espera a la persona y responde recién ahí" {
     assert paired(c, PHONE) && wrote(out, "\"pair\":true")
 }
 
+test "PA-1: el pedido y su código siguen si el mismo equipo se vuelve a conectar" {
+    for ours in [true, false] {
+        let c = fresh()
+        let old = enter(mut c, at(0), PHONE, GOOD)
+        let out: Vec<Action> = []
+        if ours { assert c.pair(at(10), PHONE, mut out) }
+        else { c.received(at(10), old, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$EPOCH}"), mut out) }
+        coded(mut c, DIGEST, mut out)
+        let code = if view(c, PHONE) is .Some(v) && v.asking is .Some(a) { a.code.clone() } else { "" }
+        assert !code.is_empty()
+        out.clear()
+        // Otro certificado no se lo queda.
+        enter(mut c, at(6000), PHONE, BAD)
+        assert view(c, PHONE) is .Some(w) && w.asking is .Some(b) && b.code == code
+        let link = enter(mut c, at(7000), PHONE, GOOD)
+        assert view(c, PHONE) is .Some(x) && x.asking is .Some(d) && d.code == code
+        assert c.confirm(at(7010), PHONE, code, mut out)
+        if ours { c.received(at(7020), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out) }
+        assert paired(c, PHONE)
+    }
+}
+
 test "PA-1 CVE-2025-32898: el código depende de la marca de tiempo del pedido" {
     let inputs: Vec<Vec<u8>> = []
     for seconds in [EPOCH, EPOCH + 1] {
@@ -146,6 +168,32 @@ test "PA-2: los pedidos vencen, y aceptar tarde no empareja" {
     c.tick(at(55_002), mut out)
     coded(mut c, DIGEST, mut out)
     assert !c.confirm(at(55_003), PHONE, CODE, mut out)
+}
+
+test "PA-2: aceptar vencido no vale aunque el reloj del motor se haya atrasado" {
+    for ours in [true, false] {
+        let c = fresh()
+        let link = enter(mut c, at(0), PHONE, GOOD)
+        let out: Vec<Action> = []
+        if ours { let _ = c.pair(at(1), PHONE, mut out) }
+        else { c.received(at(1), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$EPOCH}"), mut out) }
+        coded(mut c, DIGEST, mut out)
+        out.clear()
+        // Sin `tick` en el medio.
+        assert !c.confirm(at(31_000), PHONE, CODE, mut out)
+        assert !paired(c, PHONE) && out.contains(.PairingEnded { id: PHONE, how: .Expired }) && wrote(out, "\"pair\":false")
+    }
+    // Y que el otro acepte tarde lo que se pidió de este lado, tampoco. Un pedido nuevo sí empieza de cero.
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(1), PHONE, mut out)
+    coded(mut c, DIGEST, mut out)
+    let _ = c.confirm(at(2), PHONE, CODE, mut out)
+    c.received(at(31_000), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out)
+    assert !paired(c, PHONE) && view(c, PHONE) is .Some(v) && v.asking is .None
+    c.received(at(31_001), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":${EPOCH + 31}}"), mut out)
+    assert view(c, PHONE) is .Some(w) && w.asking is .Some(_)
 }
 
 test "PA-3: repetir el pedido no renueva el plazo ni cambia el código" {

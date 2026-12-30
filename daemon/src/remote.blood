@@ -76,6 +76,9 @@ fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.
             d.remember(i, message)
             d.notify_battery(at, id, before, b)
         },
+        .Players(names) => if d.remote_at(id) is .Some(i) {
+            for name in aesy.model.list_players(mut d.remotes[i].players, names) { let _ = d.core.send(at, id, .PlayerAsk(name.clone()), mut queue) }
+        },
         _ => if d.remote_at(id) is .Some(i) { d.remember(i, message) },
     }
     d.notify_packet(at, id, message)
@@ -91,7 +94,6 @@ fn Daemon.remember(mut d: Daemon, i: u64, message: aesy.core.Message) {
             d.remotes[i].notices.push(n.clone())
         }
         .NoticeGone(id) => d.remotes[i].notices.retain { old => old.id != id },
-        .Players(names) => aesy.model.list_players(mut d.remotes[i].players, names),
         .Player(p) => aesy.model.put_player(mut d.remotes[i].players, p),
         _ => {}
     }

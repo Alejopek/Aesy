@@ -19,6 +19,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.fds.bus >= 0 { sh.fd(s.fds.bus, .Bus) }
     if s.fds.watch >= 0 { sh.fd(s.fds.watch, .Palette) }
     if s.fds.drop >= 0 { sh.fd(s.fds.drop, .Dropped) }
+    if !s.toast.is_empty() { sh.every("toast${s.toast_no}", std.time.millis(4500), .Hush(s.toast_no)) }
     // Una ventana tapada o en otro escritorio no tiene el foco: así no se dibuja nada que nadie ve.
     if !s.focused || s.prefs.motion is .Still || !(s.page is .Device) { return }
     let d = s.device() ?? return
@@ -127,10 +128,10 @@ priv fn hear_bus(mut s: State, mut links: Links, mut o: Outside) needs { World }
             .Files { id, paths } => s.orders.push(order("file", { mut w => w.field_str("id", id); w.field("paths", paths) })),
             .Image(path) => match seed_of(path) {
                 .Some(rgb) => { s.source = .Seed { rgb, dark: s.to.dark }; s.wishes.push(.Source) }
-                .None => s.complain(s.t("De esa imagen no se pudo sacar un color.", "No colour could be taken from that image.")),
+                .None => s.say(s.t("De esa imagen no se pudo sacar un color.", "No colour could be taken from that image.")),
             },
-            .NoService => s.complain(s.t("El servicio no está instalado. El README explica cómo.", "The service is not installed. The README explains how.")),
-            .NoDialog => s.complain(s.t("Falta el portal del escritorio para elegir archivos (xdg-desktop-portal).", "The desktop portal for choosing files is missing (xdg-desktop-portal).")),
+            .NoService => s.say(s.t("El servicio no está instalado. El README explica cómo.", "The service is not installed. The README explains how.")),
+            .NoDialog => s.say(s.t("Falta el portal del escritorio para elegir archivos (xdg-desktop-portal).", "The desktop portal for choosing files is missing (xdg-desktop-portal).")),
         }
     }
 }
@@ -142,9 +143,9 @@ priv fn grant(mut s: State, mut o: Outside, p: aesy.theme.Places) needs { World 
             .Image => o.choose(wish, s.t("Elegí una imagen", "Choose an image")),
             .Start => o.start_service(),
             .Show(path) => o.reveal(path),
-            .Prefs => if !save(p, "ventana.json", s.prefs.encode()) { s.complain(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
+            .Prefs => if !save(p, "ventana.json", s.prefs.encode()) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
             .Source => {
-                if !save(p, "tema.json", s.source.encode()) { s.complain(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) }
+                if !save(p, "tema.json", s.source.encode()) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) }
                 s.reload(p)
             }
         }
@@ -169,7 +170,7 @@ priv fn hear_drop(mut s: State) needs { aesy.drop.Sys } {
     let d = s.device() ?? return
     if !open { return }
     let paths = aesy.core.paths_of(std.text.from_utf8_lossy(list))
-    if paths.is_empty() { s.complain(s.t("Eso no es un archivo de esta PC.", "That is not a file on this computer.")); return }
+    if paths.is_empty() { s.say(s.t("Eso no es un archivo de esta PC.", "That is not a file on this computer.")); return }
     s.orders.push(order("file", { mut w => w.field_str("id", d.id); w.field("paths", paths) }))
 }
 

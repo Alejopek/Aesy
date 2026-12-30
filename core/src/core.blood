@@ -345,6 +345,8 @@ priv fn Core.introduce(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<A
         return
     }
     let no = c.links[i].no
+    let asking: Pairing = .Idle
+    let code = ""
     if c.open_at(peer.id) is .Some(old) {
         // Sin emparejar no hay certificado fijado: el que llegó primero no se deja reemplazar por otro.
         if c.links[old].cert != c.links[i].cert { c.drop(i, .NotSame, mut out); return }
@@ -354,9 +356,15 @@ priv fn Core.introduce(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<A
             c.drop(i, .Replaced, mut out)
             return
         }
+        // El pedido es entre los dos certificados, que son los mismos: sigue en la conexión nueva.
+        asking = c.links[old].pairing
+        code = c.links[old].code.clone()
+        c.links[old].pairing = .Idle
         c.drop(old, .Replaced, mut out)
     }
     let .Some(at) = c.link_at(no) else { return }
+    c.links[at].pairing = asking
+    c.links[at].code = code
     let id = peer.id.clone()
     c.links[at].peer = peer
     c.links[at].stage = .Open
@@ -434,6 +442,8 @@ priv fn Core.pair_packet(mut c: Core, now: Now, i: u64, wants: bool, stamp: Opti
         else if c.links[i].pairing != .Idle { c.end_pairing(i, .Rejected, mut out) }
         return
     }
+    // Un pedido nuevo empieza de cero, y aceptar uno vencido no vale.
+    if late(c.links[i].pairing, now) { c.end_pairing(i, .Expired, mut out) }
     match c.links[i].pairing {
         // PA-3: repetir el pedido no cambia nada.
         .Theirs { .. } => return,
@@ -462,6 +472,18 @@ priv fn Core.pair_packet(mut c: Core, now: Now, i: u64, wants: bool, stamp: Opti
             out.push(.Changed)
         }
     }
+}
+
+/// PA-2: se mira en cada paso, porque `tick` puede atrasarse.
+priv fn late(p: Pairing, now: Now) -> bool {
+    match p { .Idle => false, .Ours { until, .. } | .Theirs { until, .. } => now.mono >= until }
+}
+
+priv fn Core.expire(mut c: Core, now: Now, i: u64, mut out: Vec<Action>) -> bool {
+    if !late(c.links[i].pairing, now) { return false }
+    out.push(pair_write(c.links[i].no, now, false, .None))
+    c.end_pairing(i, .Expired, mut out)
+    true
 }
 
 priv fn clocks_agree(seconds: u64, now: Now) -> bool {
@@ -525,6 +547,7 @@ pub fn Core.pair(mut c: Core, now: Now, id: str, mut out: Vec<Action>) -> bool {
 /// PA-1: la persona de este lado comparó el código. Sin un código a la vista no hay nada que confirmar.
 pub fn Core.confirm(mut c: Core, now: Now, id: str, code: str, mut out: Vec<Action>) -> bool {
     let .Some(i) = c.open_at(id) else { return false }
+    if c.expire(now, i, mut out) { return false }
     if c.links[i].code.is_empty() || c.links[i].code != code || c.devices.len() >= MAX_DEVICES { return false }
     match c.links[i].pairing {
         .Idle => return false,
@@ -594,11 +617,7 @@ pub fn Core.tick(mut c: Core, now: Now, mut out: Vec<Action>) {
             if now.mono >= c.links[i].until { c.drop(i, .Timeout, mut out) }
             continue
         }
-        let late = match c.links[i].pairing { .Idle => false, .Ours { until, .. } | .Theirs { until, .. } => now.mono >= until }
-        if late {
-            out.push(pair_write(no, now, false, .None))
-            c.end_pairing(i, .Expired, mut out)
-        }
+        let _ = c.expire(now, i, mut out)
         if c.links[i].answer_by is .Some(by) {
             if now.mono >= by { c.drop(i, .Silent, mut out) }
         } else if c.beats(c.links[i]) && now.mono >= c.links[i].beat {

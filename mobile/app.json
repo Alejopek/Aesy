@@ -11,6 +11,6 @@
         "android.permission.SYSTEM_ALERT_WINDOW"
       ]
     },
-    "plugins": ["blood-native", "./modules/aesy/withBackupRules.js"]
+    "plugins": ["blood-native", "./modules/aesy/withAesy.js"]
   }
 }

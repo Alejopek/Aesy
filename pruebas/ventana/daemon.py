@@ -40,6 +40,7 @@ SCENES = {
                  transfer(1, "contrato firmado.pdf", 482113, 482113, "done", True, path="/tmp/contrato firmado.pdf"),
                  transfer(3, "Viaje a Bariloche 4K.mp4", 100 << 20, 700 << 20, "active"), transfer(3, "Viaje a Bariloche 4K.mp4", 260 << 20, 700 << 20, "active")],
     "codigo": [devices(LAPTOP, {**NEAR, "asking": {"code": "7F3A91C2", "theirs": True, "confirmed": False, "left": 24}})],
+    "pedido": [devices(LAPTOP, {**NEAR, "asking": {"code": "7F3A91C2", "theirs": False, "confirmed": False, "left": 24}})],
     "sinred": [devices({**PHONE, "online": False}, LAPTOP)],
     "nuevo": [devices(NEAR)],
     "impostor": [devices({**PHONE, "online": False, "impostor": True})],

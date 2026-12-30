@@ -45,7 +45,7 @@ priv fn device_icon(d: aesy.model.Device) -> aesy.model.Icon { if d.kind == "pho
 
 priv fn device_state(s: State, d: aesy.model.Device) -> str {
     if d.impostor { return s.t("Bloqueado: cambió su certificado", "Blocked: its certificate changed") }
-    if d.asking is .Some(ask) { return if ask.theirs { s.t("Pide emparejar", "Wants to pair") } else { s.t("Esperando respuesta", "Waiting for an answer") } }
+    if d.asking is .Some(ask) { return if ask.theirs { s.t("Pide emparejar", "Wants to pair") } else if ask.open() { s.t("Compará el código", "Compare the code") } else { s.t("Esperando respuesta", "Waiting for an answer") } }
     if !d.paired { return s.t("Sin emparejar", "Not paired") }
     if !d.online { return s.t("Sin conexión", "Offline") }
     if d.battery is .Some(b) && b.percent is .Some(p) { return if b.charging { s.t("$p %, cargando", "$p%, charging") } else { s.t("$p % de batería", "$p% battery") } }
@@ -241,11 +241,11 @@ priv fn pairing(s: State, d: aesy.model.Device, ask: aesy.model.Ask, k: Look, mu
         let code = if ask.code.len() == 8 { "${ask.code[..4]} ${ask.code[4..]}" } else { "…" }
         write(mut v, "code", code, 40.0, STRONG, k.primary)
         v.describe_label(s.t("Código de verificación $code", "Verification code $code"))
-        let hint = if !ask.theirs { s.t("Aceptalo en ${d.name} si muestra este mismo código.", "Accept it on ${d.name} if it shows this same code.") } else if ask.confirmed { s.t("Terminando…", "Finishing…") } else { s.t("Aceptá solo si ${d.name} muestra este mismo código.", "Accept only if ${d.name} shows this same code.") }
+        let hint = if ask.confirmed { s.t("Falta aceptarlo en ${d.name}.", "Now accept it on ${d.name}.") } else { s.t("Aceptá solo si ${d.name} muestra este mismo código. Hay que hacerlo en los dos.", "Accept only if ${d.name} shows this same code. It has to be done on both.") }
         write(mut v, "hint", hint, 13.5, PLAIN, k.soft)
         v.row("answer", ui.Box { w: .Hug, gap: 10.0 }) { v =>
             pill(mut v, "no", .None, if ask.theirs { s.t("Rechazar", "Reject") } else { s.t("Cancelar", "Cancel") }, k.quiet(), .Reject(d.id.clone()))
-            if ask.theirs && !ask.confirmed && !ask.code.is_empty() { pill(mut v, "yes", .Some(.Check), s.t("Es el mismo", "It matches"), k.filled(), .Confirm { id: d.id.clone(), code: ask.code.clone() }) }
+            if ask.open() { pill(mut v, "yes", .Some(.Check), s.t("Es el mismo", "It matches"), k.filled(), .Confirm { id: d.id.clone(), code: ask.code.clone() }) }
         }
     }
 }
@@ -411,14 +411,14 @@ priv fn notices(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
                     }
                     if n.clearable { round(mut v, "x", .Close, s.t("Descartar", "Dismiss"), 34.0, k.bare(), .Send { id: d.id.clone(), message: .NoticeDismiss(n.id.clone()) }) }
                 }
-                if s.typing is .Reply(open) && open == n.id {
+                if s.typing is .Reply { notice, .. } && notice == n.id {
                     v.row("reply", ui.Box { gap: 10.0, align: .Center }) { v =>
                         input(mut v, "text", s.t("Responder", "Reply"), s.draft, k, .Submit)
                         pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
                     }
                 } else if n.reply_id is .Some(_) || !n.actions.is_empty() {
                     v.row("acts", ui.Box { gap: 8.0 }) { v =>
-                        if n.reply_id is .Some(_) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.tonal(), .Type(.Reply(n.id.clone()))) }
+                        if n.reply_id is .Some(to) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.tonal(), .Type(.Reply { notice: n.id.clone(), to: to.clone() })) }
                         for name in n.actions { pill(mut v, "a$name", .None, name, Skin { bg: k.low, ink: k.ink }, .Send { id: d.id.clone(), message: .NoticeAct { id: n.id.clone(), action: name.clone() } }) }
                     }
                 }

@@ -32,7 +32,7 @@ fn draw_home(s: State, k: Look, mut v: native.View<Msg>) {
     let w = v.env.width - v.env.left - v.env.right - SIDE * 2.0
     let page = native.Style { flex: 1.0, background: k.surface }
     v.scroll("page", page) { v =>
-        v.col("body", native.Style { padding_x: SIDE, padding_top: v.env.top + 14.0, padding_bottom: std.num.max<f32>(v.env.bottom, v.env.keyboard) + 96.0, gap: 14.0 }) { v =>
+        v.col("body", native.Style { padding_x: SIDE, padding_top: v.env.top + 14.0, padding_bottom: covered(v.env) + 96.0, gap: 14.0 }) { v =>
             draw_top(s, k, mut v)
             if !s.broken.is_empty() { draw_broken(s, k, w, mut v); return }
             match s.device() {
@@ -123,14 +123,7 @@ priv fn draw_broken(s: State, k: Look, w: f32, mut v: native.View<Msg>) {
 fn draw_address(s: State, k: Look, mut v: native.View<Msg>) {
     card(mut v, "address", s.t("¿No aparece?", "Not showing up?"), k) { v =>
         v.text("why", s.t("Algunas redes no dejan que los equipos se vean. Con la dirección IP de la PC se conecta igual.", "Some networks keep devices from seeing each other. The PC's IP address still works."), body_type(k.soft))
-        if s.typing is .Address {
-            v.row("form", native.Style { gap: 10.0, align: .Center }) { v =>
-                write_in(mut v, "ip", "192.168.1.20", s.draft, native.Field { keyboard: .Decimal, return_key: .Done, max_length: 15 }, k)
-                pill(mut v, "ok", .None, s.t("Conectar", "Connect"), k.filled(), .Submit)
-            }
-        } else {
-            v.row("form", native.Style {}) { v => pill(mut v, "open", .Some(.Link), s.t("Conectar por IP", "Connect by IP"), k.tonal(), .Type(.Address)) }
-        }
+        v.row("form", native.Style {}) { v => pill(mut v, "open", .Some(.Link), s.t("Conectar por IP", "Connect by IP"), k.tonal(), .Type(.Address)) }
         for host in s.model.hosts {
             v.row("h$host", native.Style { gap: 10.0, align: .Center }) { v =>
                 v.text("ip", host, native.Style { grow: 1.0, tabular: true, ..body_type(k.ink) })
@@ -168,7 +161,6 @@ priv fn draw_device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: nati
     if linked {
         draw_missing(s, k, mut v)
         draw_actions(s, d, k, w, mut v)
-        if s.typing is .Text { draw_compose(s, k, mut v) }
         draw_transfers(s, d, k, w, mut v)
         draw_media(s, d, k, w, mut v)
         draw_volume(s, d, k, w, mut v)
@@ -224,11 +216,11 @@ priv fn draw_pairing(s: State, d: aesy.model.Device, ask: aesy.model.Ask, k: Loo
             v.label(s.t("Código de verificación $code", "Verification code $code"))
             v.text("code", code, native.Style { color: k.primary, font_size: 46.0, line_height: 54.0, weight: .Bold, tabular: true, letter_spacing: 1.0 })
         }
-        let hint = if !ask.theirs { s.t("Aceptalo en ${d.name} si muestra este mismo código.", "Accept it on ${d.name} if it shows this same code.") } else if ask.confirmed { s.t("Terminando…", "Finishing…") } else { s.t("Aceptá solo si ${d.name} muestra este mismo código.", "Accept only if ${d.name} shows this same code.") }
+        let hint = if ask.confirmed { s.t("Falta aceptarlo en ${d.name}.", "Now accept it on ${d.name}.") } else { s.t("Aceptá solo si ${d.name} muestra este mismo código. Hay que hacerlo en los dos.", "Accept only if ${d.name} shows this same code. It has to be done on both.") }
         v.text("hint", hint, native.Style { text_align: .Center, ..body_type(k.soft) })
         v.row("answer", native.Style { gap: 10.0, wrap: true, justify: .Center }) { v =>
             pill(mut v, "no", .None, if ask.theirs { s.t("Rechazar", "Reject") } else { s.t("Cancelar", "Cancel") }, k.quiet(), .Reject(d.id.clone()))
-            if ask.theirs && !ask.confirmed && !ask.code.is_empty() { pill(mut v, "yes", .Some(.Check), s.t("Es el mismo", "It matches"), k.filled(), .Confirm { id: d.id.clone(), code: ask.code.clone() }) }
+            if ask.open() { pill(mut v, "yes", .Some(.Check), s.t("Es el mismo", "It matches"), k.filled(), .Confirm { id: d.id.clone(), code: ask.code.clone() }) }
         }
     }
 }
@@ -296,15 +288,6 @@ priv fn draw_small(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, tex
         v.role(.Button)
         draw_icon(mut v, "i", icon, 19.0, k.soft)
         v.text("t", text, native.Style { color: k.ink, font_size: 14.0, weight: .Medium })
-    }
-}
-
-priv fn draw_compose(s: State, k: Look, mut v: native.View<Msg>) {
-    card(mut v, "compose", "", k) { v =>
-        v.row("form", native.Style { gap: 10.0, align: .Center }) { v =>
-            write_in(mut v, "text", s.t("Un texto o un enlace", "Some text or a link"), s.draft, native.Field { return_key: .Send, max_length: 20000 }, k)
-            round(mut v, "ok", .Send, s.t("Enviar", "Send"), 52.0, k.filled(), .Submit)
-        }
     }
 }
 

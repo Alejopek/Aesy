@@ -11,6 +11,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
@@ -18,13 +20,15 @@ import javax.net.ssl.SSLSocket
 class LinkConnection(
     val linkId: Long,
     @Volatile var socket: Socket,
-    private val onBytes: (ByteArray) -> Unit,
+    /** Lo segundo se llama cuando el motor los tomó. */
+    private val onBytes: (ByteArray, () -> Unit) -> Unit,
     private val onClosed: (Boolean) -> Unit,
 ) {
     companion object {
         const val MAX_IDENTITY_BYTES = 8192
         const val READ_CHUNK_BYTES = 16 * 1024
         const val MAX_OUT_QUEUE_BYTES = 4 * 1024 * 1024
+        const val MAX_READS_AHEAD = 4
     }
 
     private val closed = AtomicBoolean(false)
@@ -32,6 +36,8 @@ class LinkConnection(
     private val securing = AtomicBoolean(false)
     private val queuedBytes = AtomicLong(0)
     private val outQueue = LinkedBlockingQueue<ByteArray>()
+    /** LI-1: quien manda más rápido de lo que el motor atiende espera en su propia conexión, no en esta memoria. */
+    private val ahead = Semaphore(MAX_READS_AHEAD)
     @Volatile private var reader: Thread? = null
     @Volatile private var writer: Thread? = null
     @Volatile private var isSecure = false
@@ -42,7 +48,7 @@ class LinkConnection(
             try {
                 val input = socket.getInputStream()
                 val line = readIdentityLine(input) ?: return@Thread
-                onBytes(line)
+                hand(line)
                 // Pausa la lectura hasta que `upgradeTls` tome el control sin tragarse bytes de TLS.
                 while (!isSecure && !closed.get()) {
                     synchronized(this) {
@@ -161,8 +167,13 @@ class LinkConnection(
         while (!closed.get()) {
             val n = input.read(buf)
             if (n <= 0) return
-            onBytes(buf.copyOf(n))
+            hand(buf.copyOf(n))
         }
+    }
+
+    private fun hand(bytes: ByteArray) {
+        while (!ahead.tryAcquire(500, TimeUnit.MILLISECONDS)) if (closed.get()) return
+        onBytes(bytes) { ahead.release() }
     }
 
     private fun readIdentityLine(input: InputStream): ByteArray? {

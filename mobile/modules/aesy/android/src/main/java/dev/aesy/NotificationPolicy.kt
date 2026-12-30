@@ -23,6 +23,8 @@ data class NotificationInput(
     val minimumImportance: Boolean = false,
     val actions: List<String> = emptyList(),
     val canReply: Boolean = false,
+    /** Con quién se habla. Hay apps que usan el mismo aviso para conversaciones distintas. */
+    val conversation: String = title,
 )
 
 data class NotificationPayload(
@@ -52,11 +54,13 @@ class NotificationPolicy(
 ) {
     private data class Entry(
         var payload: NotificationPayload,
+        var conversation: String,
         var sentTo: LinkedHashSet<String> = LinkedHashSet(),
     )
 
     private val apps = LinkedHashMap<String, NotificationApp>()
     private val entries = LinkedHashMap<String, Entry>()
+    private val synced = HashMap<String, Long>()
 
     init {
         for (app in appStore.load().takeLast(MAX_APPS)) apps[app.packageName] = app
@@ -72,7 +76,9 @@ class NotificationPolicy(
 
         val old = entries[input.key]
         val actions = input.actions.take(MAX_ACTIONS).map { it.take(MAX_FIELD_CHARS) }
-        val replyId = if (input.canReply) old?.payload?.replyId ?: makeReplyId() else null
+        // PE-2: el número vale para una conversación. Lo escrito para una no puede salir hacia otra.
+        val known = old?.takeIf { it.conversation == input.conversation }?.payload?.replyId
+        val replyId = if (input.canReply) known ?: makeReplyId() else null
         val payload = NotificationPayload(
             key = input.key,
             packageName = input.packageName,
@@ -87,11 +93,12 @@ class NotificationPolicy(
             replyId = replyId,
         )
         if (old != null) {
-            val same = old.payload.title == payload.title && old.payload.text == payload.text
+            val same = old.payload.title == payload.title && old.payload.text == payload.text && old.payload.replyId == replyId
             old.payload = payload
+            old.conversation = input.conversation
             if (same) return NotificationPostResult(null, emptyMap())
         }
-        entries[input.key] = old ?: Entry(payload)
+        entries[input.key] = old ?: Entry(payload, input.conversation)
         val cancellations = LinkedHashMap<String, Set<String>>()
         while (entries.size > MAX_NOTIFICATIONS) {
             val oldest = entries.entries.iterator().next()
@@ -105,6 +112,19 @@ class NotificationPolicy(
 
     @Synchronized
     fun current(): List<NotificationPayload> = entries.values.map { it.payload }
+
+    /** LI-1: un pedido corto trae hasta 200 avisos, así que repetirlo no puede repetir el trabajo. */
+    @Synchronized
+    fun sync(deviceId: String, nowMs: Long): List<NotificationPayload> {
+        val last = synced[deviceId]
+        if (last != null && nowMs - last < SYNC_QUIET_MS) return emptyList()
+        synced[deviceId] = nowMs
+        return current()
+    }
+
+    /** Quien recién se une no tiene nada: puede pedir enseguida. */
+    @Synchronized
+    fun connected(deviceId: String) { synced.remove(deviceId) }
 
     @Synchronized
     fun markSent(deviceId: String, key: String): Boolean {
@@ -157,5 +177,6 @@ class NotificationPolicy(
         const val MAX_ACTIONS = 8
         const val MAX_FIELD_CHARS = 4096
         const val MAX_APPS = 512
+        const val SYNC_QUIET_MS = 1000L
     }
 }

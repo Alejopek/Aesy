@@ -151,7 +151,7 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
                         } else {
                             bus.reply(msg, [fake_player_props(status, vol)])?
                         }
-                    } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && msg.member == "Pause" {
+                    } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && (msg.member == "Pause" || (msg.member == "PlayPause" && status == "Playing")) {
                         status = "Paused"
                         log_line("mpris_pause")?
                         bus.reply(msg, [])?
@@ -160,10 +160,15 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
                             aesy.dbus.dict_sv([("PlaybackStatus", .Str("Paused"))]),
                             aesy.dbus.array_str([]),
                         ])?
-                    } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && msg.member == "Play" {
+                    } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && (msg.member == "Play" || msg.member == "PlayPause") {
                         status = "Playing"
                         log_line("mpris_play")?
                         bus.reply(msg, [])?
+                        bus.signal("/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "PropertiesChanged", [
+                            .Str("org.mpris.MediaPlayer2.Player"),
+                            aesy.dbus.dict_sv([("PlaybackStatus", .Str("Playing"))]),
+                            aesy.dbus.array_str([]),
+                        ])?
                     } else if msg.kind == .Call && msg.interface == "org.freedesktop.DBus.Properties" && msg.member == "Set" {
                         if msg.body.len() >= 3 && msg.body[1].as_str() == .Some("Volume") {
                             vol = match msg.body[2] {

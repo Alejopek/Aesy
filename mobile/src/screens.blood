@@ -21,14 +21,14 @@ fn draw_pages(s: State, k: Look, mut v: native.View<Msg>) {
 
 priv fn draw_sheet(mut v: native.View<Msg>, k: Look, body: |mut native.View<Msg>| -> ()) {
     v.scroll("page", native.Style { flex: 1.0, background: k.surface }) { v =>
-        v.col("body", native.Style { padding_x: SIDE, padding_top: 10.0, padding_bottom: std.num.max<f32>(v.env.bottom, v.env.keyboard) + 40.0, gap: 14.0 }) { v => body(mut v) }
+        v.col("body", native.Style { padding_x: SIDE, padding_top: 10.0, padding_bottom: covered(v.env) + 40.0, gap: 14.0 }) { v => body(mut v) }
     }
 }
 
 // Mouse y teclado
 
 /// `specialKey` de KDE Connect.
-priv const KEYS: [(u64, str); 9] = [(14, "Esc"), (2, "Tab"), (1, "⌫"), (4, "←"), (5, "↑"), (7, "↓"), (6, "→"), (12, "↵"), (13, "Supr")]
+priv const KEYS: [(u64, str); 9] = [(14, "Esc"), (2, "Tab"), (1, "⌫"), (4, "←"), (5, "↑"), (7, "↓"), (6, "→"), (12, "↵"), (13, "⌦")]
 
 priv fn key_name(s: State, code: u64) -> str {
     match code {
@@ -39,7 +39,7 @@ priv fn key_name(s: State, code: u64) -> str {
 
 priv fn draw_pad(s: State, k: Look, mut v: native.View<Msg>) {
     let d = s.device() ?? return
-    let below = std.num.max<f32>(v.env.bottom, v.env.keyboard)
+    let below = covered(v.env)
     v.col("page", native.Style { flex: 1.0, background: k.surface, padding_x: 12.0, padding_top: 4.0, padding_bottom: below + 10.0, gap: 10.0 }) { v =>
         v.col("area", native.Style { flex: 1.0, radius: 30.0, background: k.low, overflow: .Hidden }) { v =>
             v.col("hint", native.Style { position: .Absolute, left: 24.0, right: 24.0, bottom: 22.0, gap: 3.0 }) { v =>
@@ -77,14 +77,23 @@ priv fn draw_key(mut v: native.View<Msg>, key: str, face: str, label: str, skin:
 
 // Permisos de un equipo
 
-priv fn draw_toggle(mut v: native.View<Msg>, key: str, name: str, detail: str, on: bool, k: Look, msg: Msg) {
-    v.row(key, native.Style { gap: 14.0, align: .Center, min_height: 48.0 }) { v =>
+/// La fila entera se toca. El interruptor de Blood Native no admite nombre ni dice a TalkBack si está encendido, y
+/// apagado toma el color del sistema en vez del de nuestra paleta: el dibujo es nuestro y el estado va en el nombre.
+priv fn draw_toggle(mut v: native.View<Msg>, s: State, key: str, name: str, detail: str, on: bool, k: Look, msg: Msg) {
+    v.row(key, native.Style { gap: 14.0, align: .Center, min_height: 48.0, press_opacity: 0.7 }) { v =>
+        v.on_press(msg.clone())
+        v.role(.Switch)
+        let state = if on { s.t("encendido", "on") } else { s.t("apagado", "off") }
+        v.label(if detail.is_empty() { "$name, $state" } else { "$name, $state. $detail" })
         v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 1.0 }) { v =>
             v.text("n", name, native.Style { weight: .Medium, ..body_type(k.ink) })
             if !detail.is_empty() { v.text("d", detail, small_type(k.soft)) }
         }
-        v.switch("s", on, k.primary) { _ => msg.clone() }
-        v.label(name)
+        let t = unit(v.spring("on", if on { 1.0 } else { 0.0 }, native.SNAPPY))
+        let size = mix(16.0, 24.0, t)
+        v.col("s", native.Style { width: 52.0, height: 32.0, radius: 16.0, border_width: 2.0, border_color: k.line.mix(k.primary, t), background: k.low.mix(k.primary, t), justify: .Center, align: .Start }) { v =>
+            v.col("p", native.Style { width: size, height: size, radius: size * 0.5, move_x: mix(6.0, 22.0, t), background: k.line.mix(k.on_primary, t) }) { _ => }
+        }
     }
 }
 
@@ -96,7 +105,7 @@ priv fn draw_permits(s: State, k: Look, mut v: native.View<Msg>) {
             for f in aesy.core.FEATURES {
                 let name = f.name()
                 let on = d.allows(name)
-                draw_toggle(mut v, name, aesy.model.feature_name(s.spanish(), name), permit_detail(s, name), on, k, .Allow { id: d.id.clone(), feature: name.clone(), on: !on })
+                draw_toggle(mut v, s, name, aesy.model.feature_name(s.spanish(), name), permit_detail(s, name), on, k, .Allow { id: d.id.clone(), feature: name.clone(), on: !on })
             }
         }
         pill(mut v, "unpair", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.low, ink: k.error }, .Unpair(d.id.clone()))
@@ -148,7 +157,7 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
         if s.status.known {
             card(mut v, "access", s.t("Permisos de Android", "Android permissions"), k) { v =>
                 draw_access(mut v, s, "notifications", s.t("Acceso a notificaciones", "Notification access"), s.t("Para ver tus avisos en la PC y para que maneje la música. Es un permiso amplio: Aesy puede leer todos los avisos. Abajo elegís de qué apps salen.", "To see your notifications on the PC and let it control music. It is a broad permission: Aesy can read every notification. Below you choose which apps are sent."), .Some(s.status.notifications), k)
-                draw_access(mut v, s, "post", s.t("Mostrar avisos", "Show notifications"), s.t("Para enterarte de lo que llega y del código al emparejar.", "To know what arrives and to see the pairing code."), .Some(s.status.post), k)
+                draw_access(mut v, s, "post", s.t("Mostrar avisos", "Show notifications"), s.t("Para enterarte de lo que llega y de quién quiere emparejarse.", "To know what arrives and who wants to pair."), .Some(s.status.post), k)
                 draw_access(mut v, s, "battery", s.t("Seguir en segundo plano", "Keep running in the background"), s.t("Sin esto, Android corta la conexión con la pantalla apagada.", "Without this, Android drops the connection when the screen is off."), .Some(s.status.battery), k)
                 if has_autostart(s.status.maker) {
                     draw_access(mut v, s, "autostart", s.t("Inicio automático", "Autostart"), s.t("Xiaomi lo pide aparte para que Aesy vuelva sola al reiniciar, y no deja saber si ya está dado.", "Xiaomi asks for it separately so Aesy comes back after a restart, and does not tell whether it is already on."), .None, k)
@@ -205,12 +214,6 @@ priv fn draw_colours(s: State, k: Look, w: f32, mut v: native.View<Msg>) {
         if s.prefs.paint is .Pc && s.prefs.pc is .None {
             v.text("wait", s.t("Llegan cuando se una una PC con Aesy. KDE Connect no los manda.", "They arrive when a PC with Aesy connects. KDE Connect does not send them."), small_type(k.soft))
         }
-        if s.typing is .Seed {
-            v.row("form", native.Style { gap: 10.0, align: .Center }) { v =>
-                write_in(mut v, "rgb", "#9ccfd5", s.draft, native.Field { capitalize: .None, autocorrect: false, return_key: .Done, max_length: 7 }, k)
-                pill(mut v, "ok", .None, s.t("Usar", "Use"), k.filled(), .Submit)
-            }
-        }
         v.row("schemes", WRAP) { v =>
             for scheme in aesy.theme.schemes() { swatch(mut v, scheme, s.prefs.paint == .Scheme(scheme.id.clone()), (w - 36.0 - 8.0) * 0.5 - 0.5, k) }
         }
@@ -227,7 +230,7 @@ priv fn draw_apps(s: State, k: Look, mut v: native.View<Msg>) {
             return
         }
         card(mut v, "list", "", k) { v =>
-            for a in s.apps { draw_toggle(mut v, a.id, a.name, "", a.on, k, .Filter { id: a.id.clone(), on: !a.on }) }
+            for a in s.apps { draw_toggle(mut v, s, a.id, a.name, "", a.on, k, .Filter { id: a.id.clone(), on: !a.on }) }
         }
     }
 }

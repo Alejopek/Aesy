@@ -9,8 +9,8 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -60,9 +60,10 @@ object LoopbackTest {
     }
 
     private class TestScheduler : EngineScheduler {
-        private val exec = Executors.newSingleThreadScheduledExecutor { r ->
+        private val exec = ScheduledThreadPoolExecutor(1) { r ->
             Thread(r, "aesy-test-engine").apply { isDaemon = true }
-        }
+        }.apply { removeOnCancelPolicy = true }
+        fun backlog(): Int = exec.queue.size
         private var delayed: ScheduledFuture<*>? = null
 
         override fun post(block: () -> Unit) {
@@ -102,11 +103,17 @@ object LoopbackTest {
         val events = CopyOnWriteArrayList<String>()
         val fatal = AtomicBoolean(false)
         val crashes = AtomicInteger(0)
+        val failed = CopyOnWriteArrayList<String>()
         @Volatile var packetHandler: ((String, JsonObj) -> Unit)? = null
+        @Volatile var breakOn: String? = null
 
         override fun monoMs(): Long = (System.nanoTime() - startNano) / 1_000_000L
         override fun wallMs(): Long = System.currentTimeMillis()
-        override fun onEvent(line: String, isDevices: Boolean) { events.add(line) }
+        override fun onEvent(line: String, isDevices: Boolean) {
+            events.add(line)
+            if (breakOn != null && line.contains(breakOn!!)) throw IllegalStateException("a propósito")
+        }
+        override fun onActionFailed(act: String) { failed.add(act) }
         override fun onPacket(deviceId: String, packet: JsonObj) { packetHandler?.invoke(deviceId, packet) }
         override fun onFatalState(reason: String) { fatal.set(true) }
         override fun onCoreCrash(backoffMs: Long) { crashes.incrementAndGet() }
@@ -220,6 +227,57 @@ object LoopbackTest {
         return """{"version":1,"devices":[{"id":"${remote.id}","name":"${remote.name}","kind":"${remote.kind}","cert":"$cert","allowed":["files"]}]}"""
     }
 
+    private fun testPairingFromBothSides() {
+        val idA = makeIdentity("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3", "EngineA", "phone")
+        val idB = makeIdentity("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb4", "EngineB", "desktop")
+        val srvA = Net.bindFirstFree(1720, 1764)
+        val srvB = Net.bindFirstFree(1720, 1764)
+        val hostA = TestHost(idA, srvA.localPort)
+        val hostB = TestHost(idB, srvB.localPort)
+        val engA = Engine(hostA)
+        val engB = Engine(hostB)
+        val ready = CountDownLatch(2)
+        engA.start { ready.countDown() }
+        engB.start { ready.countDown() }
+        check(ready.await(5, TimeUnit.SECONDS), "pairing engines started")
+        startAcceptLoop(srvA, engA)
+        startAcceptLoop(srvB, engB)
+        engA.announced("127.0.0.1", engB.announcementBytesSync()!!)
+        // Lo que se ve es siempre el último estado publicado.
+        fun shown(host: TestHost): String = host.events.lastOrNull { it.contains("\"event\":\"devices\"") }.orEmpty()
+        fun code(host: TestHost): String? = Regex("\"code\":\"([0-9A-F]{8})\"").find(shown(host))?.groupValues?.get(1)
+        check(waitFor(5000) { shown(hostA).contains(idB.id) && shown(hostB).contains(idA.id) }, "pairing engines see each other")
+        check(engA.requestSync("{\"do\":\"pair\",\"id\":\"${idB.id}\"}").contains("\"ok\":true"), "pair request")
+        check(waitFor(3000) { code(hostA) != null && code(hostB) != null }, "PA-1: both sides must end up showing the code (${code(hostA)} / ${code(hostB)})")
+        val same = code(hostA)
+        check(same == code(hostB), "PA-1: same code on both sides")
+        engA.requestSync("{\"do\":\"confirm\",\"id\":\"${idB.id}\",\"code\":\"$same\"}")
+        // En la misma tanda, después del aviso que falla, va la respuesta que A espera.
+        hostB.breakOn = "\"event\":\"pairing\""
+        engB.requestSync("{\"do\":\"confirm\",\"id\":\"${idA.id}\",\"code\":\"$same\"}")
+        check(waitFor(3000) { shown(hostA).contains("\"paired\":true") && shown(hostB).contains("\"paired\":true") }, "EM-1: paired once both confirmed")
+        check(hostB.failed == listOf("pairing"), "LI-5: a failing action is reported by name and does not stop the rest (${hostB.failed})")
+        println("OK PA-1 / EM-1 / LI-5 (el que pide ve el código, y se unen al confirmar los dos aunque falle una acción)")
+
+        val pings = AtomicInteger(0)
+        hostB.packetHandler = { _, _ -> pings.incrementAndGet() }
+        val gate = CountDownLatch(1)
+        hostB.scheduler.post { gate.await() }
+        val sent = AtomicInteger(0)
+        hostA.scheduler.post { repeat(200) { if (engA.sendPacket(idB.id, JsonObj().put("type", "kdeconnect.ping").put("body", JsonObj()))) sent.incrementAndGet() } }
+        repeat(1000) { engB.announced("127.0.0.9", ByteArray(16)) }
+        check(waitFor(3000) { sent.get() == 200 }, "flood queued by the sender (${sent.get()})")
+        Thread.sleep(200)
+        val backlog = hostB.scheduler.backlog()
+        check(backlog <= LinkConnection.MAX_READS_AHEAD + 64 + 2, "LI-1: a slow engine must not pile up what arrives ($backlog)")
+        check(engB.requestSync("{\"do\":\"reject\",\"id\":\"${idA.id}\"}", timeoutMs = 50).contains("timeout"), "a stuck engine answers timeout")
+        gate.countDown()
+        check(waitFor(5000) { pings.get() == 200 }, "nothing is lost once the engine catches up (${pings.get()})")
+        check(shown(hostB).contains("\"paired\":true"), "an order reported as timed out must not run later")
+        println("OK LI-1 (lo que llega espera en su conexión si el motor se atrasa: $backlog en cola)")
+        srvA.close(); srvB.close(); engA.stop(); engB.stop()
+    }
+
     private fun testEngineFilePacketsBothDirections() {
         val idA = makeIdentity("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", "EngineA", "phone")
         val idB = makeIdentity("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2", "EngineB", "desktop")
@@ -294,9 +352,10 @@ object LoopbackTest {
             groupSummary: Boolean = false,
             media: Boolean = false,
             minimum: Boolean = false,
+            conversation: String = title,
         ) = NotificationInput(
             key, app, "Example Chat", title, text, "ticker", "123", true, silent,
-            ongoing, groupSummary, media, minimum, actions, canReply,
+            ongoing, groupSummary, media, minimum, actions, canReply, conversation,
         )
 
         for ((label, candidate) in listOf(
@@ -315,10 +374,21 @@ object LoopbackTest {
         check(policy.posted(input()).payload == null, "an identical update must be deduplicated")
         check(policy.posted(input(title = "Changed title")).payload?.title == "Changed title", "same text from someone else is resent")
         val changedText = policy.posted(input(title = "Changed title", text = "Updated")).payload
-        check(changedText != null && changedText.replyId == first.replyId && changedText.text == "Updated", "changed text is resent with stable reply id")
+        val other = policy.current().single { it.key == first.key }.replyId
+        check(changedText != null && changedText.replyId == other && changedText.text == "Updated", "changed text is resent with stable reply id")
+        check(other != null && other != first.replyId, "PE-2: the same notice for another conversation takes another reply id")
+        val group = policy.posted(input(title = "Ana", text = "a", conversation = "Familia")).payload!!
+        check(policy.posted(input(title = "Luis", text = "b", conversation = "Familia")).payload?.replyId == group.replyId, "a group keeps its reply id whoever writes")
+        check(policy.posted(input(title = "Luis", text = "b", conversation = "Familia", canReply = false)).payload?.replyId == null, "losing the reply is told even if the text is the same")
+        val back = policy.posted(input()).payload!!
         check(policy.markSent("device-a", first.key), "notice tracked for recipient")
-        check(!policy.wasSent("device-b", first.key) && policy.keyForReply("device-b", first.replyId!!) == null, "ignore action/reply from a device that never received notice")
-        check(policy.keyForReply("device-a", first.replyId!!) == first.key, "reply route only exists for recipient")
+        check(!policy.wasSent("device-b", first.key) && policy.keyForReply("device-b", back.replyId!!) == null, "ignore action/reply from a device that never received notice")
+        check(policy.keyForReply("device-a", back.replyId!!) == first.key, "reply route only exists for recipient")
+        check(policy.keyForReply("device-a", first.replyId!!) == null, "PE-2: an old reply id leads nowhere")
+        check(policy.sync("device-a", 0).size == policy.current().size && policy.sync("device-a", 999).isEmpty(), "LI-1: asking again right away gets nothing")
+        check(policy.sync("device-b", 999).isNotEmpty() && policy.sync("device-a", 1000).isNotEmpty(), "each device has its own turn")
+        policy.connected("device-a")
+        check(policy.sync("device-a", 1001).isNotEmpty(), "a device that just joined gets everything")
         check(policy.removed(first.key)[first.key] == setOf("device-a"), "remove emits isCancel to the recipient")
 
         policy.posted(input(key = "filtered"))
@@ -391,6 +461,15 @@ object LoopbackTest {
         println("OK MPRIS (deltas, límites, controles y ritmo)")
     }
 
+    private fun testPairingBell() {
+        val bell = PairingBell()
+        check(bell.rings(listOf("a"), 0) && !bell.rings(listOf("a"), 3000), "PA-3: asking in a loop rings once a minute")
+        check(bell.rings(listOf("b"), 3000), "PA-3: one device does not silence another")
+        check(bell.rings(listOf("c"), 3000) && !bell.rings(listOf("d"), 3000), "PA-3: made-up devices cannot ring forever")
+        check(bell.rings(listOf("a"), 60_000), "it rings again after a minute")
+        println("OK PA-3 (el aviso de emparejar suena por equipo y con tope)")
+    }
+
     private fun testClipboardPolicy() {
         val policy = ClipboardPolicy()
         val text = "safe text"
@@ -410,6 +489,21 @@ object LoopbackTest {
         val sensitiveOwn = ClipboardPolicy()
         check(sensitiveOwn.localText("secret", true, 500, false) == LocalClipboardDecision.Sensitive, "EN-3 tracks sensitive local changes without sending them")
         check(sensitiveOwn.receive("stale", 499, 500) == RemoteClipboardDecision.Ignore, "clipboard freshness includes a sensitive local change")
+        val again = ClipboardPolicy()
+        check(again.localText("mine", false, 100, false) is LocalClipboardDecision.Send, "own text goes out")
+        check(again.receive("mine", 150, 150) == RemoteClipboardDecision.Ignore, "reconnecting does not copy again what is already here")
+        check(again.receive("other", 200, 200) is RemoteClipboardDecision.Apply, "newer text on reconnect is applied")
+        check(again.receive("other", null, 300) is RemoteClipboardDecision.Apply, "a live copy is always applied")
+        val emptied = ClipboardPolicy()
+        for ((label, now) in listOf("empty" to { emptied.localText(null, false, 200, false) }, "sensitive" to { emptied.localText("clave", true, 500, false) })) {
+            val at = if (label == "empty") 100L else 400L
+            check(emptied.localText("mine-$label", false, at, false) is LocalClipboardDecision.Send, "own text goes out before $label")
+            now()
+            check(emptied.receive("mine-$label", at + 200, at + 200) is RemoteClipboardDecision.Apply, "what is no longer here is copied again ($label)")
+        }
+        val back = ClipboardPolicy()
+        check(back.localText("uno", false, 100, false) is LocalClipboardDecision.Send && back.receive("dos", 200, 200) is RemoteClipboardDecision.Apply, "one goes, another comes")
+        check(back.localText("uno", false, 5000, false) is LocalClipboardDecision.Send, "copying the first one again replaces what the PC has")
         println("OK EN-3 (portapapeles: sensible, eco, frescura y límites)")
     }
 
@@ -464,7 +558,7 @@ object LoopbackTest {
             val conn = LinkConnection(
                 linkId = 1,
                 socket = s,
-                onBytes = { gotBytes.set(true) },
+                onBytes = { _, _ -> gotBytes.set(true) },
                 onClosed = { closed.set(true); done.countDown() },
             )
             conn.startPlain()
@@ -838,10 +932,12 @@ object LoopbackTest {
         testIdentityTooLong()
         testNoClientCertRejected()
         testHandshakeTimeout()
+        testPairingFromBothSides()
         testEngineFilePacketsBothDirections()
         testNotificationPolicy()
         testMediaPolicy()
         testClipboardPolicy()
+        testPairingBell()
         testFileTlsCommitAndCancel()
         testMutualTlsAndPinning()
         println("OK TODAS LAS PRUEBAS PASARON")

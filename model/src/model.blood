@@ -7,6 +7,10 @@ namespace aesy.model
 @derive(Eq, Show)
 pub struct Ask { pub code: str, pub theirs: bool, pub confirmed: bool }
 
+/// Si falta que de este lado se diga "es el mismo". Lo tienen que decir los dos, también quien pidió emparejar, y sin
+/// código a la vista no hay nada que comparar (EM-1).
+pub fn Ask.open(a: Ask) -> bool { !a.confirmed && !a.code.is_empty() }
+
 @derive(Eq, Show)
 pub struct Device {
     pub id: str
@@ -52,7 +56,7 @@ priv const MAX_PLAYERS: u64 = 32
 
 /// Lo que cambió y merece decirse aunque no se esté mirando esa parte.
 @derive(Eq, Show)
-pub enum News { Blocked { id: str, feature: str }, Pairing { id: str, how: str }, Reply { id: str, notice: str }, Theme(aesy.core.Theme) }
+pub enum News { Blocked { id: str, feature: str }, Pairing { id: str, how: str }, Reply { id: str, notice: str }, Theme(aesy.core.Theme), Players { id: str, fresh: Vec<str> } }
 
 @derive(Eq, Show)
 pub struct Model {
@@ -86,6 +90,10 @@ pub fn Model.apply(mut m: Model, e: std.json.Value, now: u64) -> Option<News> {
             let packet = e.get_view("packet")?
             let message = aesy.core.parse_message(aesy.core.text(packet, "type")?, packet)?
             if message is .Theme(theme) { return .Some(.Theme(theme.clone())) }
+            if message is .Players(names) {
+                let i = m.at(id)?
+                return .Some(.Players { id, fresh: list_players(mut m.devices[i].players, names) })
+            }
             m.put_message(id, message, now)
         }
         "blocked" => return .Some(.Blocked { id, feature: aesy.core.text(e, "feature")? }),
@@ -161,7 +169,6 @@ priv fn Model.put_message(mut m: Model, id: str, message: aesy.core.Message, now
             m.devices[i].notices.truncate(MAX_NOTICES)
         }
         .NoticeGone(gone) => m.devices[i].notices.retain { o => o.id != gone },
-        .Players(names) => list_players(mut m.devices[i].players, names),
         .Player(p) => {
             if p.position is .Some(_) { m.devices[i].heard = now }
             put_player(mut m.devices[i].players, p)
@@ -178,10 +185,17 @@ priv fn Model.put_message(mut m: Model, id: str, message: aesy.core.Message, now
     }
 }
 
-/// LI-5: un equipo que repite o inventa nombres no llena la memoria.
-pub fn list_players(mut players: Vec<aesy.core.Player>, names: Vec<str>) {
+/// LI-5: un equipo que repite o inventa nombres no llena la memoria. Devuelve los que no estaban: la lista trae solo
+/// los nombres, y qué suena se pregunta una vez por cada uno.
+pub fn list_players(mut players: Vec<aesy.core.Player>, names: Vec<str>) -> Vec<str> {
     players.retain { p => names.contains(p.name) }
-    for name in names { put_player(mut players, aesy.core.Player { name: name.clone() }) }
+    let fresh: Vec<str> = []
+    for name in names {
+        let before = players.len()
+        put_player(mut players, aesy.core.Player { name: name.clone() })
+        if players.len() > before { fresh.push(name.clone()) }
+    }
+    fresh
 }
 
 /// Un cambio parcial: lo ausente no cambió.

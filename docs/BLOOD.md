@@ -38,6 +38,10 @@ escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de l
 - **Un paquete local no entra en Blood Native.** Genera un `workspace.blood` con tres miembros fijos, y Blood no
   acepta carpetas de afuera ni enlaces. Copiamos el código antes de compilar (`mobile/compartir.sh`).
 - **Blood Native da un solo dedo.** El touchpad necesita dos y tres: es una vista en Kotlin.
+- **`View.switch` no se puede nombrar.** No acepta nombre ni estado para el lector de pantalla, y su pista apagada
+  sigue el modo del sistema y no la paleta: con el teléfono en claro no se veía. Los interruptores son propios.
+- **`env.keyboard` no cuenta la barra de navegación.** En Android hay que sumarle `env.bottom`, o lo que va
+  arriba del teclado queda tapado. No está en la guía.
 - **`pkg/ui` en Linux:** no recibe archivos arrastrados (shim de 448 líneas), pide cuadros sin parar si se usa
   `sh.frame()`, admite 256 trazos por lienzo, y no tiene lector de pantalla ni método de entrada. Las dos
   últimas son una falta de accesibilidad que Aesy hereda.
@@ -49,6 +53,7 @@ escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de l
 | Bug | Caso mínimo | Qué hicimos |
 |---|---|---|
 | El compilador se corta con `FillOccupied` al compilar un programa que `check` acepta | `blood-bugs/001-build-fill-occupied` | Reescribir la expresión |
+| Blood Native 0.2.2: al recompilar tras cambiar solo `.blood`, la app abre **en blanco** y el motivo queda solo en `logcat` | `blood-bugs/002-blood-native-bundle-viejo` | Rehacer siempre el JavaScript y comprobar que las dos mitades coincidan |
 
 No se abrió ningún issue.
 

@@ -199,7 +199,6 @@ priv fn packet(id: str, message: aesy.core.Message) -> str {
 
 priv fn State.refresh(mut s: State) {
     s.ask(.Snapshot, request("snapshot", { mut _ => }))
-    s.ask(.Status, request("status", { mut _ => }))
 }
 
 // Colores
@@ -294,6 +293,7 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
     if s.device() is .Some(d) && !(d.online && d.paired) && s.pages.contains(.Pad) { s.pages.retain { p => !(p is .Pad) }; s.keyboard = false }
     match news {
         .None | .Some(.Reply { .. }) => {}
+        .Some(.Players { id, fresh }) => for name in fresh { cmds.call("Aesy", "request", argument(packet(id, .PlayerAsk(name.clone())))) }
         .Some(.Theme(t)) => {
             if s.prefs.pc == .Some(t.clone()) { return }
             s.prefs.pc = .Some(t.clone())
@@ -335,6 +335,8 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
         .Snapshot => {
             s.tries = 0
             s.broken = ""
+            // Recién ahora se sabe que el servicio contesta.
+            s.ask(.Status, request("status", { mut _ => }))
             let events = o.get_view("events") ?? return
             for i in 0..events.len() { if events.at_view(i) is .Some(e) { s.hear(e.to_owned(), mut cmds) } }
         }
@@ -361,7 +363,7 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
 
 priv fn State.run(mut s: State, act: Act, id: str) {
     match act {
-        .Pad => { s.pages.push(.Pad); s.modifiers.clear(); s.keyboard = false }
+        .Pad => { s.pages.push(.Pad); s.modifiers.clear(); s.keyboard = false; s.typing = .None }
         .Files => s.order("pick", id),
         .Clip => s.order("clip", id),
         .Text => { s.typing = .Text; s.draft = "" }
@@ -423,6 +425,8 @@ priv fn State.submit(mut s: State, mut cmds: native.Cmds<Msg>) {
     match s.typing {
         .Text => {
             let d = s.device() ?? return
+            // El borrador queda: se puede mandar cuando vuelva.
+            if !d.online { s.say(s.reason("offline"), mut cmds); return }
             s.ask(.Order, packet(d.id, if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }))
         }
         .Address => s.ask(.Order, request("connect", { mut o => o.field_str("host", text) })),

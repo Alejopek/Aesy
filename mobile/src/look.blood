@@ -41,6 +41,9 @@ fn Look.tonal(k: Look) -> Skin { Skin { bg: k.tint, ink: k.on_tint } }
 fn Look.quiet(k: Look) -> Skin { Skin { bg: k.high, ink: k.ink } }
 fn Look.danger(k: Look) -> Skin { Skin { bg: k.error, ink: k.on_error } }
 
+/// Lo que tapan abajo la barra de Android y el teclado. Se suman: Blood Native da el alto del teclado sin la barra.
+fn covered(e: native.Env) -> f32 { e.bottom + e.keyboard }
+
 /// Un título de sección, un párrafo y lo secundario.
 fn head_type(ink: native.Color) -> native.Style { native.Style { color: ink, font_size: 17.0, line_height: 23.0, weight: .Semibold } }
 fn body_type(ink: native.Color) -> native.Style { native.Style { color: ink, font_size: 15.0, line_height: 21.0 } }

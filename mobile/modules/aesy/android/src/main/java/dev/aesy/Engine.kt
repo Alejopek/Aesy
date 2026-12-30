@@ -5,6 +5,7 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -34,6 +35,8 @@ interface EngineHost {
     fun onPacket(deviceId: String, packet: JsonObj)
     fun onFatalState(reason: String)
     fun onCoreCrash(backoffMs: Long)
+    /** Solo el nombre de la acción: nunca lo que llevaba (RE-1). */
+    fun onActionFailed(act: String) {}
     fun acquireWorkLock() {}
     fun releaseWorkLock() {}
     fun dialSocket(host: String, port: Int): Socket = Net.dial(host, port)
@@ -50,6 +53,10 @@ class Engine(
     @Volatile private var engineThread: Thread? = null
     private var backoffMs = 1000L
     private val links = LinkedHashMap<Long, LinkConnection>()
+    private val pending = ArrayDeque<JsonObj>()
+    private var draining = false
+    /** LI-1: lo que mandan desconocidos y el motor todavía no atendió. */
+    private val strangers = Semaphore(MAX_STRANGERS)
     private val tickTask = Runnable { step(JsonObj().put("do", "tick")) }
 
     fun start(onReady: ((Boolean) -> Unit)? = null) {
@@ -75,7 +82,12 @@ class Engine(
     }
 
     fun accepted(remoteHost: String, socket: Socket) {
+        if (!strangers.tryAcquire()) {
+            closeQuiet(socket)
+            return
+        }
         host.scheduler.post {
+            strangers.release()
             if (!running || handle == 0L) {
                 closeQuiet(socket)
                 return@post
@@ -93,7 +105,7 @@ class Engine(
             val conn = LinkConnection(
                 linkId = linkId,
                 socket = socket,
-                onBytes = { bytes -> onReceived(linkId, bytes) },
+                onBytes = { bytes, done -> onReceived(linkId, bytes, done) },
                 onClosed = { pin -> onClosed(linkId, pin) },
             )
             links[linkId] = conn
@@ -102,9 +114,10 @@ class Engine(
     }
 
     fun announced(remoteHost: String, datagram: ByteArray) {
-        if (datagram.size > Net.MAX_UDP_BYTES) return
+        if (datagram.size > Net.MAX_UDP_BYTES || !strangers.tryAcquire()) return
         val b64 = Base64.getEncoder().encodeToString(datagram)
         host.scheduler.post {
+            strangers.release()
             if (!running) return@post
             step(JsonObj().put("do", "announced").put("host", remoteHost).put("data", b64))
         }
@@ -133,8 +146,10 @@ class Engine(
         val action = parsed.str("do") ?: return err("bad")
         val out = AtomicReference(err("timeout"))
         val latch = CountDownLatch(1)
+        val abandoned = AtomicBoolean(false)
         host.scheduler.post {
             try {
+                if (abandoned.get()) return@post
                 if (!running || handle == 0L) {
                     out.set(err("stopped"))
                     return@post
@@ -153,6 +168,8 @@ class Engine(
             }
         }
         if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            // A quien pidió se le dice que no se hizo: que no se haga después.
+            abandoned.set(true)
             return err("timeout")
         }
         return out.get()
@@ -208,9 +225,10 @@ class Engine(
         }
     }
 
-    private fun onReceived(linkId: Long, bytes: ByteArray) {
+    private fun onReceived(linkId: Long, bytes: ByteArray, done: () -> Unit) {
         val b64 = Base64.getEncoder().encodeToString(bytes)
         host.scheduler.post {
+            done()
             if (!running || handle == 0L) return@post
             step(JsonObj().put("do", "received").put("link", linkId).put("data", b64))
         }
@@ -248,6 +266,10 @@ class Engine(
         return true
     }
 
+    /**
+     * Contesta enseguida, pero las acciones salen en el orden en que el motor las decidió. Correr una puede llamar de
+     * nuevo a step(), y un estado viejo publicado después del nuevo lo taparía.
+     */
     private fun step(req: JsonObj): JsonObj? {
         if (handle == 0L) return null
         host.acquireWorkLock()
@@ -263,15 +285,23 @@ class Engine(
                 handleCrash()
                 return null
             }
-            val actions = reply.arr("actions")?.items ?: emptyList()
-            for (item in actions) {
-                val act = item as? JsonObj ?: continue
-                runAction(act)
-            }
+            reply.arr("actions")?.items?.filterIsInstanceTo(pending, JsonObj::class.java)
             host.scheduler.clearDelayed()
             val next = reply.long("next")
             if (next != null && running && handle != 0L) {
                 host.scheduler.postDelayed(next.coerceAtLeast(0L)) { tickTask.run() }
+            }
+            if (!draining) {
+                draining = true
+                try {
+                    while (true) {
+                        val act = pending.removeFirstOrNull() ?: break
+                        // Que una falle no puede dejar a las demás esperando al próximo paso.
+                        try { runAction(act) } catch (_: Exception) { host.onActionFailed(act.str("act") ?: "") }
+                    }
+                } finally {
+                    draining = false
+                }
             }
             return reply
         } finally {
@@ -293,7 +323,7 @@ class Engine(
                             val conn = LinkConnection(
                                 linkId = linkId,
                                 socket = socket,
-                                onBytes = { bytes -> onReceived(linkId, bytes) },
+                                onBytes = { bytes, done -> onReceived(linkId, bytes, done) },
                                 onClosed = { pin -> onClosed(linkId, pin) },
                             )
                             links[linkId] = conn
@@ -386,6 +416,7 @@ class Engine(
     }
 
     private fun handleCrash() {
+        pending.clear()
         host.scheduler.clearDelayed()
         closeAllLinks()
         if (handle != 0L) {
@@ -424,4 +455,6 @@ class Engine(
     }
 
     private fun err(why: String): String = JsonObj().put("ok", false).put("why", why).toJson()
+
+    private companion object { const val MAX_STRANGERS = 64 }
 }

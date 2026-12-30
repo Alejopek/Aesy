@@ -24,22 +24,21 @@ test "al abrir espera al servicio y muestra la PC unida" {
     t.reply("Aesy", 200, "true")
     // Recién arrancado todavía no contesta: se vuelve a preguntar.
     t.reply("Aesy", 200, "{\"ok\":false,\"why\":\"stopped\"}")
-    t.reply("Aesy", 200, "{\"ok\":true,\"language\":\"es\"}")
     assert !t.has(HEAD) && t.has("root/nav/home/page/body/stage")
     t.wait(250.0)
     t.reply("Aesy", 200, "{\"ok\":true,\"events\":[${devices(PC)}]}")
-    assert t.text(HEAD) == "arch-ale" && t.text(DETAIL) == "Conectada"
+    t.reply("Aesy", 200, "{\"ok\":true,\"language\":\"en\"}")
+    assert t.text(HEAD) == "arch-ale" && t.text(DETAIL) == "Connected"
     hear(mut t, packet_event("pc", "battery", "{\"currentCharge\":64,\"isCharging\":false}"))
-    assert t.text(DETAIL) == "Conectada, batería al 64 %"
+    assert t.text(DETAIL) == "Connected, battery at 64%"
 }
 
 test "si el servicio no arranca lo dice y deja probar de nuevo" {
     let t = native.Test.open<State, Msg>(init(), draw, on)
     t.reply("storage", 404, "")
     t.reply("Aesy", 200, "true")
-    for i in 0..MAX_TRIES {
+    for _ in 0..MAX_TRIES {
         t.reply("Aesy", 200, "{\"ok\":false,\"why\":\"tcp_bind\"}")
-        if i == 0 { t.reply("Aesy", 200, "{\"ok\":true,\"language\":\"es\"}") }
         t.wait(250.0)
     }
     assert t.text(HEAD) == "El servicio no arrancó"
@@ -59,14 +58,19 @@ test "PE-1: lo apagado se ofrece encender, no se usa" {
     assert t.called("Aesy", "request") == argument("{\"do\":\"clip\",\"id\":\"pc\"}")
 }
 
-test "EM-1: solo se confirma un pedido del otro lado, y con el código que se ve" {
+test "EM-1: los dos confirman el código que ven, también el que pidió" {
     let asking = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"desktop\",\"paired\":false,\"online\":true,\"allowed\":[],\"asking\":{\"code\":\"1A2B3C4D\",\"theirs\":false,\"confirmed\":false}}"
     let t = open(devices(asking))
     assert t.text("root/nav/home/page/body/pairing/c/code") == "1A2B 3C4D"
-    assert !t.has("root/nav/home/page/body/pairing/answer/yes")
-    hear(mut t, devices(asking.replace("\"theirs\":false", "\"theirs\":true")))
     t.tap("root/nav/home/page/body/pairing/answer/yes")
     assert t.called("Aesy", "request") == argument("{\"do\":\"confirm\",\"id\":\"pc\",\"code\":\"1A2B3C4D\"}")
+    hear(mut t, devices(asking.replace("\"confirmed\":false", "\"confirmed\":true")))
+    assert !t.has("root/nav/home/page/body/pairing/answer/yes")
+    // Sin código a la vista no hay nada que confirmar.
+    hear(mut t, devices(asking.replace("1A2B3C4D", "")))
+    assert !t.has("root/nav/home/page/body/pairing/answer/yes")
+    hear(mut t, devices(asking.replace("\"theirs\":false", "\"theirs\":true")))
+    assert t.has("root/nav/home/page/body/pairing/answer/yes")
 }
 
 test "un equipo que aparece no cambia el destino de lo que se está usando" {
@@ -87,12 +91,28 @@ test "PE-1: si el equipo se va, ni lo aceptado ni lo escrito pasan a otro" {
     let t = open(devices("$PC,$other"))
     t.tap("root/nav/home/page/body/main/side/files")
     t.tap("root/nav/home/page/body/more/text")
-    t.type_text("root/nav/home/page/body/compose/form/text", "para arch-ale")
+    t.type_text("root/writer/text", "para arch-ale")
     hear(mut t, devices(other))
-    assert t.text(HEAD) == "otra" && !t.has("root/nav/home/page/body/compose") && t.app.state.draft.is_empty()
+    assert t.text(HEAD) == "otra" && !t.has("root/writer") && t.app.state.draft.is_empty()
     t.reply("alert", 1, "Encender")
     assert !t.called("Aesy", "request").contains("allow") && !t.called("Aesy", "request").contains("\\\"b\\\"")
     assert t.text("root/toast") == "El equipo no está conectado."
+}
+
+test "lo escrito espera a que el equipo vuelva, y no tapa el touchpad" {
+    let pc = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"text\",\"input\"]}"
+    let t = open(devices(pc))
+    t.tap("root/nav/home/page/body/more/text")
+    t.type_text("root/writer/text", "sigo acá")
+    hear(mut t, devices(pc.replace("\"online\":true", "\"online\":false")))
+    t.tap("root/writer/ok")
+    assert t.app.state.draft == "sigo acá" && t.app.state.asks.is_empty() && t.text("root/toast") == "El equipo no está conectado."
+    hear(mut t, devices(pc))
+    t.tap("root/writer/ok")
+    assert t.app.state.asks.len() == 1 && !t.has("root/writer")
+    t.tap("root/nav/home/page/body/more/text")
+    t.tap("root/nav/home/page/body/main/pad")
+    assert !t.has("root/writer")
 }
 
 test "la línea no se mueve si nadie la mira" {
@@ -126,6 +146,19 @@ test "los ajustes vuelven como se guardaron y un archivo roto no molesta" {
     for junk in ["", "null", "[1]", "{\"paint\":7,\"speed\":-1,\"pc\":{\"colours\":[1]}}"] { assert Prefs.parse(junk) == Prefs {} }
 }
 
+test "la lista de música trae solo nombres: se pregunta qué suena" {
+    let t = open(devices(PC))
+    hear(mut t, "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"kdeconnect.mpris\",\"body\":{\"playerList\":[\"Radio\"]}}}")
+    let asked = t.called("Aesy", "request")
+    assert asked.contains("requestNowPlaying") && asked.contains("Radio")
+    // Una PC que repite la lista sin contestar no multiplica los pedidos.
+    hear(mut t, packet_event("pc", "battery", "{\"currentCharge\":64,\"isCharging\":false}"))
+    t.tap("root/nav/home/page/body/more/ping")
+    let last = t.called("Aesy", "request")
+    hear(mut t, "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"kdeconnect.mpris\",\"body\":{\"playerList\":[\"Radio\"]}}}")
+    assert !last.contains("requestNowPlaying") && t.called("Aesy", "request") == last
+}
+
 test "todas las pantallas se dibujan en los dos idiomas" {
     for language in ["es", "en"] {
         let t = open("${devices(PC)},{\"event\":\"hosts\",\"hosts\":[\"192.168.1.20\"]},{\"event\":\"transfer\",\"no\":1,\"id\":\"pc\",\"name\":\"foto.jpg\",\"incoming\":true,\"done\":10,\"total\":100,\"state\":\"active\"}")
@@ -138,7 +171,8 @@ test "todas las pantallas se dibujan en los dos idiomas" {
         assert t.app.state.to == nord.layered()
         t.tap("root/nav/settings/page/body/filter/go/b")
         t.reply("Aesy", 200, "{\"ok\":true,\"apps\":[{\"package\":\"org.x\",\"name\":\"Equis\",\"on\":true}]}")
-        t.flip("root/nav/apps/page/body/list/org.x/s", false)
+        assert t.prop("root/nav/apps/page/body/list/org.x", "accessibilityLabel") == (if language == "es" { "Equis, encendido" } else { "Equis, on" })
+        t.tap("root/nav/apps/page/body/list/org.x")
         assert t.called("Aesy", "request") == argument("{\"do\":\"app\",\"package\":\"org.x\",\"on\":false}")
     }
 }

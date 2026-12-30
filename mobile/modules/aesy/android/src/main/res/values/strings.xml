@@ -10,6 +10,10 @@
     <string name="aesy_clipboard_sent">Clipboard sent to %1$s</string>
     <string name="aesy_clipboard_empty">Clipboard has no text to send</string>
     <string name="aesy_channel_service">Aesy connection</string>
+    <string name="aesy_channel_pairing">Pairing requests</string>
+    <string name="aesy_pairing_title">\"%1$s\" wants to pair</string>
+    <string name="aesy_pairing_many">%1$d devices want to pair</string>
+    <string name="aesy_pairing_text">Open Aesy and compare the code</string>
     <string name="aesy_channel_ping">Ping</string>
     <string name="aesy_channel_alarm">Find phone</string>
     <string name="aesy_channel_share">Shared text and links</string>

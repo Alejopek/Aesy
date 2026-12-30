@@ -131,16 +131,21 @@ fn line_path(h: f32, p: Pulse, at: Places) -> str {
     out
 }
 
-/// El cuello que las une cuando se acercan: cada vez más grueso, hasta ser una sola.
+/// El cuello que las une cuando se acercan. Sale tangente a las dos gotas, así no se ve dónde empieza; lejos se
+/// afina hasta cortarse.
 fn neck_path(p: Pulse, at: Places) -> str {
-    let apart = at.right - at.left
-    if p.fuse <= 0.0 || apart >= 170.0 { return "" }
-    let near = unit(1.0 - (apart - 34.0) / 136.0)
+    if p.fuse <= 0.0 { return "" }
+    let r = std.num.min<f32>(std.num.min<f32>(at.left_w, at.left_h), std.num.min<f32>(at.right_w, at.right_h))
+    let half = (at.right - at.left) * 0.5
+    let angle = mix(0.95, 0.3, unit((1.9 * r - half) / (1.25 * r)))
+    let (sin, cos) = (std.f32.sin(angle), std.f32.cos(angle))
+    let reach = half - r * sin
+    let waist = r * cos - sin / cos * reach * 0.5
+    if reach < 0.5 || waist < 1.0 { return "" }
     let knots: Vec<Knot> = []
     for i in 0..25 {
-        let t = i.to_f32() / 24.0
-        let pinch = 1.0 - (1.0 - near) * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0))
-        knots.push(Knot { x: mix(at.left, at.right, t), y: at.y, half: 34.0 * near * pinch })
+        let t = i.to_f32() / 12.0 - 1.0
+        knots.push(Knot { x: at.left + half + reach * t, y: at.y, half: mix(waist, r * cos, t * t) })
     }
     ribbon(knots)
 }

@@ -70,8 +70,10 @@ Cada regla tiene un identificador. Las pruebas lo nombran, para saber cuál cubr
   Se muestra en ambos lados y lo confirma una persona **en cada uno**, también en el que pidió emparejar:
   que el otro equipo acepte no prueba que alguien haya comparado el código. *(CVE-2025-32898)*
 - **PA-2.** La marca de tiempo tiene una tolerancia de 30 minutos y el pedido vence a los 30 segundos. Si el
-  otro lado ya aceptó, la persona de este lado tiene 30 segundos más.
-- **PA-3.** Un solo pedido pendiente por equipo. Repetirlo no renueva el plazo ni cambia el código.
+  otro lado ya aceptó, la persona de este lado tiene 30 segundos más. El plazo se mira al confirmar, no solo
+  con el reloj del motor. El pedido es entre dos certificados: si el mismo equipo se vuelve a conectar, sigue.
+- **PA-3.** Un solo pedido pendiente por equipo. Repetirlo no renueva el plazo ni cambia el código. En el
+  teléfono, cada equipo suena como mucho una vez por minuto y entre todos, tres; el aviso dice cuántos esperan.
 - **PA-4.** El nombre remoto se limpia, se recorta a 32 caracteres y se muestra entre comillas.
 
 El código tiene 8 dígitos hexadecimales (32 bits) porque es lo que fija el protocolo. La marca de tiempo
@@ -80,7 +82,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 ### Entrada de red
 
 - **LI-1.** Paquete de identidad, o de un equipo sin emparejar: 8 KiB. Paquete normal: 1 MiB. Profundidad JSON: 16. Capacidades: 256.
-  El límite se aplica **antes** de reservar memoria o de interpretar.
+  El límite se aplica **antes** de reservar memoria o de interpretar. En Android, lo que el motor todavía no
+  atendió también tiene tope: 4 lecturas por conexión y 64 llamadas o anuncios de desconocidos.
 - **LI-2.** El saludo completo tiene 5 s y cada espera, su propio plazo.
 - **LI-3.** Un intento cada 500 ms por dirección y por ID, 32 conexiones sin emparejar como máximo y 4 por
   dirección, y tablas de seguimiento acotadas.
@@ -92,7 +95,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 
 - **PE-1.** Permisos por equipo y por función. Entrada remota, archivos, portapapeles, comandos y scrcpy
   empiezan **apagados**.
-- **PE-2.** El permiso se revisa en `core/`, en un único punto, al recibir y al enviar.
+- **PE-2.** El permiso se revisa en `core/`, en un único punto, al recibir y al enviar. Una respuesta vale para
+  la conversación que se estaba viendo: si el aviso pasa a ser de otra, no sale.
 - **PE-3.** Los comandos se definen en la PC. El teléfono manda un ID; nunca texto para ejecutar. Se lanzan
   con una lista de argumentos, sin shell.
 

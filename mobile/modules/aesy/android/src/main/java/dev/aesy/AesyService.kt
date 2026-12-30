@@ -36,6 +36,8 @@ class AesyService : Service() {
     companion object {
         private const val TAG = "AesyService"
         private const val CHANNEL_SERVICE = "aesy_service"
+        private const val CHANNEL_PAIRING = "aesy_pairing"
+        private const val NOTE_PAIRING = 9
         private const val NOTIF_ID = 1
         private const val STATE_FILE = "devices.json"
         private const val PREFS_HOSTS = "aesy_hosts"
@@ -182,7 +184,10 @@ class AesyService : Service() {
             }
 
             override fun saveState(state: String) {
-                val out = stateFile.startWrite()
+                val out = try { stateFile.startWrite() } catch (_: IOException) {
+                    Log.e(TAG, "save failed")
+                    return
+                }
                 try {
                     out.write(state.toByteArray(Charsets.UTF_8))
                     stateFile.finishWrite(out)
@@ -231,6 +236,9 @@ class AesyService : Service() {
                 }
                 override fun onCoreCrash(backoffMs: Long) {
                     Log.w(TAG, "core restart in ${backoffMs}ms")
+                }
+                override fun onActionFailed(act: String) {
+                    Log.e(TAG, "action failed: $act")
                 }
                 override fun acquireWorkLock() {
                     if (!shuttingDown) wake.acquire(10_000L)
@@ -513,9 +521,47 @@ class AesyService : Service() {
         }
     }
 
+    private var pairingShown = emptyList<String>()
+    private val pairingBell = PairingBell()
+
+    /** Con la app cerrada, avisa que otro equipo quiere emparejar. El código se compara y se acepta adentro (PA-1). */
+    private fun notifyPairing(devices: List<JsonValue>) {
+        val asking = if (eventSink != null) emptyList()
+        else devices.mapNotNull { item -> (item as? JsonObj)?.takeIf { it.obj("asking")?.bool("theirs") == true } }
+        val ids = asking.map { it.str("id").orEmpty() }
+        if (ids == pairingShown) return
+        val fresh = ids - pairingShown.toSet()
+        pairingShown = ids
+        if (ids.isEmpty()) {
+            nm.cancel(NOTE_PAIRING)
+            return
+        }
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_PAIRING, getString(R.string.aesy_channel_pairing), NotificationManager.IMPORTANCE_HIGH))
+        val ring = fresh.isNotEmpty() && pairingBell.rings(fresh, SystemClock.elapsedRealtime())
+        // PA-4: el motor ya limpió y recortó el nombre.
+        val title = if (ids.size > 1) getString(R.string.aesy_pairing_many, ids.size)
+        else getString(R.string.aesy_pairing_title, asking[0].str("name").orEmpty().replace('"', '\''))
+        nm.notify(
+            NOTE_PAIRING,
+            Notification.Builder(this, CHANNEL_PAIRING)
+                .setSmallIcon(R.drawable.aesy_mark)
+                .setContentTitle(title)
+                .setContentText(getString(R.string.aesy_pairing_text))
+                .setContentIntent(openApp())
+                .setAutoCancel(true)
+                .apply { if (!ring) setGroup(CHANNEL_PAIRING).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }
+                .build(),
+        )
+    }
+
+    private fun openApp(): android.app.PendingIntent? = packageManager.getLaunchIntentForPackage(packageName)?.let {
+        android.app.PendingIntent.getActivity(this, 4, it, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+    }
+
     private fun updateDevicesState(line: String) {
         val obj = Json.parseObj(line) ?: return
         val list = obj.arr("devices")?.items ?: return
+        notifyPairing(list)
         val onlineNames = mutableListOf<String>()
         val onlinePaired = LinkedHashSet<String>()
         val newNames = LinkedHashMap<String, String>()
@@ -572,10 +618,11 @@ class AesyService : Service() {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL_SERVICE)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.aesy_mark)
             .setContentTitle(getString(R.string.aesy_app_name))
             .setContentText(text)
             .setOngoing(true)
+            .setContentIntent(openApp())
             .addAction(android.R.drawable.ic_menu_set_as, getString(R.string.aesy_clipboard_send), clipboardPending)
             .build()
     }

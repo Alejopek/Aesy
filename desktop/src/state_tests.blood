@@ -50,6 +50,41 @@ test "si el equipo se va, lo escrito no pasa a otro" {
     assert s.orders.is_empty() && s.typing is .None && s.device() is .Some(d) && d.id == B
 }
 
+fn notice_json(title: str, more: str) -> str {
+    "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"aviso-1\",\"appName\":\"x\",\"title\":\"$title\",\"text\":\"m\"$more}}}"
+}
+
+test "una respuesta sale con el número de respuesta, no con el de la notificación" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"aviso-1\",\"appName\":\"x\",\"title\":\"t\",\"text\":\"m\",\"requestReplyId\":\"resp-9\"}}}", 0)
+    press(mut s, .Type(.Reply { notice: "aviso-1", to: "resp-9" }))
+    press(mut s, .Draft("voy"))
+    press(mut s, .Submit)
+    assert s.orders.len() == 1 && s.typing is .None
+    let line = std.text.from_utf8_lossy(s.orders[0].line)
+    assert line.contains("\"requestReplyId\":\"resp-9\"") && !line.contains("aviso-1")
+}
+
+test "PE-2: lo escrito para un aviso no sale hacia el que ocupó su lugar" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    let _ = hear(mut s, notice_json("Ana", ",\"requestReplyId\":\"r1\""), 0)
+    press(mut s, .Type(.Reply { notice: "aviso-1", to: "r1" }))
+    press(mut s, .Draft("te quiero"))
+    // La misma conversación sigue: el borrador queda.
+    let _ = hear(mut s, notice_json("Ana", ",\"requestReplyId\":\"r1\""), 0)
+    s.let_go()
+    assert s.draft == "te quiero"
+    for now in [",\"requestReplyId\":\"r2\"", ""] {
+        let t = s.clone()
+        let _ = hear(mut t, notice_json("El jefe", now), 0)
+        t.let_go()
+        press(mut t, .Submit)
+        assert t.orders.is_empty() && t.typing is .None && t.draft.is_empty() && !t.toast.is_empty()
+    }
+}
+
 test "al cortarse la conexión no queda nada viejo del equipo" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)

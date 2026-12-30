@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Aesy
+Comment=Tu teléfono y tu PC conectados
+Comment[en]=Your phone and your PC, connected
+Exec=aesy-ventana
+Icon=aesy
+Categories=Network;
+Keywords=teléfono;phone;kdeconnect;
+StartupWMClass=aesy

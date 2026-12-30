@@ -20,9 +20,10 @@ fn Prefs.encode(p: Prefs) -> str {
     "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\"}\n"
 }
 
-/// Lo único que se escribe a la vez. Abrir uno cierra el otro.
+/// Lo único que se escribe a la vez. Abrir uno cierra el otro. `to`: el número de respuesta que tenía el aviso al
+/// empezar a escribir; si después cambia, puede ser de otra conversación.
 @derive(Eq, Show)
-enum Typing { None, Text, Address, Reply(str), Seed, Unpair }
+enum Typing { None, Text, Address, Reply { notice: str, to: str }, Seed, Unpair }
 
 @derive(Copy, Eq, Show)
 enum Page { Device, Settings }
@@ -119,23 +120,27 @@ fn State.device(s: State) -> Option<aesy.model.Device> {
 
 /// Se fue el equipo que se estaba mirando: lo que quedó a medio escribir o confirmar era para él, no para el que sigue.
 fn State.let_go(mut s: State) {
+    if s.typing.clone() is .Reply { notice, to } && s.device() is .Some(d) && d.notices.any({ n => n.id == notice && n.reply_id != .Some(to.clone()) }) {
+        s.write_in(.None)
+        s.say(s.t("Ese aviso cambió: lo que escribiste no se mandó.", "That notification changed: what you wrote was not sent."))
+    }
     if s.picked.is_empty() || s.model.at(s.picked) is .Some(_) { return }
     s.picked = ""
-    if s.typing is .Text || s.typing is .Reply(_) || s.typing is .Unpair { s.write_in(.None) }
+    if s.typing is .Text || s.typing is .Reply { .. } || s.typing is .Unpair { s.write_in(.None) }
 }
 
-priv fn State.say(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
+fn State.reply_of(s: State, notice: str) -> Option<str> {
+    for n in s.device()?.notices { if n.id == notice { return n.reply_id.clone() } }
+    .None
+}
+
+/// Quien lo borra es `shell`, así ningún cartel queda pegado venga de donde venga.
+fn State.say(mut s: State, text: str) {
     s.toast = text.clone()
     s.toast_no += 1
-    cmds.after(std.time.millis(4500), .Hush(s.toast_no))
 }
 
-fn State.complain(mut s: State, text: str) {
-    s.toast = text.clone()
-    s.toast_no += 1
-}
-
-fn State.refused(mut s: State, why: str) { s.complain(aesy.core.reason(why, s.prefs.spanish)) }
+fn State.refused(mut s: State, why: str) { s.say(aesy.core.reason(why, s.prefs.spanish)) }
 
 fn State.take(mut s: State, news: aesy.model.News) {
     match news {
@@ -150,11 +155,11 @@ fn State.take(mut s: State, news: aesy.model.News) {
         .Reply { id, notice } => {
             s.picked = id.clone()
             s.page = .Device
-            s.write_in(.Reply(notice.clone()))
+            if s.reply_of(notice) is .Some(to) { s.write_in(.Reply { notice: notice.clone(), to }) }
             return
         }
-        // La ventana sigue los archivos de la PC, no lo que diga un teléfono.
-        .Theme(_) => return
+        // La ventana sigue los archivos de la PC, no lo que diga un teléfono. Y qué suena lo pregunta el daemon.
+        .Theme(_) | .Players { .. } => return
     }
     s.toast_no += 1
 }
@@ -168,7 +173,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Palette => s.palette_ready = true
         .Dropped => s.drop_ready = true
         .Window { focused } => s.focused = focused
-        .Pick(id) => { s.picked = id; s.page = .Device; s.typing = .None }
+        .Pick(id) => { s.picked = id; s.page = .Device; s.typing = .None; s.toast = "" }
         .Open(page) => { s.page = page; s.typing = .None }
         .Pair(id) => s.orders.push(order_for("pair", id))
         .Confirm { id, code } => s.orders.push(order("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) }))
@@ -188,13 +193,13 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(field_of(what))
         }
         .Draft(text) => s.draft = text
-        .Submit => s.submit(mut cmds)
+        .Submit => s.submit()
         .Permits => s.permits = !s.permits
         .Forget(host) => s.orders.push(order("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) }))
         .Motion(motion) => { s.prefs.motion = motion; s.wishes.push(.Prefs) }
         .Spanish(on) => { s.prefs.spanish = on; s.wishes.push(.Prefs) }
         .Source(source) => { s.source = source; s.wishes.push(.Source) }
-        .Toast(text) => s.say(text, mut cmds)
+        .Toast(text) => s.say(text)
         .Hush(no) => if no == s.toast_no { s.toast = "" }
         .Escape => if !(s.typing is .None) { s.typing = .None } else if s.page is .Settings { s.page = .Device } else { s.toast = "" }
         .Quit => cmds.quit()
@@ -208,7 +213,7 @@ fn field_of(what: Typing) -> ui.Id {
     let path: Vec<str> = match what {
         .Text => ["compose", "form", "text"],
         .Address => ["address", "form", "ip"],
-        .Reply(notice) => ["notices", "n$notice", "reply", "text"],
+        .Reply { notice, .. } => ["notices", "n$notice", "reply", "text"],
         .Seed => ["colours", "form", "rgb"],
         .None | .Unpair => return ui.Id.none(),
     }
@@ -218,20 +223,22 @@ fn field_of(what: Typing) -> ui.Id {
     id
 }
 
-priv fn State.submit(mut s: State, mut cmds: ui.Cmds<Msg>) {
+priv fn State.submit(mut s: State) {
     let text = s.draft.trim().clone()
     let typing = s.typing.clone()
     if text.is_empty() { return }
     match typing {
-        .Text | .Reply(_) => {
+        .Text => {
             let d = s.device() ?? return
-            let message: aesy.core.Message = if typing is .Reply(notice) { .NoticeReply { id: notice.clone(), text: text.clone() } } else if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }
+            let message: aesy.core.Message = if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }
             s.orders.push(send(d.id, message))
         }
+        // El teléfono la reconoce por su número de respuesta, no por el del aviso.
+        .Reply { to, .. } => s.orders.push(send((s.device() ?? return).id, .NoticeReply { id: to.clone(), text: text.clone() }))
         .Address => s.orders.push(order("connect", { mut o => o.field_str("host", text) }))
         .Seed => {
             let source = aesy.theme.Source.parse("{\"source\":\"seed\",\"rgb\":\"${text.replace("#", "").lower()}\",\"dark\":${s.seed_dark}}") ?? {
-                s.say(s.t("Escribí un color como #9ccfd5.", "Type a color like #9ccfd5."), mut cmds)
+                s.say(s.t("Escribí un color como #9ccfd5.", "Type a colour like #9ccfd5."))
                 return
             }
             s.source = source

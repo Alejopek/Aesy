@@ -2,6 +2,8 @@ namespace app
 
 // Lo que está siempre: el servicio, lo guardado, y encima las pantallas.
 
+priv const WRITER: f32 = 64.0
+
 pub fn draw(s: State, mut v: native.View<Msg>) {
     v.call("prefs", "storage", "get", "[\"prefs\"]") { move r => .Loaded(if r.ok { r.body.clone() } else { "" }) }
     if s.loaded { v.call("start", "Aesy", "start", "[]") { move r => .Started(r.ok) } }
@@ -21,14 +23,30 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
             v.screen("home", native.Screen { header: false, background: k.surface }) { v => draw_home(s, k, mut v) }
             draw_pages(s, k, mut v)
         }
+        draw_writer(s, k, mut v)
         draw_toast(s, k, mut v)
+    }
+}
+
+/// Donde se escribe va pegado arriba del teclado: adentro de la página quedaría tapado.
+priv fn draw_writer(s: State, k: Look, mut v: native.View<Msg>) {
+    let (hint, field, does, icon): (str, native.Field, str, aesy.model.Icon) = match s.typing {
+        .None => return,
+        .Text => (s.t("Un texto o un enlace", "Some text or a link"), native.Field { return_key: .Send, max_length: 20000 }, s.t("Enviar", "Send"), .Send),
+        .Address => ("192.168.1.20", native.Field { keyboard: .Decimal, return_key: .Done, max_length: 15 }, s.t("Conectar", "Connect"), .Link),
+        .Seed => ("#9ccfd5", native.Field { capitalize: .None, autocorrect: false, return_key: .Done, max_length: 7 }, s.t("Usar", "Use"), .Check),
+    }
+    v.row("writer", native.Style { position: .Absolute, left: 10.0, right: 10.0, bottom: covered(v.env) + 8.0, height: WRITER, padding_x: 6.0, radius: WRITER * 0.5, gap: 6.0, align: .Center, background: k.high, border_width: 1.0, border_color: k.line }) { v =>
+        round(mut v, "no", .Close, s.t("Cancelar", "Cancel"), 48.0, Skin { bg: k.high, ink: k.soft }, .Type(.None))
+        write_in(mut v, "text", hint, s.draft, field, k)
+        round(mut v, "ok", icon, does, 48.0, k.filled(), .Submit)
     }
 }
 
 priv fn draw_toast(s: State, k: Look, mut v: native.View<Msg>) {
     if s.toast.is_empty() { return }
     let up = v.spring_from("toast${s.toast_no}", 0.0, 1.0, native.SNAPPY)
-    v.row("toast", native.Style { position: .Absolute, left: SIDE, right: SIDE, bottom: std.num.max<f32>(v.env.bottom, v.env.keyboard) + 18.0, justify: .Center, opacity: unit(up), move_y: (1.0 - up) * 20.0 }) { v =>
+    v.row("toast", native.Style { position: .Absolute, left: SIDE, right: SIDE, bottom: covered(v.env) + 18.0 + (if s.typing is .None { 0.0 } else { WRITER }), justify: .Center, opacity: unit(up), move_y: (1.0 - up) * 20.0 }) { v =>
         v.row("b", native.Style { padding_x: 20.0, padding_y: 14.0, radius: 22.0, max_width: 520.0, background: k.ink, press_opacity: 0.9 }) { v =>
             v.on_press(.Hush(s.toast_no))
             v.label(s.toast)

@@ -13,7 +13,8 @@ fi
 tmp=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 unshare --net sleep infinity & otra=$!
-while [[ $(readlink /proc/$otra/ns/net) == $(readlink /proc/self/ns/net) ]]; do sleep 0.01; done
+# Las comillas de la derecha importan: sin ellas `net:[402…]` es un patrón y nunca es igual a sí mismo.
+while [[ $(readlink /proc/$otra/ns/net) == "$(readlink /proc/self/ns/net)" ]]; do sleep 0.01; done
 en_b() { nsenter --net=/proc/$otra/ns/net --preserve-credentials -- "$@"; }
 ip link add name va type veth peer name vb netns "$otra"
 ip addr add 10.77.0.1/24 broadcast 10.77.0.255 dev va

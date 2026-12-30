@@ -121,7 +121,7 @@ class PingPlugin(private val context: Context) : FeaturePlugin {
         val msg = packet.obj("body")?.str("message")?.takeIf { it.isNotBlank() }
             ?: context.getString(R.string.aesy_ping_default)
         val note = Notification.Builder(context, CHANNEL_PING)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.aesy_mark)
             .setContentTitle(context.getString(R.string.aesy_app_name))
             .setContentText(msg)
             .setAutoCancel(true)

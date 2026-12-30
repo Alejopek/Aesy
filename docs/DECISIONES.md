@@ -18,6 +18,17 @@ git ignora. Alternativa descartada: duplicar el código a mano.
 Equipos, transferencias, avisos, música, textos en dos idiomas y la forma de los íconos se escriben una vez.
 Solo cambia cómo se dibujan: `pkg/ui` en la PC y Blood Native en el teléfono.
 
+## 2026-12-30 · El código lo confirman los dos
+
+`core/` pide que cada lado diga "es el mismo", también el que empezó: quien pide es justo quien puede estar
+hablando con un impostor. KDE Connect se lo pregunta solo al que recibe. La regla (`Ask.open`) está en `model/`
+porque las dos interfaces la habían escrito por su cuenta, y mal: nadie podía terminar de emparejar tocando.
+
+## 2026-12-30 · Un Android de prueba en una red aparte
+
+Antes del Redmi, la app se prueba en un Android 16 emulado, en una red sin salida y contra un escritorio falso.
+Sirve para el comportamiento, no para medir: la pantalla la dibuja el procesador y no hay Wi-Fi de verdad.
+
 ## 2026-12-29 · El teléfono recibe los colores de la PC (`aesy.theme`)
 
 La PC manda 16 colores al unirse y cada vez que cambian. Es un permiso más, encendido de entrada: solo pinta.
@@ -185,3 +196,20 @@ El proyecto se llama Aesy. Los paquetes propios del protocolo usan el prefijo `a
 ## 2026-12-29 · Idioma
 
 Documentación y mensajes de commit en español. Identificadores del código en inglés.
+
+## 2026-12-30 · Lo que se escribe en el teléfono va arriba del teclado
+
+Texto, IP y color se escriben en una barra fija, pegada arriba del teclado. Adentro de la página, el teclado
+tapaba el campo y Blood Native no desplaza solo. Sin conexión no se manda y el borrador queda.
+
+## 2026-12-30 · Un número de respuesta es de una conversación
+
+Hay apps que usan el mismo aviso para personas distintas. El teléfono cambia el número de respuesta cuando cambia
+la conversación (el acceso directo, el título del grupo o el título, en ese orden), y la ventana se queda con el
+número que había al empezar a escribir. Si cambió, avisa y borra el borrador: es preferible perderlo a mandarlo a
+otra persona.
+
+## 2026-12-30 · El instalador anota lo que pone
+
+`instalar.sh` guarda la lista de sus archivos en `~/.local/share/aesy/instalado`. Si encuentra uno que no puso, no
+instala; `--quitar` borra solo los de la lista.

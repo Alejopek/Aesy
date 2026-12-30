@@ -12,6 +12,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import java.util.concurrent.ConcurrentHashMap
@@ -50,8 +51,10 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
                 groupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
                 media = media,
                 minimumImportance = channel?.importance?.let { it <= NotificationManager.IMPORTANCE_MIN } == true,
-                actions = actions.mapNotNull { it.title?.toString() },
+                // La que pide texto ya va como respuesta: sin texto no haría nada.
+                actions = actions.filter(::plain).mapNotNull { it.title?.toString() },
                 canReply = actions.any { action -> action.remoteInputs?.any { it.allowFreeFormInput } == true },
+                conversation = n.shortcutId ?: n.extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title,
             ),
         )
         active[sbn.key] = sbn
@@ -73,22 +76,26 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
                 if (cancel != null) {
                     if (policy.wasSent(deviceId, cancel) && active.containsKey(cancel)) listener?.cancelNotification(cancel)
                 } else if (body.bool("request") == true) {
-                    for (notice in policy.current()) sendNotice(deviceId, notice)
+                    for (notice in policy.sync(deviceId, SystemClock.elapsedRealtime())) sendNotice(deviceId, notice)
                 }
             }
             "kdeconnect.notification.reply" -> {
                 val replyId = body.str("requestReplyId") ?: return
                 val message = body.str("message")?.take(NotificationPolicy.MAX_FIELD_CHARS) ?: return
                 val key = policy.keyForReply(deviceId, replyId) ?: return
-                execute(deviceId, key, null, message)
+                val sbn = active[key] ?: return
+                // `posted` cambia primero la política: si el número sigue valiendo, `sbn` es de esa conversación.
+                if (policy.keyForReply(deviceId, replyId) == key) execute(sbn, null, message)
             }
             "kdeconnect.notification.action" -> {
                 val key = body.str("key") ?: return
                 val action = body.str("action")?.take(NotificationPolicy.MAX_FIELD_CHARS) ?: return
-                execute(deviceId, key, action, null)
+                if (policy.wasSent(deviceId, key)) execute(active[key] ?: return, action, null)
             }
         }
     }
+
+    override fun onDeviceConnected(deviceId: String, send: (String, JsonObj) -> Unit) = policy.connected(deviceId)
 
     override fun stop() {
         active.clear()
@@ -127,12 +134,12 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
         active.keys.removeIf { it !in kept }
     }
 
-    private fun execute(deviceId: String, key: String, requested: String?, reply: String?) {
-        val sbn = active[key] ?: return
-        if (!policy.wasSent(deviceId, key)) return
+    private fun plain(action: Notification.Action) = action.remoteInputs.isNullOrEmpty()
+
+    private fun execute(sbn: StatusBarNotification, requested: String?, reply: String?) {
         val action = sbn.notification.actions.orEmpty().firstOrNull { candidate ->
             if (reply != null) candidate.remoteInputs?.any { it.allowFreeFormInput } == true
-            else candidate.title?.toString() == requested
+            else plain(candidate) && candidate.title?.toString() == requested
         } ?: return
         try {
             val fillIn = Intent()
