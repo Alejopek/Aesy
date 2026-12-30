@@ -4,21 +4,22 @@ package dev.aesy
 class SnapshotState {
     private var devices: String? = "{\"event\":\"devices\",\"devices\":[]}"
     private var hosts = JsonObj().put("event", "hosts").put("hosts", JsonArray())
-    private val online = LinkedHashSet<String>()
+    /** Con qué conexión: si cambia, lo que dijo el otro lado antes ya no vale. */
+    private val online = LinkedHashMap<String, Long>()
     private val packets = LinkedHashMap<Pair<String, String>, String>()
     private val transfers = LinkedHashMap<Long, String>()
 
     @Synchronized
     fun devices(line: String) {
         val obj = Json.parseObj(line) ?: return
-        val ids = LinkedHashSet<String>()
+        val now = LinkedHashMap<String, Long>()
         for (item in obj.arr("devices")?.items.orEmpty()) {
             val d = item as? JsonObj ?: continue
-            if (d.bool("online") == true && d.bool("paired") == true) d.str("id")?.let(ids::add)
+            if (d.bool("online") == true && d.bool("paired") == true) d.str("id")?.let { now[it] = d.long("link") ?: 0 }
         }
-        for (id in online - ids) packets.keys.removeAll { it.first == id }
+        for ((id, link) in online) if (now[id] != link) packets.keys.removeAll { it.first == id }
         online.clear()
-        online.addAll(ids)
+        online.putAll(now)
         devices = line
     }
 
@@ -51,7 +52,7 @@ class SnapshotState {
         val out = mutableListOf<JsonValue>()
         devices?.let { Json.parseObj(it)?.let(out::add) }
         out.add(hosts)
-        for (id in online) {
+        for (id in online.keys) {
             packets[id to "kdeconnect.battery"]?.let { Json.parseObj(it)?.let(out::add) }
             packets[id to "aesy.theme"]?.let { Json.parseObj(it)?.let(out::add) }
         }

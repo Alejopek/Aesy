@@ -11,7 +11,7 @@ enum Motion { Full, Saver, Still }
 enum Paint { Pc, System, Scheme(str), Seed(u32) }
 
 @derive(Eq)
-enum Typing { None, Text, Address, Seed }
+enum Typing { None, Text { device: str }, Address, Seed }
 
 /// Lo que necesita que la función esté prendida de este lado.
 @derive(Copy, Eq)
@@ -272,12 +272,12 @@ priv fn State.reason(s: State, why: str) -> str {
 }
 
 priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) {
-    let linked = [d.id.clone() for d in s.model.devices if d.paired && d.online]
+    let linked = [(d.id.clone(), d.link) for d in s.model.devices if d.paired && d.online]
     let running = [t.no for t in s.model.transfers if t.progress is .Active]
     let news = s.model.apply(e, cmds.time().to_u64() * 1000000)
     for d in s.model.devices {
         // Nada de esto se guarda: al unirse, y al abrir la app, se pregunta de nuevo.
-        if !d.paired || !d.online || linked.contains(d.id) { continue }
+        if !d.paired || !d.online || linked.contains((d.id.clone(), d.link)) { continue }
         if d.allows("media") { cmds.call("Aesy", "request", argument(packet(d.id, .PlayersAsk))) }
         if d.allows("volume") { cmds.call("Aesy", "request", argument(packet(d.id, .SinksAsk))) }
     }
@@ -285,11 +285,10 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
     if !s.picked.is_empty() && s.model.at(s.picked) is .None {
         // Lo que estaba abierto era de ese equipo: no puede pasar a otro.
         s.picked = ""
-        s.typing = .None
-        s.draft = ""
         s.held = .None
         s.pages.retain { p => !(p is .Pad) && !(p is .Permits) }
     }
+    s.let_go()
     if s.device() is .Some(d) && !(d.online && d.paired) && s.pages.contains(.Pad) { s.pages.retain { p => !(p is .Pad) }; s.keyboard = false }
     match news {
         .None | .Some(.Reply { .. }) => {}
@@ -300,9 +299,10 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
             cmds.save("prefs", s.prefs.encode())
             s.repaint()
         }
-        .Some(.Blocked { feature, .. }) => {
+        .Some(.Blocked { id, feature }) => {
             let name = aesy.model.feature_name(s.spanish(), feature)
-            s.say(s.t("Se bloqueó un pedido de $name: está apagado para esa PC.", "Blocked a $name request: it is off for that PC."), mut cmds)
+            let pc = if s.model.at(id) is .Some(i) { s.model.devices[i].name.clone() } else { s.t("esa PC", "that PC") }
+            s.say(s.t("Se bloqueó un pedido de $name: está apagado para $pc.", "Blocked a $name request: it is off for $pc."), mut cmds)
         }
         .Some(.Pairing { how, .. }) => {
             cmds.haptic(if how == "paired" { .Success } else { .Warning })
@@ -315,6 +315,11 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
             }, mut cmds)
         }
     }
+}
+
+/// Lo que se escribía para un equipo se cierra si ya no es el que se mira.
+priv fn State.let_go(mut s: State) {
+    if s.typing.clone() is .Text { device } && !(s.device() is .Some(d) && d.id == device) { s.typing = .None; s.draft = "" }
 }
 
 priv const MAX_TRIES: u64 = 25
@@ -366,7 +371,7 @@ priv fn State.run(mut s: State, act: Act, id: str) {
         .Pad => { s.pages.push(.Pad); s.modifiers.clear(); s.keyboard = false; s.typing = .None }
         .Files => s.order("pick", id),
         .Clip => s.order("clip", id),
-        .Text => { s.typing = .Text; s.draft = "" }
+        .Text => { s.typing = .Text { device: id.clone() }; s.draft = "" }
     }
 }
 
@@ -423,10 +428,10 @@ priv fn State.submit(mut s: State, mut cmds: native.Cmds<Msg>) {
     let text = s.draft.trim().clone()
     if text.is_empty() { return }
     match s.typing {
-        .Text => {
-            let d = s.device() ?? return
+        .Text { device } => {
+            let d = s.model.devices[s.model.at(device) ?? return].clone()
             // El borrador queda: se puede mandar cuando vuelva.
-            if !d.online { s.say(s.reason("offline"), mut cmds); return }
+            if !d.online || !d.paired { s.say(s.reason(if d.online { "unpaired" } else { "offline" }), mut cmds); return }
             s.ask(.Order, packet(d.id, if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }))
         }
         .Address => s.ask(.Order, request("connect", { mut o => o.field_str("host", text) })),
@@ -471,7 +476,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Return => { s.awake = true; s.tries = 0; s.refresh() }
         .Tick => s.ticks += 1,
         .Dark(dark) => { s.dark = dark; s.repaint() }
-        .Pick(id) => { s.picked = move id; s.typing = .None }
+        .Pick(id) => { s.picked = move id; s.let_go() }
         .Open(page) => {
             s.pages.push(page)
             s.typing = .None
@@ -497,7 +502,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.ask(.Order, request("allow", { mut o => o.field_str("id", d.id); o.field_str("feature", feature_of(act)); o.field_bool("on", true) }))
             s.run(act, d.id)
         }
-        .Pair(id) => { s.picked = id.clone(); s.order("pair", id) }
+        .Pair(id) => { s.picked = id.clone(); s.let_go(); s.order("pair", id) }
         .Confirm { id, code } => s.ask(.Order, request("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) })),
         .Reject(id) => { s.pages.clear(); s.order("reject", id) }
         .Unpair(id) => {

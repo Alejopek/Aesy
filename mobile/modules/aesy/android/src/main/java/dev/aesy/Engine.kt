@@ -55,8 +55,13 @@ class Engine(
     private val links = LinkedHashMap<Long, LinkConnection>()
     private val pending = ArrayDeque<JsonObj>()
     private var draining = false
-    /** LI-1: lo que mandan desconocidos y el motor todavía no atendió. */
-    private val strangers = Semaphore(MAX_STRANGERS)
+    /** LI-1: lo que mandan desconocidos y el motor todavía no atendió. Aparte: UDP se falsifica y no puede tapar a TCP. */
+    private val callers = Semaphore(MAX_STRANGERS)
+    private val announcers = Semaphore(MAX_STRANGERS)
+    /** LI-3: uno cada medio segundo por dirección, también antes de la cola. */
+    private val lastHeard = object : LinkedHashMap<String, Long>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>) = size > 256
+    }
     private val tickTask = Runnable { step(JsonObj().put("do", "tick")) }
 
     fun start(onReady: ((Boolean) -> Unit)? = null) {
@@ -82,12 +87,12 @@ class Engine(
     }
 
     fun accepted(remoteHost: String, socket: Socket) {
-        if (!strangers.tryAcquire()) {
+        if (!callers.tryAcquire()) {
             closeQuiet(socket)
             return
         }
         host.scheduler.post {
-            strangers.release()
+            callers.release()
             if (!running || handle == 0L) {
                 closeQuiet(socket)
                 return@post
@@ -114,13 +119,21 @@ class Engine(
     }
 
     fun announced(remoteHost: String, datagram: ByteArray) {
-        if (datagram.size > Net.MAX_UDP_BYTES || !strangers.tryAcquire()) return
+        if (datagram.size > Net.MAX_UDP_BYTES || !dueFrom(remoteHost) || !announcers.tryAcquire()) return
         val b64 = Base64.getEncoder().encodeToString(datagram)
         host.scheduler.post {
-            strangers.release()
+            announcers.release()
             if (!running) return@post
             step(JsonObj().put("do", "announced").put("host", remoteHost).put("data", b64))
         }
+    }
+
+    private fun dueFrom(remoteHost: String): Boolean = synchronized(lastHeard) {
+        val now = host.monoMs()
+        val last = lastHeard[remoteHost]
+        if (last != null && now - last < 500) return false
+        lastHeard[remoteHost] = now
+        true
     }
 
     fun announcementBytesSync(timeoutMs: Long = 2000): ByteArray? {
@@ -146,10 +159,11 @@ class Engine(
         val action = parsed.str("do") ?: return err("bad")
         val out = AtomicReference(err("timeout"))
         val latch = CountDownLatch(1)
-        val abandoned = AtomicBoolean(false)
+        // La toma uno solo: o la empieza el motor, o la abandona quien se cansó de esperar.
+        val taken = AtomicBoolean(false)
         host.scheduler.post {
             try {
-                if (abandoned.get()) return@post
+                if (!taken.compareAndSet(false, true)) return@post
                 if (!running || handle == 0L) {
                     out.set(err("stopped"))
                     return@post
@@ -168,9 +182,9 @@ class Engine(
             }
         }
         if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-            // A quien pidió se le dice que no se hizo: que no se haga después.
-            abandoned.set(true)
-            return err("timeout")
+            // "timeout" quiere decir que no se hizo ni se va a hacer. Si ya empezó, se espera el resultado.
+            if (taken.compareAndSet(false, true)) return err("timeout")
+            latch.await()
         }
         return out.get()
     }
@@ -456,5 +470,5 @@ class Engine(
 
     private fun err(why: String): String = JsonObj().put("ok", false).put("why", why).toJson()
 
-    private companion object { const val MAX_STRANGERS = 64 }
+    private companion object { const val MAX_STRANGERS = 32 }
 }

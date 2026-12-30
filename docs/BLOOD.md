@@ -6,7 +6,7 @@ Registro honesto, actualizado al cerrar cada etapa. Versión: 0.0.26.
 
 ### El veredicto, corto
 
-Blood **sirvió** para una aplicación real de red, con daemon, interfaz de escritorio y app de Android, y el 66 %
+Blood **sirvió** para una aplicación real de red, con daemon, interfaz de escritorio y app de Android, y el 65 %
 del código propio está en Blood. Lo mejor fue `core/`: el mismo código decide en la PC y en el teléfono, sin
 tocar un socket. Lo peor son los bordes: lo que `std`, `pkg/ui` y Blood Native todavía no cubren obliga a
 escribir C o Kotlin, y las reglas de préstamo de los closures cuestan más de lo que enseñan.
@@ -63,14 +63,14 @@ Líneas con contenido, sin pruebas, sin lo generado y sin los programas de prueb
 
 | Parte | Blood | Otro |
 |---|---:|---:|
-| `core/`, `model/`, `theme/` | 2826 | 0 |
-| `daemon/`, `cli/` | 1997 | 0 |
-| `linux/` | 3535 | 0 |
-| `desktop/` | 1414 | 0 |
-| `native/` | 297 | 1708 C |
-| `mobile/src`, `mobile/bridge` | 1646 | 33 Java |
-| `mobile/modules` | 0 | 4393 Kotlin |
-| **Total** | **11715 (66 %)** | **6134** |
+| `core/`, `model/`, `theme/` | 2866 | 0 |
+| `daemon/`, `cli/` | 1974 | 0 |
+| `linux/` | 3504 | 0 |
+| `desktop/` | 1429 | 0 |
+| `native/` | 255 | 1755 C |
+| `mobile/src`, `mobile/bridge` | 1672 | 33 Java |
+| `mobile/modules` | 0 | 4583 Kotlin |
+| **Total** | **11700 (65 %)** | **6371** |
 
 Casi todo lo que no es Blood está en Android: servicio, TLS, avisos, archivos y sesiones multimedia.
 
@@ -85,7 +85,7 @@ En la PC, con dos Aesy en una red virtual (`pruebas/`). **Nada de esto se midió
 | Ventana oculta: 0 cuadros | 0 | Sí |
 | Ventana visible sin perder cuadros | 60 por segundo enviando; en reposo 1,3 % de CPU | Sí |
 | Entrada remota p95 < 20 ms | 0,21 ms, sin Wi-Fi ni pantalla en el medio | Falta el teléfono |
-| Transferencia >= 80 % de iperf3 | 343 MiB/s entre dos daemons | Falta el Wi-Fi |
+| Transferencia >= 80 % de iperf3 | 99, 98 y 97 % en enlaces virtuales de 100, 400 y 800 Mbit/s con 4 ms de ida y vuelta | Falta el teléfono |
 | Reconexión < 3 s | 40 ms si el otro reinicia, 680 ms si se corta la red | Falta el teléfono |
 | Resistencia, 8 h | RESISTENCIA | |
 

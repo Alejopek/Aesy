@@ -265,11 +265,14 @@ object LoopbackTest {
         hostB.scheduler.post { gate.await() }
         val sent = AtomicInteger(0)
         hostA.scheduler.post { repeat(200) { if (engA.sendPacket(idB.id, JsonObj().put("type", "kdeconnect.ping").put("body", JsonObj()))) sent.incrementAndGet() } }
-        repeat(1000) { engB.announced("127.0.0.9", ByteArray(16)) }
+        repeat(1000) { engB.announced("127.0.${it / 250}.${it % 250 + 2}", ByteArray(16)) }
         check(waitFor(3000) { sent.get() == 200 }, "flood queued by the sender (${sent.get()})")
         Thread.sleep(200)
         val backlog = hostB.scheduler.backlog()
-        check(backlog <= LinkConnection.MAX_READS_AHEAD + 64 + 2, "LI-1: a slow engine must not pile up what arrives ($backlog)")
+        check(backlog <= LinkConnection.MAX_READS_AHEAD + 32 + 32 + 2, "LI-1: a slow engine must not pile up what arrives ($backlog)")
+        Socket("127.0.0.1", srvB.localPort).use {
+            check(waitFor(2000) { hostB.scheduler.backlog() == backlog + 1 }, "LI-3: a UDP flood does not close the door to TCP")
+        }
         check(engB.requestSync("{\"do\":\"reject\",\"id\":\"${idA.id}\"}", timeoutMs = 50).contains("timeout"), "a stuck engine answers timeout")
         gate.countDown()
         check(waitFor(5000) { pings.get() == 200 }, "nothing is lost once the engine catches up (${pings.get()})")
@@ -352,7 +355,7 @@ object LoopbackTest {
             groupSummary: Boolean = false,
             media: Boolean = false,
             minimum: Boolean = false,
-            conversation: String = title,
+            conversation: Any = title,
         ) = NotificationInput(
             key, app, "Example Chat", title, text, "ticker", "123", true, silent,
             ongoing, groupSummary, media, minimum, actions, canReply, conversation,
@@ -368,6 +371,7 @@ object LoopbackTest {
             check(policy.posted(candidate).payload == null, "RE-1: suppress $label notification")
         }
 
+        check(policy.applications().none { it.packageName == "dev.aesy" }, "its own notices never go out, so there is nothing to choose")
         val first = policy.posted(input()).payload ?: throw AssertionError("first notice must send")
         check(first.replyId == "reply-1" && first.actions.size == 2, "reply id and actions preserved")
         check(policy.posted(input(key = "low", silent = true)).payload?.silent == true, "low importance channel is marked silent")
@@ -388,7 +392,7 @@ object LoopbackTest {
         check(policy.sync("device-a", 0).size == policy.current().size && policy.sync("device-a", 999).isEmpty(), "LI-1: asking again right away gets nothing")
         check(policy.sync("device-b", 999).isNotEmpty() && policy.sync("device-a", 1000).isNotEmpty(), "each device has its own turn")
         policy.connected("device-a")
-        check(policy.sync("device-a", 1001).isNotEmpty(), "a device that just joined gets everything")
+        check(policy.sync("device-a", 1001).let { all -> all.isNotEmpty() && all.all { it.silent } }, "a device that just joined gets everything, and nothing pops up again")
         check(policy.removed(first.key)[first.key] == setOf("device-a"), "remove emits isCancel to the recipient")
 
         policy.posted(input(key = "filtered"))
@@ -409,6 +413,20 @@ object LoopbackTest {
         for (i in 1..NotificationPolicy.MAX_APPS + 5) crowded.posted(input(key = "app-$i", app = "org.app$i"))
         check(crowded.applications().size == NotificationPolicy.MAX_APPS, "application list is capped")
         check(crowded.posted(input(key = "muted-2", app = "org.muted")).payload == null, "a muted application stays muted when the list is full")
+        val heavy = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
+        val quotes = "\u0001".repeat(NotificationPolicy.MAX_FIELD_CHARS)
+        for (i in 1..NotificationPolicy.MAX_NOTIFICATIONS) heavy.posted(input(key = "h$i", title = quotes, text = quotes + "$i", actions = List(8) { quotes }))
+        // `core` escribe el título y el texto dos veces: también en `ticker`.
+        fun wire(batch: List<NotificationPayload>) = batch.sumOf { n -> (listOf(n.title, n.text, n.title, n.text) + n.actions).sumOf { JsonStr(it).toJson().toByteArray().size } }
+        val batch = heavy.sync("device-a", 0)
+        check(batch.isNotEmpty() && batch.last().key == "h${NotificationPolicy.MAX_NOTIFICATIONS}" && wire(batch) < LinkConnection.MAX_OUT_QUEUE_BYTES / 2, "LI-1: a full sync keeps the newest and fits in the connection (${wire(batch)})")
+        for (text in listOf("\u0001", "\"", "\u20ac", "a")) {
+            val plain = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
+            for (i in 1..NotificationPolicy.MAX_NOTIFICATIONS) plain.posted(input(key = "p$i", title = "t", text = text.repeat(4090) + i))
+            plain.posted(input(key = "p1", title = "t", text = text.repeat(4090) + "nuevo"))
+            val sent = plain.sync("device-a", 0)
+            check(wire(sent) < LinkConnection.MAX_OUT_QUEUE_BYTES / 2 && sent.last().key == "p1", "LI-1: long texts fit too, and an updated notice counts as the newest (${wire(sent)})")
+        }
         println("OK RE-1 (filtro, deduplicación, respuesta, cancelación y límites de notificaciones)")
     }
 
@@ -501,6 +519,11 @@ object LoopbackTest {
             now()
             check(emptied.receive("mine-$label", at + 200, at + 200) is RemoteClipboardDecision.Apply, "what is no longer here is copied again ($label)")
         }
+        val crossed = ClipboardPolicy()
+        crossed.receive("x", null, 50)
+        crossed.localText("y", false, 100, false)
+        crossed.localText(null, false, 200, false)
+        check(crossed.receive("y", 300, 300) is RemoteClipboardDecision.Apply, "emptying is not the echo of an older copy")
         val back = ClipboardPolicy()
         check(back.localText("uno", false, 100, false) is LocalClipboardDecision.Send && back.receive("dos", 200, 200) is RemoteClipboardDecision.Apply, "one goes, another comes")
         check(back.localText("uno", false, 5000, false) is LocalClipboardDecision.Send, "copying the first one again replaces what the PC has")
@@ -623,6 +646,10 @@ object LoopbackTest {
         check((events[4] as JsonObj).long("no") == 6L && (events.last() as JsonObj).long("no") == 45L, "snapshot keeps latest 40 transfers")
         state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":false}]}""")
         check(!state.snapshotJson().contains("kdeconnect.battery") && !state.snapshotJson().contains("aesy.theme"), "disconnect forgets battery and theme")
+        for (link in 1..2) state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":true,"link":$link}]}""").also {
+            check(!state.snapshotJson().contains("kdeconnect.battery"), "another connection starts from nothing")
+            state.packet("phone", JsonObj().put("type", "kdeconnect.battery").put("body", JsonObj().put("level", 72)))
+        }
         println("OK snapshot (orden, paquetes conectados, transfers acotadas y limpieza al desconectar)")
     }
 
@@ -651,6 +678,8 @@ object LoopbackTest {
         check("kdeconnect.share.request" in sends && "kdeconnect.clipboard" in sends, "share text/link and clipboard can be sent")
         println("OK PE-2 (capacidades anunciadas cubren paquetes emitidos y atendidos)")
     }
+
+    private fun why(run: () -> Unit): String? = try { run(); null } catch (e: TransferException) { e.why }
 
     private fun testFilesCore() {
         // AR-1: carpetas relativas seguras y rechazo de rutas peligrosas.
@@ -754,6 +783,18 @@ object LoopbackTest {
         }
         check(cancelledOk, "cancel mid-transfer must fail with cancelled")
         println("OK cancelado a la mitad")
+
+        // El motivo que ve la persona es el verdadero: ni un disco lleno ni un permiso apagado son "el otro cortó".
+        val full = object : java.io.OutputStream() {
+            override fun write(b: Int) = throw java.io.IOException("write failed: ENOSPC (No space left on device)")
+        }
+        check(why { FilesCore.receiveStream(java.io.ByteArrayInputStream(payload), full, payload.size.toLong(), false, AtomicBoolean(false)) {} } == "full", "full disk must say full")
+        val nobody = object : java.net.ServerSocket() {
+            override fun accept(): Socket = throw java.net.SocketTimeoutException()
+        }
+        val me = makeIdentity("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "SrvFile", "desktop")
+        check(why { FilesCore.serveToPeer(nobody, "127.0.0.1", me, me.certificate.encoded, java.io.ByteArrayInputStream(payload), payload.size.toLong(), true, AtomicBoolean(false)) {} } == "ignored", "nobody took it must say ignored")
+        println("OK motivo verdadero: disco lleno y nadie lo acepto")
 
         // AR-4: certificado equivocado en canal de archivos.
         val srvId = makeIdentity("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "SrvFile", "desktop")

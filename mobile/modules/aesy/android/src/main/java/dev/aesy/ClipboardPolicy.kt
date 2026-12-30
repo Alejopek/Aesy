@@ -45,7 +45,8 @@ class ClipboardPolicy {
             remoteTextToSuppress = null
             return LocalClipboardDecision.Ignore
         }
-        if (timestampMs > remoteSuppressionUntilMs) remoteTextToSuppress = null
+        // Si acá hay otra cosa, el eco de lo que llegó ya no va a venir.
+        if (content != remoteTextToSuppress || timestampMs > remoteSuppressionUntilMs) remoteTextToSuppress = null
         if (!manual) latestOwnChangeMs = maxOf(latestOwnChangeMs, timestampMs)
         // Hasta que salga, lo que hay acá no es lo que hay allá.
         if (content != shared) shared = null

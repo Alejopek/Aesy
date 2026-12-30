@@ -196,6 +196,43 @@ test "PA-2: aceptar vencido no vale aunque el reloj del motor se haya atrasado" 
     assert view(c, PHONE) is .Some(w) && w.asking is .Some(_)
 }
 
+fn ask(mut c: Core, link: u64, ms: u64, seconds: u64, mut out: Vec<Action>) {
+    c.received(at(ms), link, say("kdeconnect.pair", "{\"pair\":true,\"timestamp\":$seconds}"), mut out)
+}
+
+test "PA-3: un pedido vencido no se confirma: repetido, es otro, con su plazo y otra confirmación" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    ask(mut c, link, 1, EPOCH, mut out)
+    coded(mut c, DIGEST, mut out)
+    assert !c.confirm(at(25_001), PHONE, CODE, mut out)
+    assert view(c, PHONE) is .Some(v) && v.asking is .None && wrote(out, "\"pair\":false")
+    ask(mut c, link, 25_002, EPOCH, mut out)
+    // Sin calcular el código otra vez no hay nada que confirmar.
+    assert !c.confirm(at(25_003), PHONE, CODE, mut out) && !paired(c, PHONE)
+    c.tick(at(50_002), mut out)
+    assert view(c, PHONE) is .Some(w) && w.asking is .None
+    // Vencido el del otro lado, y sin `tick`, pedir desde acá anda.
+    ask(mut c, link, 51_000, EPOCH + 51, mut out)
+    assert c.pair(at(80_000), PHONE, mut out)
+}
+
+test "PA-2: el pedido vence a su hora aunque esté cambiando de conexión, y sin pedir vueltas de más" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    ask(mut c, link, 1, EPOCH, mut out)
+    // El teléfono vuelve a llamar, su identidad cifrada no llega, y la primera conexión se corta.
+    let next = c.accepted(at(24_000), HOST, mut out) ?? 0
+    c.received(at(24_000), next, identity(PHONE, "Redmi"), mut out)
+    c.secured(at(24_000), next, GOOD, std.bytes.of_str(PHONE), [8], mut out)
+    c.closed(link, false, mut out)
+    assert !out.contains(.PairingEnded { id: PHONE, how: .Lost }) && c.next_tick(at(24_000)) == .Some(1001)
+    c.tick(at(25_001), mut out)
+    assert out.contains(.PairingEnded { id: PHONE, how: .Expired }) && c.next_tick(at(25_001)) == .Some(3999)
+}
+
 test "PA-3: repetir el pedido no renueva el plazo ni cambia el código" {
     let c = fresh()
     let link = enter(mut c, at(0), PHONE, GOOD)
@@ -285,6 +322,30 @@ test "NA-2 CVE-2025-32900: un anuncio no cambia el nombre de un equipo emparejad
     assert out.contains(.Save) && has_close(out, .Replaced)
 }
 
+test "una llamada colgada no demora la reconexión, y una que ya conectó no se repite" {
+    let (c, _) = known()
+    let out: Vec<Action> = []
+    c.announced(at(6000), "10.0.0.9", identity(PHONE, "x"), mut out)
+    assert out == [Action.Dial { link: 2, host: "10.0.0.9", port: 1716 }]
+    out = []
+    c.announced(at(6600), "10.0.0.9", identity(PHONE, "x"), mut out)
+    assert out == [Action.Close { link: 2, why: .Replaced }, .Dial { link: 3, host: "10.0.0.9", port: 1716 }]
+    // El TCP descartado conecta tarde: se cierra y no se usa.
+    out = []
+    c.dialed(at(6700), 2, mut out)
+    assert out == [Action.Close { link: 2, why: .Replaced }]
+    c.dialed(at(6700), 3, mut out)
+    out = []
+    c.announced(at(7300), "10.0.0.9", identity(PHONE, "x"), mut out)
+    assert out == []
+    // Un desconocido no consigue que se lo llame otra vez antes de que venza la primera.
+    let d = fresh()
+    d.announced(at(0), "10.0.0.9", identity(PHONE, "x"), mut out)
+    out = []
+    d.announced(at(600), "10.0.0.9", identity(PHONE, "x"), mut out)
+    assert out == []
+}
+
 test "NA-3: de un desconocido solo se escucha el emparejamiento" {
     let c = fresh()
     let link = enter(mut c, at(0), PHONE, GOOD)
@@ -293,6 +354,26 @@ test "NA-3: de un desconocido solo se escucha el emparejamiento" {
     assert delivered(out) == 0
     assert out.len() == 1 && wrote(out, "\"pair\":false")
     assert c.send(at(1), PHONE, .Ping { text: "" }, mut out) == .Err(.NotPaired)
+}
+
+test "NA-3: lo que manda quien ya aceptó espera a que acá alguien confirme" {
+    let c = fresh()
+    let link = enter(mut c, at(0), PHONE, GOOD)
+    let out: Vec<Action> = []
+    let _ = c.pair(at(1), PHONE, mut out)
+    coded(mut c, DIGEST, mut out)
+    // Antes de aceptar no se guarda nada; después, hasta un tope.
+    c.received(at(2), link, say("kdeconnect.ping", "{}"), mut out)
+    c.received(at(3), link, say("kdeconnect.pair", "{\"pair\":true}"), mut out)
+    for _ in 0..MAX_EARLY + 5 { c.received(at(4), link, say("kdeconnect.ping", "{}"), mut out) }
+    assert delivered(out) == 0 && !paired(c, PHONE)
+    let no = c.clone()
+    assert no.reject(at(5), PHONE, mut out) && delivered(out) == 0
+    out.clear()
+    assert c.confirm(at(5), PHONE, CODE, mut out) && delivered(out) == MAX_EARLY
+    // Quien mira los avisos en orden sabe que está emparejado antes de recibir nada.
+    let changed = out.index_of(.Changed) ?? 99
+    for i in 0..changed { assert !(out[i] is .Deliver { .. }) }
 }
 
 test "NA-4: con el certificado fijado sí desempareja, y volver exige confirmar" {

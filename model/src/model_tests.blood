@@ -21,6 +21,17 @@ test "un cambio de volumen toca solo lo que trae" {
     assert sinks[0].volume == 10 && !sinks[0].active && sinks[1].volume == 30 && sinks[1].active && !sinks[1].muted
 }
 
+test "otra conexión empieza de cero, aunque nunca se haya visto cortar la anterior" {
+    let m = Model {}
+    let battery = "{\"event\":\"packet\",\"id\":\"a\",\"packet\":{\"type\":\"kdeconnect.battery\",\"body\":{\"currentCharge\":64}}}"
+    let steps: Vec<(u64, bool)> = [(3, false), (3, true), (4, false)]
+    for (link, known) in steps {
+        hear(mut m, "{\"event\":\"devices\",\"devices\":[{\"id\":\"a\",\"paired\":true,\"online\":true,\"link\":$link}]}")
+        assert (m.devices[0].battery is .Some(_)) == known
+        hear(mut m, battery)
+    }
+}
+
 test "EM-1: los dos confirman el código que ven, también el que pidió" {
     for theirs in [true, false] {
         assert Ask { code: "1A2B3C4D", theirs, confirmed: false }.open()

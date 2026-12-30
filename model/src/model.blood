@@ -18,6 +18,7 @@ pub struct Device {
     pub kind: str
     pub paired: bool = false
     pub online: bool = false
+    pub link: u64 = 0
     /// Otro equipo usó este ID con otro certificado.
     pub impostor: bool = false
     pub allowed: Vec<str> = []
@@ -116,13 +117,13 @@ priv fn Model.put_devices(mut m: Model, list: std.json.Value) {
         }
         let online = aesy.core.yes(o, "online")
         let d = Device {
-            name: aesy.core.text(o, "name") ?? "", kind: aesy.core.text(o, "kind") ?? "", paired: aesy.core.yes(o, "paired"), online
+            name: aesy.core.text(o, "name") ?? "", kind: aesy.core.text(o, "kind") ?? "", paired: aesy.core.yes(o, "paired"), online, link: aesy.core.count(o, "link") ?? 0
             impostor: aesy.core.yes(o, "impostor"), allowed: aesy.core.strings(o, "allowed"), asking, id
         }
         // Sin conexión no se sabe nada de él: mostrar lo último sería mentir.
         if online && d.paired {
             for was in old {
-                if was.id != d.id { continue }
+                if was.id != d.id || was.link != d.link { continue }
                 d.battery = was.battery
                 d.notices = was.notices.clone()
                 d.players = was.players.clone()

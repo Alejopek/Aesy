@@ -42,6 +42,8 @@ fn draw_home(s: State, k: Look, mut v: native.View<Msg>) {
             }
         }
     }
+    // Lo que se desplaza no pasa por debajo del reloj.
+    v.col("bar", native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 0.0, height: v.env.top, background: k.surface }) { _ => }
 }
 
 priv fn draw_top(s: State, k: Look, mut v: native.View<Msg>) {
@@ -249,7 +251,7 @@ priv fn draw_actions(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: nat
         }
     }
     v.row("more", native.Style { gap: 10.0 }) { v =>
-        draw_small(mut v, "text", .Text, s.t("Texto", "Text"), s.t("Enviar un texto o un enlace", "Send some text or a link"), k, if s.typing is .Text { .Type(.None) } else { .Do(.Text) })
+        draw_small(mut v, "text", .Text, s.t("Texto", "Text"), s.t("Enviar un texto o un enlace", "Send some text or a link"), k, if s.typing is .Text { .. } { .Type(.None) } else { .Do(.Text) })
         draw_small(mut v, "ring", .Bell, s.t("Sonar", "Ring"), s.t("Hacer sonar la PC", "Ring the PC"), k, .Send { id: d.id.clone(), message: .Find })
         draw_small(mut v, "ping", .Ping, "Ping", s.t("Mandar un aviso de prueba", "Send a test notice"), k, .Send { id: d.id.clone(), message: .Ping { text: "" } })
     }

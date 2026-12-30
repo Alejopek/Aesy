@@ -40,7 +40,9 @@ siguiente libre.
 ```sh
 blood test core                              # y model, theme, daemon, desktop
 pruebas/red.sh pruebas/hostil.sh             # también archivos.sh, oficial.sh y resistencia.sh
-pruebas/escritorio.sh && pruebas/servicio.sh
+pruebas/red.sh pruebas/escritorio.sh && pruebas/servicio.sh && pruebas/instalador.sh
+pruebas/otro-usuario.sh                      # otra cuenta de la misma PC; usa los UIDs de /etc/subuid
+pruebas/red.sh pruebas/velocidad.sh          # contra iperf3
 (cd mobile && bash compartir.sh && npx blood-native test)
 ```
 

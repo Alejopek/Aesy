@@ -20,12 +20,12 @@ priv const MAX_COPIES: u64 = 1000
 priv const MAX_UNSIZED: u64 = 1 << 32
 
 @derive(Copy, Eq, Show)
-enum Trouble { Offline, Denied, Unsupported, Io, Full, Busy, Cancelled, Integrity, Timeout, Closed, Changed }
+enum Trouble { Offline, Denied, Unsupported, Io, Full, Busy, Cancelled, Integrity, Timeout, Ignored, Closed, Changed }
 
 fn Trouble.name(t: Trouble) -> str {
     match t {
         .Offline => "offline", .Denied => "denied", .Unsupported => "unsupported", .Io => "io", .Full => "full", .Busy => "busy",
-        .Cancelled => "cancelled", .Integrity => "integrity", .Timeout => "timeout", .Closed => "closed", .Changed => "changed",
+        .Cancelled => "cancelled", .Integrity => "integrity", .Timeout => "timeout", .Ignored => "ignored", .Closed => "closed", .Changed => "changed",
     }
 }
 
@@ -270,8 +270,6 @@ fn Daemon.fetch(mut d: Daemon, at: aesy.core.Now, id: str, f: aesy.core.File) ne
     let path = "$dir/.aesy-${std.enc.hex_str(tag)}.part"
     let .Ok(file) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)) else { fail Trouble.Io }
     errdefer { std.sys.Fs.close_quiet(move file); let _ = try std.sys.Fs.remove(path) }
-    // AR-3: si no entra se sabe ahora, sin recibir nada. Donde no se puede reservar, se sabrá al escribir.
-    if payload.size is .Some(size) && !fits(file, size) { fail Trouble.Full }
     let no = d.next_transfer()
     let wire = try { d.call(host, payload.port, no)? } catch { _ => fail Trouble.Closed }
     let wires = Vec.new_linear<Wire>()
@@ -349,6 +347,9 @@ fn Daemon.data_step(mut d: Daemon, i: u64, event: std.sys.PollEvent, at: aesy.co
         if !event.writable { return false }
         std.sys.Net.connect_finish(d.transfers[i].wire[0].fd)?
         d.transfers[i].wire[0].dialing = false
+        // AR-3: si no entra se sabe ahora, sin recibir nada; ya conectado, para que el corte le avise a quien manda.
+        // Donde no se puede reservar, se sabrá al escribir.
+        if d.transfers[i].size is .Some(size) && !fits(d.transfers[i].file, size) { fail Trouble.Full }
         d.transfers[i].wire[0].tls.push_linear(aesy.tls.Session.open(d.identity, .Client, d.transfers[i].cert)?)
     }
     let fresh = std.bytes.Bytes.new()
@@ -459,7 +460,8 @@ fn Daemon.tick_transfers(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.c
     for i in 0..d.transfers.len_linear() {
         if d.transfers[i].over || at.mono < d.transfers[i].until { continue }
         // Un KDE Connect oficial que ya recibió todo puede dejar la conexión abierta.
-        if d.transfers[i].sent && !d.transfers[i].sum && d.transfers[i].wire[0].pending() == 0 { d.complete(at, i) } else { d.give_up(at, i, .Timeout) }
+        if d.transfers[i].sent && !d.transfers[i].sum && d.transfers[i].wire[0].pending() == 0 { d.complete(at, i) }
+        else { d.give_up(at, i, if d.transfers[i].listener.is_empty_linear() { .Timeout } else { .Ignored }) }
     }
     if !d.jobs.is_empty() { d.start_jobs(at, mut queue) }
 }

@@ -16,5 +16,12 @@ entorno_b=(LANG=en_US.UTF-8 LC_ALL= AESY_POWER="$tmp/nada" WAYLAND_DISPLAY=wayla
     AESY_ACCEPTS=kdeconnect.mousepad.echo,kdeconnect.systemvolume,kdeconnect.notification.request,kdeconnect.notification.reply,kdeconnect.notification.action,aesy.theme)
 source "$raiz/pruebas/dos.sh"
 python3 "$raiz/pruebas/escritorio/casos.py" "$tmp" || fallas=$((fallas + 1))
+# Como un teléfono que pierde el Wi-Fi y vuelve antes de que la PC lo note: su conexión muere y nadie avisa.
+# Al emparejar pudieron llamarse los dos a la vez: ese reemplazo no cuenta.
+antes=$(rg -c 'Why.Replaced' "$tmp/a.log" || true)
+en_b ip link set vb down; en_b ss -K dst 10.77.0.1 >/dev/null; en_b ip link set vb up; en_b ip route replace default dev vb
+hasta 600 bash -c "(( \$(rg -c 'Why.Replaced' $tmp/a.log) > ${antes:-0} ))" || mal "la conexión no se reemplazó: la prueba no prueba nada"
+bateria_en_b() { rg -q '"currentCharge":45' <(timeout 0.3 env XDG_RUNTIME_DIR="$tmp/b" aesy watch); }
+prueba "quien vuelve sin que se note recibe todo de nuevo" hasta 10 bateria_en_b
 [[ $fallas == 0 ]] || bat -pp "$tmp/a.log" "$tmp/b.log"
 exit "$fallas"

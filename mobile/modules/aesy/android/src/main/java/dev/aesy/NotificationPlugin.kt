@@ -28,36 +28,38 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
             val info = context.packageManager.getApplicationInfo(sbn.packageName, 0)
             context.packageManager.getApplicationLabel(info).toString()
         } catch (_: Exception) { sbn.packageName }
-        val channel = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            n.channelId?.let { context.getSystemService(NotificationManager::class.java).getNotificationChannel(it) }
-        } else null
+        // El canal es de la otra app y no se puede leer: la importancia que vale, con lo que eligió la persona, es esta.
+        val ranking = NotificationListenerService.Ranking()
+        val importance = if (listener?.currentRanking?.getRanking(sbn.key, ranking) == true) ranking.importance else null
         val actions = n.actions.orEmpty()
         val title = n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = n.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val ticker = n.tickerText?.toString().orEmpty()
         val media = n.category == Notification.CATEGORY_TRANSPORT || n.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
-        val result = policy.posted(
-            NotificationInput(
-                key = sbn.key,
-                packageName = sbn.packageName,
-                appName = appName,
-                title = title,
-                text = text,
-                ticker = ticker,
-                time = sbn.postTime.toString(),
-                clearable = sbn.isClearable,
-                silent = channel?.importance == NotificationManager.IMPORTANCE_LOW,
-                ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 || (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0,
-                groupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
-                media = media,
-                minimumImportance = channel?.importance?.let { it <= NotificationManager.IMPORTANCE_MIN } == true,
-                // La que pide texto ya va como respuesta: sin texto no haría nada.
-                actions = actions.filter(::plain).mapNotNull { it.title?.toString() },
-                canReply = actions.any { action -> action.remoteInputs?.any { it.allowFreeFormInput } == true },
-                conversation = n.shortcutId ?: n.extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title,
-            ),
-        )
-        active[sbn.key] = sbn
+        // Juntas: quien responde no puede encontrar el número nuevo con el aviso viejo, ni al revés.
+        val result = synchronized(active) {
+            policy.posted(
+                NotificationInput(
+                    key = sbn.key,
+                    packageName = sbn.packageName,
+                    appName = appName,
+                    title = title,
+                    text = text,
+                    ticker = ticker,
+                    time = sbn.postTime.toString(),
+                    clearable = sbn.isClearable,
+                    silent = importance == NotificationManager.IMPORTANCE_LOW,
+                    ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 || (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0,
+                    groupSummary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0,
+                    media = media,
+                    minimumImportance = importance != null && importance in NotificationManager.IMPORTANCE_NONE..NotificationManager.IMPORTANCE_MIN,
+                    // La que pide texto ya va como respuesta: sin texto no haría nada.
+                    actions = actions.filter(::plain).mapNotNull { it.title?.toString() },
+                    canReply = actions.any { action -> action.remoteInputs?.any { it.allowFreeFormInput } == true },
+                    conversation = conversation(n, title),
+                ),
+            ).also { active[sbn.key] = sbn }
+        }
         sendCancellations(result.cancellations)
         pruneActive()
         result.payload?.let(::broadcast)
@@ -82,10 +84,8 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
             "kdeconnect.notification.reply" -> {
                 val replyId = body.str("requestReplyId") ?: return
                 val message = body.str("message")?.take(NotificationPolicy.MAX_FIELD_CHARS) ?: return
-                val key = policy.keyForReply(deviceId, replyId) ?: return
-                val sbn = active[key] ?: return
-                // `posted` cambia primero la política: si el número sigue valiendo, `sbn` es de esa conversación.
-                if (policy.keyForReply(deviceId, replyId) == key) execute(sbn, null, message)
+                val sbn = synchronized(active) { policy.keyForReply(deviceId, replyId)?.let(active::get) } ?: return
+                execute(sbn, null, message)
             }
             "kdeconnect.notification.action" -> {
                 val key = body.str("key") ?: return
@@ -132,6 +132,17 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
     private fun pruneActive() {
         val kept = policy.current().mapTo(HashSet()) { it.key }
         active.keys.removeIf { it !in kept }
+    }
+
+    /**
+     * El acceso directo identifica a una persona o grupo. Sin él, dos con el mismo nombre se ven iguales: ahí también
+     * tiene que ser la misma la orden que manda la respuesta.
+     */
+    private fun conversation(n: Notification, title: String): Any {
+        n.shortcutId?.takeIf { it.isNotBlank() }?.let { return listOf("shortcut", it) }
+        val group = n.extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.takeIf { it.isNotBlank() }
+        val reply = n.actions?.firstOrNull { action -> action.remoteInputs?.any { it.allowFreeFormInput } == true }?.actionIntent
+        return listOf(if (group != null) "group" else "title", group ?: title, reply)
     }
 
     private fun plain(action: Notification.Action) = action.remoteInputs.isNullOrEmpty()

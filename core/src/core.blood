@@ -67,6 +67,8 @@ pub struct View {
     pub kind: str
     pub paired: bool
     pub online: bool
+    /// La conexión, o 0. Si cambia, el otro lado empezó de cero aunque acá nunca se lo haya visto irse.
+    pub link: u64
     /// Alguien usó este ID con otro certificado desde la última conexión buena.
     pub impostor: bool
     pub allowed: Vec<Feature>
@@ -83,6 +85,8 @@ priv const BEAT_MS: u64 = 20000
 /// HyperOS tarda varios segundos en descongelar la app cuando llega un paquete.
 priv const BEAT_GRACE_MS: u64 = 15000
 priv const MAX_GUESTS: u64 = 32
+/// Cada uno mide a lo sumo `MAX_IDENTITY`.
+priv const MAX_EARLY: u64 = 32
 priv const MAX_GUESTS_PER_HOST: u64 = 4
 priv const MAX_DEVICES: u64 = 64
 priv const MAX_RECENT: u64 = 256
@@ -93,9 +97,21 @@ priv enum Stage { Dialing, Hello, Tls, Inner, Open }
 
 @derive(Copy, Eq)
 priv enum Pairing {
-    Idle
-    Ours { seconds: u64, until: u64, accepted: bool, confirmed: bool }
-    Theirs { seconds: u64, until: u64 }
+    Ours { accepted: bool, confirmed: bool }
+    Theirs
+}
+
+/// Un pedido en curso. Es con un certificado y no con una conexión: mientras se comparan los códigos el otro lado
+/// puede volver a llamar, y las conexiones se cierran en cualquier orden.
+priv struct Asking {
+    id: str
+    cert: Vec<u8>
+    pairing: Pairing
+    seconds: u64
+    until: u64
+    code: str = ""
+    /// Lo que mandó el otro lado, que ya aceptó, mientras acá falta confirmar. No se mira hasta entonces.
+    early: Vec<Vec<u8>> = []
 }
 
 priv struct Link {
@@ -110,8 +126,6 @@ priv struct Link {
     rx: std.bytes.Bytes
     cert: Vec<u8> = []
     spki: Vec<u8> = []
-    pairing: Pairing = .Idle
-    code: str = ""
     warned: bool = false
     blocked: Vec<Feature> = []
     beat: u64 = 0
@@ -122,6 +136,7 @@ pub struct Core {
     priv me: Me
     priv devices: Vec<Device>
     priv links: Vec<Link>
+    priv asks: Vec<Asking>
     priv next: u64
     priv impostors: Vec<str>
     priv heard: Recent
@@ -142,7 +157,7 @@ priv fn Recent.admit(mut r: Recent, key: str, now: Now) -> bool {
 }
 
 pub fn Core.new(move me: Me, move devices: Vec<Device>) -> Core {
-    Core { me, devices, links: [], next: 1, impostors: [], heard: Recent {}, called: Recent {}, claimed: Recent {} }
+    Core { me, devices, links: [], asks: [], next: 1, impostors: [], heard: Recent {}, called: Recent {}, claimed: Recent {} }
 }
 
 priv fn Core.link_at(c: Core, no: u64) -> Option<u64> {
@@ -181,7 +196,7 @@ priv fn Core.make_room(mut c: Core, host: str, mut out: Vec<Action>) -> bool {
     if all < MAX_GUESTS && same < MAX_GUESTS_PER_HOST { return true }
     for i in 0..c.links.len() {
         let l = c.links[i]
-        if l.stage != .Open || l.pairing != .Idle || c.paired_at(l) is .Some(_) { continue }
+        if l.stage != .Open || c.asking_at(l) is .Some(_) || c.paired_at(l) is .Some(_) { continue }
         if same >= MAX_GUESTS_PER_HOST && l.host != host { continue }
         c.drop(i, .Crowded, mut out)
         return true
@@ -200,13 +215,27 @@ priv fn Core.pinned(c: Core, id: str) -> Vec<u8> {
     if c.device_at(id) is .Some(i) { c.devices[i].cert.clone() } else { [] }
 }
 
+priv fn Core.calling(c: Core, host: str, id: str) -> Option<u64> {
+    for i in 0..c.links.len() {
+        let l = c.links[i]
+        if l.ours && l.stage != .Open && l.host == host && l.peer.id == id { return .Some(i) }
+    }
+    .None
+}
+
 /// NA-2: un anuncio solo sirve para intentar una conexión, y siempre hacia quien lo mandó.
 pub fn Core.announced(mut c: Core, now: Now, host: str, datagram: [u8], mut out: Vec<Action>) {
     if !c.heard.admit(host, now) { return }
     let line = if datagram.len > 0 && datagram[datagram.len - 1] == '\n' { datagram[..datagram.len - 1] } else { datagram }
     let .Some(peer) = parse_identity(line) else { return }
     let .Some(port) = peer.port else { return }
-    if peer.id == c.me.id || !c.claimed.admit(peer.id, now) || !c.make_room(host, mut out) { return }
+    // Con dos llamadas nuestras a la vez, cada lado podría quedarse con una distinta y cerrar la otra.
+    let before = c.calling(host, peer.id)
+    // Si la de antes ya conectó, sigue esa. Si no, puede estar colgada: un emparejado no espera a que venza.
+    if before is .Some(i) && (c.links[i].stage != .Dialing || c.device_at(peer.id) is .None) { return }
+    if peer.id == c.me.id || !c.claimed.admit(peer.id, now) { return }
+    if before is .Some(i) { c.drop(i, .Replaced, mut out) }
+    if !c.make_room(host, mut out) { return }
     let link = c.add(now, host, .Dialing, move peer)
     out.push(.Dial { link, host: host.clone(), port })
 }
@@ -219,7 +248,8 @@ pub fn Core.accepted(mut c: Core, now: Now, host: str, mut out: Vec<Action>) -> 
 
 /// Terminó la conexión TCP de un `Dial`. Quien llama por TCP es el servidor TLS.
 pub fn Core.dialed(mut c: Core, now: Now, link: u64, mut out: Vec<Action>) {
-    let .Some(i) = c.link_at(link) else { return }
+    // Conectó después de que se la descartara: sin esto el socket quedaría abierto.
+    let .Some(i) = c.link_at(link) else { out.push(.Close { link, why: .Replaced }); return }
     if c.links[i].stage != .Dialing { return }
     c.links[i].stage = .Tls
     let id = c.links[i].peer.id.clone()
@@ -255,9 +285,16 @@ priv fn Core.drop(mut c: Core, i: u64, why: Why, mut out: Vec<Action>) {
 
 priv fn Core.forget(mut c: Core, i: u64, mut out: Vec<Action>) {
     let gone = c.links.remove(i) ?? return
-    if gone.stage != .Open { return }
-    if gone.pairing != .Idle { out.push(.PairingEnded { id: gone.peer.id.clone(), how: .Lost }) }
-    out.push(.Changed)
+    // El pedido sigue mientras quede otra conexión que ya mostró el mismo certificado.
+    if c.asking_at(gone) is .Some(a) && !(c.links.any { l => (l.stage == .Inner || l.stage == .Open) && l.peer.id == gone.peer.id && l.cert == gone.cert }) {
+        c.end_asking(a, .Lost, mut out)
+    }
+    if gone.stage == .Open { out.push(.Changed) }
+}
+
+priv fn Core.asking_at(c: Core, l: Link) -> Option<u64> {
+    for a in 0..c.asks.len() { if c.asks[a].id == l.peer.id && c.asks[a].cert == l.cert { return .Some(a) } }
+    .None
 }
 
 /// La conexión se cortó del otro lado o falló. `pin` si TLS rechazó un certificado distinto del guardado.
@@ -345,8 +382,6 @@ priv fn Core.introduce(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<A
         return
     }
     let no = c.links[i].no
-    let asking: Pairing = .Idle
-    let code = ""
     if c.open_at(peer.id) is .Some(old) {
         // Sin emparejar no hay certificado fijado: el que llegó primero no se deja reemplazar por otro.
         if c.links[old].cert != c.links[i].cert { c.drop(i, .NotSame, mut out); return }
@@ -356,15 +391,9 @@ priv fn Core.introduce(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<A
             c.drop(i, .Replaced, mut out)
             return
         }
-        // El pedido es entre los dos certificados, que son los mismos: sigue en la conexión nueva.
-        asking = c.links[old].pairing
-        code = c.links[old].code.clone()
-        c.links[old].pairing = .Idle
         c.drop(old, .Replaced, mut out)
     }
     let .Some(at) = c.link_at(no) else { return }
-    c.links[at].pairing = asking
-    c.links[at].code = code
     let id = peer.id.clone()
     c.links[at].peer = peer
     c.links[at].stage = .Open
@@ -378,6 +407,8 @@ priv fn Core.introduce(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<A
             out.push(.Save)
         }
     }
+    // Si la conexión anterior se fue antes de tenerlo, el código se calcula por esta.
+    if c.asking_at(c.links[at]) is .Some(a) && c.asks[a].code.is_empty() { c.ask_code(at, mut out) }
     out.push(.Changed)
 }
 
@@ -400,7 +431,10 @@ priv fn Core.handle(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<Acti
     }
     let .Some(d) = c.paired_at(c.links[i]) else {
         // NA-3: no se mira el contenido. Se le avisa una vez, por si cree que seguimos emparejados.
-        if !c.links[i].warned && c.links[i].pairing == .Idle {
+        if c.asking_at(c.links[i]) is .Some(a) {
+            // Lo que se dice una sola vez al empezar, como la batería, se perdería si se tirara.
+            if c.asks[a].pairing is .Ours { accepted: true, .. } && c.asks[a].early.len() < MAX_EARLY { c.asks[a].early.push(line.to_vec()) }
+        } else if !c.links[i].warned {
             c.links[i].warned = true
             out.push(pair_write(c.links[i].no, now, false, .None))
         }
@@ -436,54 +470,57 @@ priv fn beat_write(link: u64, now: Now, ask: bool) -> Action {
 
 priv fn Core.pair_packet(mut c: Core, now: Now, i: u64, wants: bool, stamp: Option<u64>, mut out: Vec<Action>) {
     let no = c.links[i].no
+    let pending = c.asking_at(c.links[i])
     if !wants {
         // NA-4: `paired_at` exige que la sesión use el certificado guardado.
         if c.paired_at(c.links[i]) is .Some(d) { c.remove_device(d, mut out) }
-        else if c.links[i].pairing != .Idle { c.end_pairing(i, .Rejected, mut out) }
+        else if pending is .Some(a) { c.end_asking(a, .Rejected, mut out) }
         return
     }
     // Un pedido nuevo empieza de cero, y aceptar uno vencido no vale.
-    if late(c.links[i].pairing, now) { c.end_pairing(i, .Expired, mut out) }
-    match c.links[i].pairing {
+    if pending is .Some(a) && now.mono >= c.asks[a].until { c.end_asking(a, .Expired, mut out); pending = .None }
+    if pending is .Some(a) {
         // PA-3: repetir el pedido no cambia nada.
-        .Theirs { .. } => return,
-        .Ours { seconds, until, accepted, confirmed } => {
-            if accepted { return }
-            // Los dos pidieron a la vez: con la marca mayor, los dos muestran el mismo código.
-            let shared = if stamp is .Some(s) && s > seconds && clocks_agree(s, now) { s } else { seconds }
-            let sure = confirmed && shared == seconds
-            c.links[i].pairing = .Ours { seconds: shared, until: if sure { until } else { now.mono + ASK_MS }, accepted: true, confirmed: sure }
-            if sure { c.finish_pairing(i, mut out); return }
-            if shared != seconds { c.ask_code(i, shared, mut out) }
-            out.push(.Changed)
-        }
-        .Idle => {
-            // El otro lado perdió el emparejamiento. Se empieza de cero, como los clientes oficiales.
-            if c.paired_at(c.links[i]) is .Some(d) { c.remove_device(d, mut out) }
-            // PA-2.
-            let .Some(seconds) = stamp else { out.push(pair_write(no, now, false, .None)); return }
-            if !clocks_agree(seconds, now) {
-                out.push(pair_write(no, now, false, .None))
-                out.push(.PairingEnded { id: c.links[i].peer.id.clone(), how: .ClocksDiffer })
-                return
-            }
-            c.links[i].pairing = .Theirs { seconds, until: now.mono + ANSWER_MS }
-            c.ask_code(i, seconds, mut out)
-            out.push(.Changed)
-        }
+        let .Ours { accepted, confirmed } = c.asks[a].pairing else { return }
+        if accepted { return }
+        // Los dos pidieron a la vez: con la marca mayor, los dos muestran el mismo código.
+        let seconds = c.asks[a].seconds
+        let shared = if stamp is .Some(s) && s > seconds && clocks_agree(s, now) { s } else { seconds }
+        let sure = confirmed && shared == seconds
+        c.asks[a].seconds = shared
+        c.asks[a].pairing = .Ours { accepted: true, confirmed: sure }
+        if sure { c.finish_pairing(i, a, mut out); return }
+        c.asks[a].until = now.mono + ASK_MS
+        if shared != seconds { c.ask_code(i, mut out) }
+        out.push(.Changed)
+        return
     }
+    // El otro lado perdió el emparejamiento. Se empieza de cero, como los clientes oficiales.
+    if c.paired_at(c.links[i]) is .Some(d) { c.remove_device(d, mut out) }
+    // PA-2.
+    let .Some(seconds) = stamp else { out.push(pair_write(no, now, false, .None)); return }
+    if !clocks_agree(seconds, now) {
+        out.push(pair_write(no, now, false, .None))
+        out.push(.PairingEnded { id: c.links[i].peer.id.clone(), how: .ClocksDiffer })
+        return
+    }
+    c.start_asking(i, .Theirs, seconds, now.mono + ANSWER_MS, mut out)
+}
+
+priv fn Core.start_asking(mut c: Core, i: u64, pairing: Pairing, seconds: u64, until: u64, mut out: Vec<Action>) {
+    c.asks.push(Asking { id: c.links[i].peer.id.clone(), cert: c.links[i].cert.clone(), pairing, seconds, until })
+    c.ask_code(i, mut out)
+    out.push(.Changed)
 }
 
 /// PA-2: se mira en cada paso, porque `tick` puede atrasarse.
-priv fn late(p: Pairing, now: Now) -> bool {
-    match p { .Idle => false, .Ours { until, .. } | .Theirs { until, .. } => now.mono >= until }
-}
-
-priv fn Core.expire(mut c: Core, now: Now, i: u64, mut out: Vec<Action>) -> bool {
-    if !late(c.links[i].pairing, now) { return false }
-    out.push(pair_write(c.links[i].no, now, false, .None))
-    c.end_pairing(i, .Expired, mut out)
-    true
+priv fn Core.expire(mut c: Core, now: Now, mut out: Vec<Action>) {
+    let a: u64 = 0
+    while a < c.asks.len() {
+        if now.mono < c.asks[a].until { a += 1; continue }
+        for l in c.links { if l.stage == .Open && c.asking_at(l) == .Some(a) { out.push(pair_write(l.no, now, false, .None)) } }
+        c.end_asking(a, .Expired, mut out)
+    }
 }
 
 priv fn clocks_agree(seconds: u64, now: Now) -> bool {
@@ -492,28 +529,29 @@ priv fn clocks_agree(seconds: u64, now: Now) -> bool {
 }
 
 /// PA-1.
-priv fn Core.ask_code(mut c: Core, i: u64, seconds: u64, mut out: Vec<Action>) {
-    c.links[i].code = ""
+priv fn Core.ask_code(mut c: Core, i: u64, mut out: Vec<Action>) {
+    let .Some(a) = c.asking_at(c.links[i]) else { return }
+    c.asks[a].code = ""
+    let seconds = c.asks[a].seconds
     out.push(.Code { link: c.links[i].no, seconds, input: std.bytes.Bytes.into_vec(verification_input(c.me.spki, c.links[i].spki, seconds)) })
 }
 
 /// Una respuesta atrasada no vale: el código tiene que ser el de este certificado y esta marca de tiempo.
 pub fn Core.coded(mut c: Core, link: u64, seconds: u64, digest: [u8], mut out: Vec<Action>) {
     let .Some(i) = c.link_at(link) else { return }
-    let asked = match c.links[i].pairing { .Idle => return, .Ours { seconds, .. } | .Theirs { seconds, .. } => seconds }
-    if digest.len != 32 || seconds != asked { return }
-    c.links[i].code = std.enc.hex_str_in(digest[..4], .Upper)
+    let .Some(a) = c.asking_at(c.links[i]) else { return }
+    if digest.len != 32 || seconds != c.asks[a].seconds { return }
+    c.asks[a].code = std.enc.hex_str_in(digest[..4], .Upper)
     out.push(.Changed)
 }
 
-priv fn Core.end_pairing(mut c: Core, i: u64, how: Ending, mut out: Vec<Action>) {
-    c.links[i].pairing = .Idle
-    c.links[i].code = ""
-    out.push(.PairingEnded { id: c.links[i].peer.id.clone(), how })
+priv fn Core.end_asking(mut c: Core, a: u64, how: Ending, mut out: Vec<Action>) {
+    let gone = c.asks.remove(a) ?? return
+    out.push(.PairingEnded { id: gone.id, how })
     out.push(.Changed)
 }
 
-priv fn Core.finish_pairing(mut c: Core, i: u64, mut out: Vec<Action>) {
+priv fn Core.finish_pairing(mut c: Core, i: u64, a: u64, mut out: Vec<Action>) {
     c.devices.push(Device {
         id: c.links[i].peer.id.clone()
         name: c.links[i].peer.name.clone()
@@ -522,7 +560,7 @@ priv fn Core.finish_pairing(mut c: Core, i: u64, mut out: Vec<Action>) {
         allowed: DEFAULT_ALLOWED
     })
     out.push(.Save)
-    c.end_pairing(i, .Paired, mut out)
+    c.end_asking(a, .Paired, mut out)
 }
 
 priv fn Core.remove_device(mut c: Core, d: u64, mut out: Vec<Action>) {
@@ -535,30 +573,34 @@ priv fn Core.remove_device(mut c: Core, d: u64, mut out: Vec<Action>) {
 /// La persona pide emparejar. Falso si no se puede ahora.
 pub fn Core.pair(mut c: Core, now: Now, id: str, mut out: Vec<Action>) -> bool {
     let .Some(i) = c.open_at(id) else { return false }
-    if c.device_at(id) is .Some(_) || c.links[i].pairing != .Idle || c.devices.len() >= MAX_DEVICES { return false }
+    c.expire(now, mut out)
+    if c.device_at(id) is .Some(_) || c.asking_at(c.links[i]) is .Some(_) || c.devices.len() >= MAX_DEVICES { return false }
     let seconds = now.wall / 1000
-    c.links[i].pairing = .Ours { seconds, until: now.mono + ASK_MS, accepted: false, confirmed: false }
     out.push(pair_write(c.links[i].no, now, true, .Some(seconds)))
-    c.ask_code(i, seconds, mut out)
-    out.push(.Changed)
+    c.start_asking(i, .Ours { accepted: false, confirmed: false }, seconds, now.mono + ASK_MS, mut out)
     true
 }
 
 /// PA-1: la persona de este lado comparó el código. Sin un código a la vista no hay nada que confirmar.
 pub fn Core.confirm(mut c: Core, now: Now, id: str, code: str, mut out: Vec<Action>) -> bool {
     let .Some(i) = c.open_at(id) else { return false }
-    if c.expire(now, i, mut out) { return false }
-    if c.links[i].code.is_empty() || c.links[i].code != code || c.devices.len() >= MAX_DEVICES { return false }
-    match c.links[i].pairing {
-        .Idle => return false,
-        .Ours { accepted: true, .. } => c.finish_pairing(i, mut out),
-        .Ours { seconds, until, .. } => {
-            c.links[i].pairing = .Ours { seconds, until, accepted: false, confirmed: true }
+    c.expire(now, mut out)
+    let .Some(a) = c.asking_at(c.links[i]) else { return false }
+    if c.asks[a].code.is_empty() || c.asks[a].code != code || c.devices.len() >= MAX_DEVICES { return false }
+    match c.asks[a].pairing {
+        .Ours { accepted: true, .. } => {
+            let no = c.links[i].no
+            let early = std.mem.take(mut c.asks[a].early)
+            c.finish_pairing(i, a, mut out)
+            for line in early { c.handle(now, c.link_at(no) ?? break, line, mut out) }
+        }
+        .Ours { .. } => {
+            c.asks[a].pairing = .Ours { accepted: false, confirmed: true }
             out.push(.Changed)
         }
-        .Theirs { .. } => {
+        .Theirs => {
             let no = c.links[i].no
-            c.finish_pairing(i, mut out)
+            c.finish_pairing(i, a, mut out)
             out.push(pair_write(no, now, true, .None))
         }
     }
@@ -568,9 +610,9 @@ pub fn Core.confirm(mut c: Core, now: Now, id: str, code: str, mut out: Vec<Acti
 /// La persona rechaza, cancela o desempareja.
 pub fn Core.reject(mut c: Core, now: Now, id: str, mut out: Vec<Action>) -> bool {
     let open = c.open_at(id)
-    if open is .Some(i) && c.links[i].pairing != .Idle {
+    if open is .Some(i) && c.asking_at(c.links[i]) is .Some(a) {
         out.push(pair_write(c.links[i].no, now, false, .None))
-        c.end_pairing(i, .Rejected, mut out)
+        c.end_asking(a, .Rejected, mut out)
         return true
     }
     let .Some(d) = c.device_at(id) else { return false }
@@ -610,6 +652,7 @@ pub fn Core.channel(c: Core, id: str) -> Option<(Vec<u8>, str)> {
 }
 
 pub fn Core.tick(mut c: Core, now: Now, mut out: Vec<Action>) {
+    c.expire(now, mut out)
     let nos = [l.no for l in c.links]
     for no in nos {
         let .Some(i) = c.link_at(no) else { continue }
@@ -617,7 +660,6 @@ pub fn Core.tick(mut c: Core, now: Now, mut out: Vec<Action>) {
             if now.mono >= c.links[i].until { c.drop(i, .Timeout, mut out) }
             continue
         }
-        let _ = c.expire(now, i, mut out)
         if c.links[i].answer_by is .Some(by) {
             if now.mono >= by { c.drop(i, .Silent, mut out) }
         } else if c.beats(c.links[i]) && now.mono >= c.links[i].beat {
@@ -635,15 +677,13 @@ priv fn Core.beats(c: Core, l: Link) -> bool {
 /// Cuántos milisegundos faltan para el próximo `tick` necesario.
 pub fn Core.next_tick(c: Core, now: Now) -> Option<u64> {
     let first: Option<u64> = .None
+    for a in c.asks { first = .Some(std.num.min(a.until, first ?? a.until)) }
     for l in c.links {
         let at: Option<u64> = if l.stage != .Open { .Some(l.until) }
             else if l.answer_by is .Some(by) { .Some(by) }
             else if c.beats(l) { .Some(l.beat) }
             else { .None }
-        let asked: Option<u64> = match l.pairing { .Idle => .None, .Ours { until, .. } | .Theirs { until, .. } => .Some(until) }
-        for candidate in [first, at, asked] {
-            if candidate is .Some(n) { first = .Some(std.num.min(n, first ?? n)) }
-        }
+        if at is .Some(n) { first = .Some(std.num.min(n, first ?? n)) }
     }
     let at = first?
     .Some(if at > now.mono { at - now.mono } else { 0 })
@@ -652,17 +692,18 @@ pub fn Core.next_tick(c: Core, now: Now) -> Option<u64> {
 pub fn Core.views(c: Core, now: Now) -> Vec<View> {
     let out: Vec<View> = []
     for d in c.devices {
-        let online = c.open_at(d.id) is .Some(i) && c.paired_at(c.links[i]) is .Some(_)
-        out.push(View { id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), paired: true, online, impostor: c.impostors.contains(d.id), allowed: d.features(), asking: .None })
+        let link = if c.open_at(d.id) is .Some(i) && c.paired_at(c.links[i]) is .Some(_) { c.links[i].no } else { 0 }
+        out.push(View { id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), paired: true, online: link > 0, link, impostor: c.impostors.contains(d.id), allowed: d.features(), asking: .None })
     }
     for l in c.links {
         if l.stage != .Open || c.paired_at(l) is .Some(_) { continue }
-        let asking: Option<Ask> = match l.pairing {
-            .Idle => .None,
-            .Ours { until, confirmed, .. } => .Some(Ask { code: l.code.clone(), theirs: false, confirmed, left: std.num.max(until, now.mono) - now.mono }),
-            .Theirs { until, .. } => .Some(Ask { code: l.code.clone(), theirs: true, confirmed: false, left: std.num.max(until, now.mono) - now.mono }),
+        let asking: Option<Ask> = .None
+        if c.asking_at(l) is .Some(a) {
+            let q = c.asks[a]
+            let confirmed = match q.pairing { .Ours { confirmed, .. } => confirmed, .Theirs => false }
+            asking = .Some(Ask { code: q.code.clone(), theirs: q.pairing == .Theirs, confirmed, left: std.num.max(q.until, now.mono) - now.mono })
         }
-        out.push(View { id: l.peer.id.clone(), name: l.peer.name.clone(), kind: l.peer.kind.clone(), paired: false, online: true, impostor: false, allowed: [], asking })
+        out.push(View { id: l.peer.id.clone(), name: l.peer.name.clone(), kind: l.peer.kind.clone(), paired: false, online: true, link: l.no, impostor: false, allowed: [], asking })
     }
     out
 }

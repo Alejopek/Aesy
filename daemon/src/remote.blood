@@ -10,6 +10,7 @@ priv const MAX_NOTICES: u64 = 100
 /// Lo último que contó cada equipo, para quien abra la interfaz después. Se olvida al desconectarse.
 struct Remote {
     id: str
+    link: u64
     battery: Option<aesy.core.Battery> = .None
     notices: Vec<aesy.core.Notice> = []
     players: Vec<aesy.core.Player> = []
@@ -30,17 +31,17 @@ fn Daemon.tell_all(mut d: Daemon, at: aesy.core.Now, message: aesy.core.Message,
 
 /// Compara quién está conectado con quién estaba.
 fn Daemon.follow(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
-    let online = [v.id.clone() for v in d.core.views(at) if v.paired && v.online]
+    let online = [(v.id.clone(), v.link) for v in d.core.views(at) if v.paired && v.online]
     // Sin conexión, sus notificaciones ya no se pueden responder ni descartar.
     for r in d.remotes {
-        if online.contains(r.id) { continue }
+        if online.contains((r.id.clone(), r.link)) { continue }
         for n in r.notices { d.unshow("notice:${r.id}:${n.id}") }
         d.unshow("battery:${r.id}")
     }
-    d.remotes.retain { r => online.contains(r.id) }
-    for id in online {
+    d.remotes.retain { r => online.contains((r.id.clone(), r.link)) }
+    for (id, link) in online {
         if d.remote_at(id) is .None {
-            d.remotes.push(Remote { id: id.clone() })
+            d.remotes.push(Remote { id: id.clone(), link })
             d.greet(at, id, mut queue)
         }
     }

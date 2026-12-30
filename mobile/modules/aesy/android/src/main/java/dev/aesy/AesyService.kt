@@ -76,7 +76,7 @@ class AesyService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val manualHosts = ManualHosts()
     private val snapshotState = SnapshotState()
-    private val connectedIds = LinkedHashSet<String>()
+    private val connectedIds = LinkedHashMap<String, Long>()
     private val onlineNamesById = LinkedHashMap<String, String>()
     private val plugins = mutableListOf<FeaturePlugin>()
     private lateinit var batteryPlugin: BatteryPlugin
@@ -139,7 +139,7 @@ class AesyService : Service() {
                 snapshotState.transfer(line)
                 eventSink?.invoke(line)
             },
-            sendPacket = { id, p -> engine?.sendPacket(id, p) },
+            sendPacket = { id, p -> engine?.sendPacket(id, p) == true },
         )
         notificationsPlugin = NotificationPlugin(this)
         mediaPlugin = MediaPlugin(this)
@@ -365,7 +365,8 @@ class AesyService : Service() {
         onlineNamesById.entries.map { it.key to it.value }
     }
 
-    fun sendOpenedFiles(deviceId: String, files: List<FilesPlugin.OpenedShare>): Boolean =
+    /** Por qué no se pudo, o `null` si quedaron en la cola. */
+    fun sendOpenedFiles(deviceId: String, files: List<FilesPlugin.OpenedShare>): String? =
         filesPlugin.enqueueOpenedSend(deviceId, files)
 
     fun sendPacket(deviceId: String, packet: JsonObj): Boolean = engine?.sendPacket(deviceId, packet) == true
@@ -563,7 +564,7 @@ class AesyService : Service() {
         val list = obj.arr("devices")?.items ?: return
         notifyPairing(list)
         val onlineNames = mutableListOf<String>()
-        val onlinePaired = LinkedHashSet<String>()
+        val onlinePaired = LinkedHashMap<String, Long>()
         val newNames = LinkedHashMap<String, String>()
         val allowedFileDevices = LinkedHashSet<String>()
         var hasDisconnectedPairedDevice = false
@@ -577,7 +578,7 @@ class AesyService : Service() {
             }
             if (d.bool("online") == true && d.bool("paired") == true) {
                 val id = d.str("id") ?: continue
-                onlinePaired.add(id)
+                onlinePaired[id] = d.long("link") ?: 0
                 val name = d.str("name")?.takeIf { it.isNotBlank() } ?: id.take(6)
                 onlineNames.add(name)
                 newNames[id] = name
@@ -590,13 +591,14 @@ class AesyService : Service() {
         filesPlugin.recheckPermissions(allowedFileDevices)
         val newlyConnected: List<String>
         synchronized(connectedIds) {
-            newlyConnected = onlinePaired.filter { it !in connectedIds }
+            // Otra conexión con el mismo equipo es empezar de nuevo, aunque acá nunca se lo haya visto irse.
+            newlyConnected = onlinePaired.filter { (id, link) -> connectedIds[id] != link }.keys.toList()
             connectedIds.clear()
-            connectedIds.addAll(onlinePaired)
+            connectedIds.putAll(onlinePaired)
             onlineNamesById.clear()
             onlineNamesById.putAll(newNames)
         }
-        batteryPlugin.setConnected(onlinePaired)
+        batteryPlugin.setConnected(onlinePaired.keys)
         val send: (String, JsonObj) -> Unit = { id, p -> engine?.sendPacket(id, p) }
         for (id in newlyConnected) {
             for (plugin in plugins) plugin.onDeviceConnected(id, send)

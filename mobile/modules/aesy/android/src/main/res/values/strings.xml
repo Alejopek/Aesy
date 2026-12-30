@@ -32,9 +32,13 @@
     <string name="aesy_share_choose_device">Send to device</string>
     <string name="aesy_share_no_device">No paired device connected</string>
     <string name="aesy_share_too_many">Too many items (limit 1000)</string>
+    <string name="aesy_share_off">It is off for that device. Turn it on in Aesy.</string>
+    <string name="aesy_share_unreadable">The file could not be read</string>
     <string name="aesy_transfer_cancel">Cancel</string>
     <string name="aesy_transfer_receiving">Receiving %1$s</string>
     <string name="aesy_transfer_sending">Sending %1$s</string>
     <string name="aesy_transfer_done">Completed: %1$s</string>
     <string name="aesy_transfer_failed">Failed: %1$s</string>
+    <string name="aesy_transfer_ignored">The other device did not take it. Check that it allows files.</string>
+    <string name="aesy_transfer_full">No space left</string>
 </resources>

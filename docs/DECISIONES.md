@@ -205,11 +205,25 @@ tapaba el campo y Blood Native no desplaza solo. Sin conexión no se manda y el 
 ## 2026-12-30 · Un número de respuesta es de una conversación
 
 Hay apps que usan el mismo aviso para personas distintas. El teléfono cambia el número de respuesta cuando cambia
-la conversación (el acceso directo, el título del grupo o el título, en ese orden), y la ventana se queda con el
+la conversación: el acceso directo del aviso y, si no tiene, el título junto con la orden que manda la respuesta,
+porque dos personas pueden llamarse igual. La ventana se queda con el
 número que había al empezar a escribir. Si cambió, avisa y borra el borrador: es preferible perderlo a mandarlo a
 otra persona.
 
 ## 2026-12-30 · El instalador anota lo que pone
 
-`instalar.sh` guarda la lista de sus archivos en `~/.local/share/aesy/instalado`. Si encuentra uno que no puso, no
-instala; `--quitar` borra solo los de la lista.
+`instalar.sh` guarda la suma SHA-256 de cada archivo que pone en `~/.local/share/aesy/instalado`, solo de la versión
+actual. Si encuentra uno que no puso, o que cambió, no instala y dice cuál; `--quitar` borra solo los que siguen
+iguales. Arma todo en una carpeta aparte antes de copiar, y no usa una lista que no haya escrito él. No instala en
+rutas con comillas, `$` o barras invertidas: el lanzador y systemd las entienden distinto.
+
+## 2026-12-30 · Cada dato con su dueño
+
+Tres revisiones seguidas encontraron variantes de las mismas fallas, así que se replantearon en vez de emparcharlas:
+
+- **El pedido de emparejar** vivía en una conexión y se copiaba a la siguiente. Ahora es de un certificado y está en
+  su propia lista: las conexiones se abren y se cierran en cualquier orden sin tocarlo.
+- **Lo que se escribe** iba al equipo que se estuviera mirando al enviar. Ahora lleva adentro para quién es.
+- **«Está conectado»** no alcanza para saber si el otro lado empezó de cero: un teléfono que pierde el Wi-Fi y vuelve
+  antes de que la PC lo note nunca figuró desconectado. `core` da el número de la conexión, y quien guarda algo del
+  otro lado lo compara.

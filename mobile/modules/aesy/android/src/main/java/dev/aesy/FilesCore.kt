@@ -83,6 +83,13 @@ object FilesCore {
         return (low.startsWith("https://") && url.length > 8) || (low.startsWith("http://") && url.length > 7)
     }
 
+    /** Sin esto, un disco lleno se confunde con que el otro equipo cortó. */
+    private fun save(output: OutputStream, data: ByteArray, count: Int) {
+        try { output.write(data, 0, count) } catch (e: IOException) {
+            throw TransferException(if (e.message?.contains("No space left") == true) "full" else "io")
+        }
+    }
+
     fun receiveStream(
         input: InputStream,
         output: OutputStream,
@@ -106,13 +113,13 @@ object FilesCore {
 
             if (expectedSize == null) {
                 if (done + n > MAX_UNSIZED) throw TransferException("full")
-                output.write(buf, 0, n)
+                save(output, buf, n)
                 done += n
             } else {
                 val need = (expectedSize - done).coerceAtLeast(0L)
                 val body = minOf(n.toLong(), need).toInt()
                 if (body > 0) {
-                    output.write(buf, 0, body)
+                    save(output, buf, body)
                     digest?.update(buf, 0, body)
                     done += body
                 }
@@ -241,11 +248,11 @@ object FilesCore {
             while (!cancelled.get()) {
                 val left = (deadline - System.currentTimeMillis()).coerceAtLeast(1L).toInt()
                 serverSocket.soTimeout = left
-                val candidate = serverSocket.accept()
+                val candidate = try { serverSocket.accept() } catch (_: java.net.SocketTimeoutException) { throw TransferException("ignored") }
                 val remote = candidate.inetAddress?.hostAddress
                 if (remote != expectedHost) {
                     closeSocket(candidate, clean = false)
-                    if (System.currentTimeMillis() >= deadline) throw TransferException("timeout")
+                    if (System.currentTimeMillis() >= deadline) throw TransferException("ignored")
                     continue
                 }
                 client = candidate

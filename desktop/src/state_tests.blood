@@ -29,7 +29,7 @@ priv fn press(mut s: State, move msg: Msg) {
 test "lo que se escribe va al equipo que se estaba mirando aunque se una otro" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(B, false, true)},${device_json(A, true, true)}]}", 0)
-    press(mut s, .Type(.Text))
+    press(mut s, .Type(.Text { device: A }))
     press(mut s, .Draft("hola"))
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(B, true, true)},${device_json(A, true, true)}]}", 0)
     press(mut s, .Submit)
@@ -42,7 +42,7 @@ test "lo que se escribe va al equipo que se estaba mirando aunque se una otro" {
 test "si el equipo se va, lo escrito no pasa a otro" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)},${device_json(B, true, true)}]}", 0)
-    press(mut s, .Type(.Text))
+    press(mut s, .Type(.Text { device: A }))
     press(mut s, .Draft("hola"))
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(B, true, true)}]}", 0)
     s.let_go()
@@ -58,7 +58,7 @@ test "una respuesta sale con el número de respuesta, no con el de la notificaci
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
     let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"aviso-1\",\"appName\":\"x\",\"title\":\"t\",\"text\":\"m\",\"requestReplyId\":\"resp-9\"}}}", 0)
-    press(mut s, .Type(.Reply { notice: "aviso-1", to: "resp-9" }))
+    press(mut s, .Type(.Reply { device: A, notice: "aviso-1", to: "resp-9" }))
     press(mut s, .Draft("voy"))
     press(mut s, .Submit)
     assert s.orders.len() == 1 && s.typing is .None
@@ -66,11 +66,43 @@ test "una respuesta sale con el número de respuesta, no con el de la notificaci
     assert line.contains("\"requestReplyId\":\"resp-9\"") && !line.contains("aviso-1")
 }
 
+test "PE-2: responder en un equipo no se lleva lo que se escribía para otro" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(B, true, true)},${device_json(A, true, true)}]}", 0)
+    let _ = hear(mut s, notice_json("Ana", ",\"requestReplyId\":\"r1\""), 0)
+    press(mut s, .Type(.Text { device: B }))
+    press(mut s, .Draft("para B"))
+    // Un aviso que ya no se puede responder, o de un equipo que no está, no toca nada. Ni con el mismo nombre en otro.
+    for (id, notice) in [(A, "ya-no-esta"), (B, "aviso-1"), ("c", "aviso-1")] {
+        s.take(.Reply { id: id.clone(), notice: notice.clone() })
+        assert s.typing == .Text { device: B } && s.draft == "para B" && !s.toast.is_empty()
+    }
+    s.take(.Reply { id: A, notice: "aviso-1" })
+    assert s.picked == A && s.draft.is_empty()
+    press(mut s, .Draft("para Ana"))
+    press(mut s, .Submit)
+    assert s.orders.len() == 1
+    let line = std.text.from_utf8_lossy(s.orders[0].line)
+    assert line.contains(A) && line.contains("\"requestReplyId\":\"r1\"")
+}
+
+test "PE-2: mirar otro equipo cierra lo que se escribía" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)},${device_json(B, true, true)}]}", 0)
+    let open: Vec<Typing> = [.Text { device: A }, .Unpair { device: A }]
+    for what in open {
+        press(mut s, .Type(what.clone()))
+        press(mut s, .Draft("para A"))
+        press(mut s, .Pick(B))
+        assert s.typing is .None && s.draft.is_empty()
+    }
+}
+
 test "PE-2: lo escrito para un aviso no sale hacia el que ocupó su lugar" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
     let _ = hear(mut s, notice_json("Ana", ",\"requestReplyId\":\"r1\""), 0)
-    press(mut s, .Type(.Reply { notice: "aviso-1", to: "r1" }))
+    press(mut s, .Type(.Reply { device: A, notice: "aviso-1", to: "r1" }))
     press(mut s, .Draft("te quiero"))
     // La misma conversación sigue: el borrador queda.
     let _ = hear(mut s, notice_json("Ana", ",\"requestReplyId\":\"r1\""), 0)

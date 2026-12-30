@@ -20,10 +20,15 @@ fn Prefs.encode(p: Prefs) -> str {
     "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\"}\n"
 }
 
-/// Lo único que se escribe a la vez. Abrir uno cierra el otro. `to`: el número de respuesta que tenía el aviso al
-/// empezar a escribir; si después cambia, puede ser de otra conversación.
+/// Lo único que se escribe a la vez. Abrir uno cierra el otro. Lo que es para un equipo lo lleva adentro: así no
+/// depende de cuál se esté mirando al enviar. `to`: el número de respuesta que tenía el aviso al empezar a
+/// escribir; si después cambia, puede ser de otra conversación.
 @derive(Eq, Show)
-enum Typing { None, Text, Address, Reply { notice: str, to: str }, Seed, Unpair }
+enum Typing { None, Text { device: str }, Address, Reply { device: str, notice: str, to: str }, Seed, Unpair { device: str } }
+
+fn Typing.device(t: Typing) -> Option<str> {
+    match t { .Text { device } | .Reply { device, .. } | .Unpair { device } => .Some(device.clone()), .None | .Address | .Seed => .None }
+}
 
 @derive(Copy, Eq, Show)
 enum Page { Device, Settings }
@@ -118,21 +123,23 @@ fn State.device(s: State) -> Option<aesy.model.Device> {
     if s.model.devices.is_empty() { .None } else { .Some(s.model.devices[0].clone()) }
 }
 
-/// Se fue el equipo que se estaba mirando: lo que quedó a medio escribir o confirmar era para él, no para el que sigue.
+/// Lo que quedó a medio escribir o confirmar se cierra si su equipo ya no es el que se mira, o si su aviso es otro.
 fn State.let_go(mut s: State) {
-    if s.typing.clone() is .Reply { notice, to } && s.device() is .Some(d) && d.notices.any({ n => n.id == notice && n.reply_id != .Some(to.clone()) }) {
+    if !s.picked.is_empty() && s.model.at(s.picked) is .None { s.picked = "" }
+    if s.typing.device() is .Some(id) && !(s.device() is .Some(d) && d.id == id) { s.write_in(.None) }
+    if s.typing.clone() is .Reply { device, notice, to } && s.notice(device, notice) is .Some(n) && n.reply_id != .Some(to) {
         s.write_in(.None)
         s.say(s.t("Ese aviso cambió: lo que escribiste no se mandó.", "That notification changed: what you wrote was not sent."))
     }
-    if s.picked.is_empty() || s.model.at(s.picked) is .Some(_) { return }
-    s.picked = ""
-    if s.typing is .Text || s.typing is .Reply { .. } || s.typing is .Unpair { s.write_in(.None) }
 }
 
-fn State.reply_of(s: State, notice: str) -> Option<str> {
-    for n in s.device()?.notices { if n.id == notice { return n.reply_id.clone() } }
+fn State.notice(s: State, device: str, id: str) -> Option<aesy.core.Notice> {
+    let i = s.model.at(device)?
+    for n in s.model.devices[i].notices { if n.id == id { return .Some(n.clone()) } }
     .None
 }
+
+fn State.name_of(s: State, id: str) -> str { if s.model.at(id) is .Some(i) { s.model.devices[i].name.clone() } else { s.t("ese equipo", "that device") } }
 
 /// Quien lo borra es `shell`, así ningún cartel queda pegado venga de donde venga.
 fn State.say(mut s: State, text: str) {
@@ -144,7 +151,7 @@ fn State.refused(mut s: State, why: str) { s.say(aesy.core.reason(why, s.prefs.s
 
 fn State.take(mut s: State, news: aesy.model.News) {
     match news {
-        .Blocked { feature, .. } => s.toast = s.t("Se bloqueó un pedido de ${aesy.model.feature_name(s.prefs.spanish, feature)}: está apagado para ese equipo.", "Blocked a ${aesy.model.feature_name(s.prefs.spanish, feature)} request: it is off for that device.")
+        .Blocked { id, feature } => s.toast = s.t("Se bloqueó un pedido de ${aesy.model.feature_name(s.prefs.spanish, feature)}: está apagado para ${s.name_of(id)}.", "Blocked a ${aesy.model.feature_name(s.prefs.spanish, feature)} request: it is off for ${s.name_of(id)}.")
         .Pairing { how, .. } => s.toast = match how {
             "paired" => s.t("Emparejados.", "Paired."),
             "expired" => s.t("Se venció el pedido para emparejar.", "The pairing request expired."),
@@ -153,9 +160,12 @@ fn State.take(mut s: State, news: aesy.model.News) {
             _ => s.t("No se emparejaron.", "Not paired."),
         }
         .Reply { id, notice } => {
-            s.picked = id.clone()
-            s.page = .Device
-            if s.reply_of(notice) is .Some(to) { s.write_in(.Reply { notice: notice.clone(), to }) }
+            // El aviso del escritorio puede ser viejo. Si ya no se puede responder, lo que se estaba haciendo sigue igual.
+            if s.notice(id, notice) is .Some(n) && n.reply_id is .Some(to) {
+                s.picked = id.clone()
+                s.page = .Device
+                s.write_in(.Reply { device: id.clone(), notice: notice.clone(), to: to.clone() })
+            } else { s.say(s.t("Ese aviso ya no acepta respuestas.", "That notification no longer takes replies.")) }
             return
         }
         // La ventana sigue los archivos de la PC, no lo que diga un teléfono. Y qué suena lo pregunta el daemon.
@@ -173,7 +183,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Palette => s.palette_ready = true
         .Dropped => s.drop_ready = true
         .Window { focused } => s.focused = focused
-        .Pick(id) => { s.picked = id; s.page = .Device; s.typing = .None; s.toast = "" }
+        .Pick(id) => { s.picked = move id; s.page = .Device; s.let_go() }
         .Open(page) => { s.page = page; s.typing = .None }
         .Pair(id) => s.orders.push(order_for("pair", id))
         .Confirm { id, code } => s.orders.push(order("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) }))
@@ -187,8 +197,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Cancel(no) => s.orders.push(order("cancel", { mut o => o.field_u64("transfer", no) }))
         .Clear => s.model.transfers.retain { t => t.progress is .Active }
         .Type(what) => {
-            // Fija el equipo: si mientras escribís se une otro, el texto no puede cambiar de destino.
-            if s.device() is .Some(d) { s.picked = d.id.clone() }
+            // Fija el equipo: si mientras escribís se une otro, la ventana no salta.
+            if what.device() is .Some(id) { s.picked = id }
             s.write_in(what)
             cmds.focus(field_of(what))
         }
@@ -211,11 +221,11 @@ priv fn State.write_in(mut s: State, what: Typing) { s.typing = what.clone(); s.
 /// Dónde dibuja `view` cada campo de texto, para darle el foco al abrirlo.
 fn field_of(what: Typing) -> ui.Id {
     let path: Vec<str> = match what {
-        .Text => ["compose", "form", "text"],
+        .Text { .. } => ["compose", "form", "text"],
         .Address => ["address", "form", "ip"],
         .Reply { notice, .. } => ["notices", "n$notice", "reply", "text"],
         .Seed => ["colours", "form", "rgb"],
-        .None | .Unpair => return ui.Id.none(),
+        .None | .Unpair { .. } => return ui.Id.none(),
     }
     let id = ui.Id.root()
     for step in ["root", "page", "panel", "scroll", "center", "body"] { id = id.child(step) }
@@ -228,13 +238,12 @@ priv fn State.submit(mut s: State) {
     let typing = s.typing.clone()
     if text.is_empty() { return }
     match typing {
-        .Text => {
-            let d = s.device() ?? return
+        .Text { device } => {
             let message: aesy.core.Message = if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }
-            s.orders.push(send(d.id, message))
+            s.orders.push(send(device, message))
         }
         // El teléfono la reconoce por su número de respuesta, no por el del aviso.
-        .Reply { to, .. } => s.orders.push(send((s.device() ?? return).id, .NoticeReply { id: to.clone(), text: text.clone() }))
+        .Reply { device, to, .. } => s.orders.push(send(device, .NoticeReply { id: to.clone(), text: text.clone() }))
         .Address => s.orders.push(order("connect", { mut o => o.field_str("host", text) }))
         .Seed => {
             let source = aesy.theme.Source.parse("{\"source\":\"seed\",\"rgb\":\"${text.replace("#", "").lower()}\",\"dark\":${s.seed_dark}}") ?? {

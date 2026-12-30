@@ -265,3 +265,320 @@ ambas rutas XDG abrió el binario de prueba correcto.
 Aparte, probando en el emulador: abrir la app desde el aviso de emparejar hacía que los equipos se reconectaran y
 el pedido se perdía. Ahora pasa a la conexión nueva, que tiene que usar el mismo certificado (`core/src/core.blood`,
 `introduce`).
+
+### Comprobación (Astra)
+
+Revisé `e74f758..603ec11` sin `docs/`. **Cerradas 7 de 12**. Siguen abiertas una alta, dos medias y
+dos bajas. Encontré además **una alta, cinco medias y tres bajas**. Cuento como abierta una falla si
+todavía reproduje el efecto por otra variante del mismo camino. Las rutas Kotlin parten de
+`mobile/modules/aesy/android/src/main/java/dev/aesy/`.
+
+#### Las doce anteriores
+
+| Falla | Resultado y prueba |
+|---|---|
+| Alta · respuesta a otro aviso (PE-2) | **Abierta.** En Blood, cancelar y reponer con R2 o quitar la respuesta borra el borrador, avisa y produce cero órdenes. En JVM cambió el número al variar el título sin otros identificadores. Persisten coincidencias entre conversaciones distintas, detalladas abajo. |
+| Media · excepción en la cola (LI-5) | **Cerrada.** Inyecté `packet`, `blocked` y `devices`. Al lanzar desde `onPacket` se informó `packet`, salieron los dos eventos siguientes en la misma tanda y quedó vacía la cola. También pasó la prueba que falla al avisar del emparejamiento. |
+| Media · escrituras reentrantes (LI-1) | **Abierta.** Con la política nueva, tres solicitudes al mismo instante para 20 avisos dieron un máximo de 20 escrituras en vez de 60. Una única sincronización de 200 superó los 4 MiB antes de llegar al transporte. |
+| Media · confirmación vencida (PA-2) | **Cerrada para el pedido pendiente.** Adelanté 31 s el reloj del receptor JVM sin ejecutar el temporizador. Recibí `refused` y ambos quedaron sin emparejar. En Blood, a los 25 s entrantes y 30 s salientes, confirmar dio falso y emitió el rechazo. Una aceptación sin marca a los 30 s tampoco emparejó. Abajo distingo la repetición del pedido y el tiempo de espera del llamador. |
+| Media · un pedido silencia a otro (PA-3) | **Cerrada.** A a los 0 s y B al segundo dieron sonido en la política, repetir B a los 3 s dio silencio. Pasó el límite de tres y su renovación al minuto. Verifiqué la selección de los nuevos y el contador en `AesyService.kt:528-552`. |
+| Media · pedidos de música (LI-1, LI-5) | **Cerrada.** En Blood Native, diez listas iguales de 80 nombres dejaron 32 llamadas a `requestNowPlaying` en total, antes eran 320. Tras indicar que uno estaba detenido, otra lista agregó cero. El daemon también recorre solo el resultado de `list_players`. |
+| Media · archivos ajenos | **Abierta.** La primera instalación rechazó los testigos y quitar sin lista los conservó. Después de instalar correctamente, reemplacé el lanzador y el ícono por otros archivos. `--quitar` borró los dos. También comprobé el caso de instalación incompleta. |
+| Media · texto sin conexión (PE-2) | **Cerrada.** Con A desconectada y B en línea, Enviar mantuvo el texto, avisó y dejó cero pedidos. Al volver A se pudo enviar y abrir el touchpad cerró la barra. El caso sin emparejamiento se informa aparte. |
+| Baja · copia descartada (EN-3) | **Abierta.** Pasaron vacío, copia sensible y recopia tras un cambio remoto. Al anteponer una recepción remota a los 50 ms, volvió a fallar la secuencia local de 100, 200 y 300 ms. |
+| Baja · acción filtrada (PE-2) | **Cerrada.** Con dos acciones homónimas de prueba, primero la que pide texto, los predicados de `NotificationPlugin.kt:55,137-143` ofrecieron y eligieron la segunda. |
+| Baja · cartel anterior (PE-1) | **Abierta.** `Toast` y `Pick(B)` lo limpiaron. Con el evento `reply` para B cambiaron el equipo y la página y se conservó el cartel de A. Véase la falla alta nueva. |
+| Baja · ruta con `%f` | **Cerrada.** Con espacios y `%f` en HOME y rutas XDG, `desktop-file-validate` pasó y `gio launch` ejecutó el binario testigo en la ruta literal. Verifiqué ambos `%%f` de `ReadWritePaths` en el archivo generado. |
+
+#### Cómo se reproducen las que siguen abiertas
+
+- **Alta · dos conversaciones reciben el mismo número.** `NotificationPlugin.kt:35,57,60,85-88,139-152`
+  y `NotificationPolicy.kt:77-81,95-101,139-141` (PE-2). Publiqué, marqué como enviado y actualicé la
+  misma clave sin cancelación. Probé dos contactos homónimos sin acceso directo ni grupo, un acceso
+  directo X que pasa a un grupo llamado X y dos títulos distintos con grupo vacío. En los tres casos
+  la política mantuvo R1 y resolvió R1 a la misma clave. Se compara solo el texto elegido, sin
+  distinguir de dónde salió. Si la app cambia el destinatario de la acción, ambas consultas siguen
+  autorizando la acción actual. Comprobé el enrutamiento en JVM, sin enviar respuestas reales.
+- **Media · una tanda todavía supera el presupuesto del transporte.** `NotificationPolicy.kt:116-127`,
+  `NotificationPlugin.kt:78-79,121-123`, `Engine.kt:178-190,288-300,338-342` y `Transport.kt:30,73-82`
+  (LI-1). En dos motores JVM por loopback, desde un manejador reentrante recorrí una sola llamada a
+  `sync` y usé la conversión a paquete del plugin. Con 200 avisos sintéticos de 4096 comillas y ocho
+  acciones de 1024 caracteres cada uno conté **200 escrituras y 4.956.890 bytes** al decodificar los
+  datos de `pending` antes de salir del manejador. Los 4.194.304 bytes se comprueban después en
+  `enqueue`. No medí agotamiento de memoria ni crecimiento ilimitado.
+- **Media · la lista atribuye archivos por ruta.** `instalar.sh:8-15,19-23,29-33`. Además de borrar
+  reemplazos, registró siete rutas antes de fallar por falta de `build/aesy-ventana`. Creé el lanzador
+  y el ícono después del fallo, cuando todavía no existían. Quitar borró ambos aunque el instalador
+  nunca había llegado a escribirlos.
+- **Baja · se confunde un vaciado con el eco de una copia anterior.** `ClipboardPolicy.kt:35-41,44-56,63-73`
+  (EN-3). Recibir X a los 50 ms, copiar Y a los 100, vaciar a los 200 y recibir Y con marca 300 dio
+  `Ignore`. Sin el primer paso dio `Apply`. Al copiar Y queda pendiente la supresión de X y el primer
+  nulo la consume sin borrar `shared`. No observé que saliera texto marcado sensible.
+
+#### Hallazgos nuevos confirmados
+
+**Alta · Responder en B puede llevarse el borrador de A (PE-2).**
+`desktop/src/state.blood:122-134,155-159,226-237`, `desktop/src/view.blood:217-221,414-418` y
+`desktop/src/main.blood:109-111`. El aviso de B todavía puede ofrecer Responder en el escritorio si
+una actualización silenciosa le quitó esa posibilidad en el modelo. El daemon omite mostrar esa
+actualización y la acción anterior publica `reply` con el ID y la clave del aviso
+(`daemon/src/notes.blood:70-73,95-98,187`). La ventana ejecuta `let_go` antes de `take`. Este último
+selecciona B y, si no encuentra número, conserva lo que A tenía abierto, incluido el cartel.
+
+Con dos equipos conectados y autorizados, escribí en Texto para A, apliqué el evento para un aviso
+ausente de B y pulsé Enviar. La única orden llevaba B y el texto de A. Repetí con una respuesta R1
+para A y un aviso de igual clave sin respuesta en B. La orden llevaba B, R1 y el borrador de A.
+Hace falta pulsar Enviar. Aunque B descarte R1, el contenido ya se dirige a B. Probé el estado y la
+orden de la ventana, sin ejecutar el servicio de notificaciones del escritorio.
+
+**Media · el orden del cierre puede dejar un solo certificado guardado (PA-1, PA-2).**
+`core/src/core.blood:251-267,350-367,450-458,554-563,631-644`. Usé dos nodos de `core/src/net_tests.blood`.
+La PC pidió, el teléfono confirmó y la PC recibió la aceptación sin confirmar todavía. A los 6 s el
+teléfono procesó primero la identidad nueva. Entregué a la PC el cierre viejo antes que la identidad
+nueva. `forget` descartó el pedido que `introduce` necesitaba trasladar. A los 120 s, tras `tick`, solo
+el teléfono había guardado el emparejamiento, sin paquetes pendientes ni próximo temporizador en
+ninguna punta. Probé el motor aislado. El tráfico posterior de los plugins podría provocar un rechazo.
+
+También confirmé primero en la PC y dejé en vuelo la aceptación del teléfono en el enlace anterior.
+Al sustituirlo en ambas puntas se perdió la aceptación. Quedaron distintos hasta que a los 30 s la PC
+envió el rechazo y ambos quedaron sin emparejar. En una llamada cruzada ganó el enlace del ID mayor.
+Cuando ganó el nuevo, adelantar el cierre viejo hizo perder el pedido en una punta. Entregando antes
+las dos identidades se emparejaron ambos. Si ganó el viejo, conservó el pedido y ambos terminaron bien.
+
+**Media · repetir la misma marca al vencer habilita el código anterior (PA-2, PA-3).**
+`core/src/core.blood:445-449,460-472,489-505,548-562`. En el simulador repetí el paquete entrante
+original con idéntica marca. A los 24.999 ms quedaba 1 ms. A los 25.000 y 50.000 ms volvió a haber
+25.000 ms y el código fue el mismo. A los 51.000 ms se aceptó la confirmación con el código inicial.
+Se termina el pedido y en el mismo paso se vuelve a admitir la marca dentro de la tolerancia de reloj.
+Esto requiere al mismo interlocutor y una confirmación local. La reconexión por sí sola conservó el
+vencimiento y otro certificado no heredó el pedido. Una aceptación a los 29.999 ms dio los 30 s
+adicionales previstos y reconectar no los renovó.
+
+**Media · UDP puede dejar sin turno a una reconexión conocida (LI-1, LI-3).**
+`Engine.kt:58-59,84-95,116-123`. Frené el ejecutor con un certificado ya guardado. Le pasé 64
+datagramas de un byte desde una misma dirección, antes de la validación del motor. El siguiente
+socket TCP local recibió fin de archivo antes del saludo y el anuncio válido del equipo conocido
+no entró en la cola. Tras liberar el ejecutor recuperé los 64 permisos y el mismo anuncio llegó a TLS.
+Comprobé el rechazo durante la saturación, sin medir cuánto podría durar en una red real.
+
+**Media · una orden iniciada puede ejecutarse después de devolver `timeout`.**
+`Engine.kt:144-175,273-279`. La orden aún en cola sí se canceló. En otra prueba detuve el hilo en
+`acquireWorkLock`, después de consultar `abandoned` y antes de llamar al núcleo. Pedí `reject` para
+un equipo emparejado. A los 100 ms recibí `timeout` con el equipo todavía emparejado. Solté la barrera
+y se desemparejó. La prueba fuerza esa pausa, sin estimar su frecuencia en Android.
+
+**Media · el archivo de la lista puede sobrescribir otro archivo.**
+`instalar.sh:10-15,19-23,28-29`. Puse un enlace simbólico en `$XDG_DATA_HOME/aesy/instalado` hacia
+un testigo en el HOME descartable. El control de colisiones excluye la propia lista y la redirección
+siguió el enlace. El testigo quedó reemplazado por las siete rutas. Hace falta que el enlace ya exista.
+
+**Baja · volver a pedir localmente queda bloqueado hasta limpiar el pedido (PA-2).**
+`core/src/core.blood:482-486,536-540,617-620`. Sin `tick`, al vencer tanto un pedido entrante como
+uno saliente, `next_tick` dio cero pero `pair` devolvió falso sin acciones. Tras expirar con `confirm`,
+`pair` funcionó 1 ms después. Un pedido remoto con marca nueva sí se admitió al vencer.
+
+**Baja · la barra pierde el texto si el equipo sigue en línea pero se desempareja (PE-2).**
+`mobile/src/state.blood:285-293,426-430,444-446` y `core/src/core.blood:591-595`. En Blood Native
+pasé de A emparejada a A desconectada y luego a A en línea sin emparejar, con B disponible. El primer
+Enviar conservó el borrador. El segundo lo vació y dejó una orden que el motor rechaza por falta de
+emparejamiento. No comprobé un envío a B.
+
+**Baja · una comilla en HOME invalida el lanzador.** `instalar.sh:36-38`. Con un HOME terminado en
+`Casa"dos`, `desktop-file-validate` informó una comilla sin cerrar en `Exec` y `gio launch` no abrió
+el testigo. No probé la interpretación de esa ruta por systemd.
+
+#### Límites y riesgos sin confirmar
+
+- En JVM simulé una pausa entre `policy.posted` y `active[key] = sbn` (`NotificationPlugin.kt:39-63,78-88`).
+  Con accesos directos distintos, `sync` ya devolvía R2 y ambas consultas de R2 pasaban mientras el
+  mapa aún contenía el aviso de R1. No comprobé que una respuesta complete el viaje en esa ventana
+  en Android. No la cuento como otra falla confirmada.
+- En `Transport.kt:165-176` y `Engine.kt:228-234`, la tarea devuelve el permiso antes de procesar la
+  lectura. Con 200 paquetes y 1000 anuncios medí 69 tareas en cola, recibí los 200 paquetes y recuperé
+  los cuatro permisos de lectura. No encontré una pérdida permanente con el ejecutor activo.
+  `AesyService.kt:159-172` quita solo el temporizador. No probé un `Handler` que rechace trabajo al cerrar.
+- En una copia temporal con Blood 0.0.26 y Clang 22 pasaron las suites originales de `core` (64),
+  `model` (3), `desktop` (11), `daemon` (5) y la app (12 con `bash compartir.sh && npx blood-native test`).
+  Pasaron `test.sh` y `test-touchpad.sh` con entrada cerrada, incluidas 20.000 secuencias de gestos.
+  Los casos adicionales quedaron fuera del repositorio. Usé datos sintéticos, loopback, HOME y XDG
+  descartables, binarios testigo y sustitutos de `systemctl` y `xdg-user-dir`. No usé teléfono, emulador
+  ni servicios del usuario. No medí sonido, teclado físico ni entrega a una app real.
+
+### Qué se hizo con la comprobación
+
+| Falla | Resultado |
+|---|---|
+| Alta: dos conversaciones con el mismo número | Corregida: la conversación guarda de dónde salió (acceso directo, grupo o título), y sin acceso directo también tiene que ser igual el `PendingIntent` de la respuesta. La política y el aviso activo cambian juntos, así que tampoco queda la carrera. |
+| Alta: el borrador de A sale hacia B | Corregida: cambiar de equipo pasa siempre por `turn_to`, que cierra lo escrito y lo dicho. |
+| Media: una tanda pasa los 4 MiB | Corregida: se mandan los avisos más nuevos que entren en 512 Ki caracteres. |
+| Media: el instalador atribuye por ruta | Corregida: guarda la suma de cada archivo y la anota al ponerlo. |
+| Media: un solo certificado guardado | Corregida en `core/`: al cerrarse la conexión vieja, el pedido pasa a la nueva si ya mostró el mismo certificado. Prueba con 400 órdenes de llegada al azar. Una aceptación perdida **en vuelo** por la conexión vieja sigue terminando en los dos sin emparejar a los 30 s: es seguro, y hay que pedir de nuevo. |
+| Media: repetir la marca | Corregida: una marca que ya se usó en esa conexión se rechaza. |
+| Media: UDP deja afuera a TCP | Corregida: turnos separados, y uno cada medio segundo por dirección antes de la cola. |
+| Media: orden después de `timeout` | Corregida: la toma uno solo, el motor o quien espera. Si ya empezó, se espera el resultado real. |
+| Media: la lista sigue un enlace | Corregida: si es un enlace, no sigue. |
+| Baja: vaciado tomado por eco | Corregida. |
+| Baja: pedir de nuevo sin `tick` | Corregida. |
+| Baja: barra con el equipo desemparejado | Corregida. |
+| Baja: comilla en HOME | Se niega a instalar y dice por qué. |
+
+### Segunda comprobación (Astra)
+
+Revisé `603ec11..350c82d` sin `docs/`. **Cerradas 7 de 14**. Cuento las 13 filas de la tabla anterior
+y el cartel, que se había informado por separado. Siguen abiertas **una alta, cuatro medias y dos
+bajas** por variantes que reproduje. Encontré además **una alta, dos medias y cuatro bajas**. Las
+rutas Kotlin parten de `mobile/modules/aesy/android/src/main/java/dev/aesy/`.
+
+#### Resultado de cada arreglo
+
+| Falla | Resultado y prueba |
+|---|---|
+| Alta · dos conversaciones con el mismo número (PE-2) | **Abierta si se reutiliza la operación de respuesta.** Cambió el número en los tres casos anteriores con operaciones distintas para los homónimos, al pasar de acceso directo X a grupo X y al cambiar el título con grupo vacío. Con título y operación iguales pude resolver el número anterior al segundo destinatario simulado. |
+| Alta · Responder en B se lleva el borrador de A (PE-2) | **Cerrada para el borrador que ya estaba abierto.** Probé Texto y respuesta R1, con aviso ausente o sin respuesta en B. `turn_to` vació el campo y Enviar produjo cero órdenes. También pasaron cancelación y reposición con R2. Abajo hay otro camino, que empieza con B ausente antes de escribir. |
+| Media · tanda de más de 4 MiB (LI-1) | **Abierta.** El caso de las comillas bajó a 40 escrituras y 991.400 bytes. Con texto que se expande al codificar medí 113 y 5.573.712 bytes. |
+| Media · el instalador atribuye por ruta | **Cerrada para archivos que nunca instaló.** Rechazó los testigos previos y conservó los reemplazos del lanzador y el ícono. Sin `build/aesy-ventana` anotó solo dos sumas y conservó ambos archivos creados después. Las sumas de versiones anteriores tienen otro problema. |
+| Media · solo un lado guarda el certificado (PA-1, PA-2) | **Abierta con dos reconexiones superpuestas.** Con una, pasaron los dos órdenes de cierre, las llamadas cruzadas y las 400 combinaciones de la suite. Al perderse la aceptación en vuelo los dos quedaron sin emparejar a los 30 s, como se documentó. |
+| Media · repetir la marca vencida (PA-2, PA-3) | **Abierta al reconectar.** Sin cambiar de conexión quedaba 1 ms a los 24.999 ms y el pedido no revivió a los 25.000 ni 50.000. Tras reemplazar la conexión volvió el código original. |
+| Media · UDP deja afuera a TCP (LI-1, LI-3) | **Cerrada en la cola del motor.** Con el ejecutor detenido, 64 anuncios del mismo origen usaron un turno. Entraron un TCP y el anuncio válido de otra dirección, se recuperaron los 32 permisos de cada clase y el equipo conocido llegó a TLS. Con 1.000 anuncios y 200 pings medí 37 tareas en cola antes del TCP y llegaron los 200 pings. |
+| Media · orden después de `timeout` | **Cerrada en las dos carreras probadas.** En cola, `reject` devolvió `timeout` y no se ejecutó. Si el motor ya lo había tomado, devolvió el resultado real. El tiempo de espera de este segundo caso se detalla abajo. |
+| Media · la lista modifica un archivo ajeno | **Abierta.** Instalar y quitar rechazaron el enlace simbólico sin tocar el destino. Un archivo común en el lugar de la lista o un enlace duro todavía se modifica. |
+| Baja · vaciado tomado por eco (EN-3) | **Abierta si la primera lectura automática es nula.** El caso X, Y, vacío, Y de 50/100/200/300 ms dio `Apply`. Sin la copia intermedia distinta, la política aún descarta la actualización. |
+| Baja · volver a pedir sin `tick` (PA-2) | **Cerrada.** Al vencer el entrante a los 25 s o el saliente a los 30 s, `pair` devolvió verdadero en ese mismo paso. Vi rechazo del anterior y pedido nuevo. |
+| Baja · barra del equipo desemparejado (PE-2) | **Cerrada.** Con B disponible, desconecté A y después la mostré en línea sin emparejar. Ambos intentos conservaron el texto y dejaron cero órdenes. Al volver emparejada se pudo enviar. |
+| Baja · comilla en HOME | **Cerrada.** Rechazó comilla doble, dólar, barra invertida y acento grave antes de crear la lista. Con espacios y `%f`, validé las siete sumas, el lanzador y la ruta literal ejecutada con `gio launch`. |
+| Baja · cartel anterior (PE-1) | **Abierta al desaparecer el equipo.** `Pick` y `reply` ya lo limpian. Al quitar A de la lista, `let_go` borró su borrador y dejó el cartel de A sobre B. |
+
+#### Variantes que mantienen abiertas las anteriores
+
+- **Alta · misma operación, distinto destinatario.** En `NotificationPlugin.kt:40-65,84-88,141-145,150-163`
+  y `NotificationPolicy.kt:77-81,95-101,144-146`, sin acceso directo, la igualdad del título y del
+  `PendingIntent` alcanza. Android permite al creador [actualizar los extras de la misma operación](https://developer.android.com/reference/android/app/PendingIntent#FLAG_UPDATE_CURRENT).
+  En JVM ejecuté `conversation` con sustitutos de los tipos Android y la política real. Al actualizar
+  la misma clave y operación de destinatario 1 a 2, se generó un solo número. Consultarlo en el mapa
+  activo dio 2. El riesgo requiere que la app distinga a los homónimos por datos que puede cambiar
+  sin cambiar la operación. No verifiqué una app que lo haga ni envié una respuesta real.
+- **Media · el texto viaja dos veces.** `NotificationPolicy.kt:118-127` cuenta el texto y el
+  `ticker` de entrada. `core/src/codec.blood:349-359` vuelve a poner el texto en el `ticker` de salida.
+  En dos motores JVM por loopback usé una sola sincronización de 200 avisos sintéticos con 4.096
+  caracteres U+0001 en el texto, título de un carácter, sin acciones y con `ticker` vacío.
+  Sumé los bytes decodificados de las escrituras en `pending` dentro del manejador, antes de
+  `Engine.kt:302-315,352-355`. Superaron los 4.194.304 de `Transport.kt:30,73-82`. El caso necesita
+  datos extremos. No medí una desconexión ni agotamiento de memoria.
+- **Media · la primera conexión en `Inner` puede no ser la que abre.** En `core/src/core.blood:258-274,362-378`,
+  la PC pidió, el teléfono confirmó y la PC recibió la aceptación. A los 6 s dejé otra conexión con
+  TLS terminado y la identidad pendiente. A los 7 s completé una segunda reconexión al mismo equipo.
+  Al sustituir la original, el pedido pasó al primer saludo y desapareció de la vista sin `Lost`.
+  Al vencer ese saludo a los 11 s sí salió `Lost`. A los 120 s solo el teléfono había guardado el
+  certificado, con el último enlace abierto, sin mensajes ni temporizadores. Lo reproduje con dos
+  nodos del simulador, sin tráfico de plugins. Con otro certificado en el primer saludo no hubo
+  traspaso a ese enlace. El correcto mantuvo código y plazo.
+- **Media · la marca se pierde al terminar el pedido.** `core/src/core.blood:115-116,258-274,476-480`.
+  Dejé vencer el pedido a los 25 s, entregué el rechazo y reemplacé el enlace a los 26 s con el mismo
+  certificado. Al estar en `Idle`, no se copia `stamp`. Repetí la marca original a los 26.001 ms.
+  El simulador volvió a mostrar el mismo código con 25.000 ms y lo aceptó al confirmar localmente.
+  Una aceptación a los 29.999 ms seguida de una reconexión normal conservó los 30 s adicionales sin renovarlos.
+- **Media · la lista misma queda sin comprobar.** `instalar.sh:11-17,21-26`. Un archivo ajeno de una
+  línea en `$XDG_DATA_HOME/aesy/instalado` terminó con ocho. Con un enlace duro también creció el
+  testigo. En otro HOME, `--quitar` sin instalación previa borró el archivo común que estaba ahí.
+- **Baja · primer nulo.** `ClipboardPolicy.kt:30-49,63-75`. Recibí X a los 50 ms, leí vacío a los
+  200 y recibí X con marca 300. Dio `Ignore`, también al intercalar un envío manual de X a los 100.
+  El nulo consume la supresión y conserva `shared`. Confirmado en la política. No comprobé si
+  Android entrega primero ese vaciado sin haber avisado de la escritura de X. No salió contenido sensible.
+- **Baja · selección automática.** `desktop/src/state.blood:113-129,210-215`. Tras `Pick(A)`, Texto y
+  un cartel de permiso, apliqué una lista con solo B antes de que se ocultara el cartel. El texto
+  «este equipo» de `desktop/src/view.blood:258` quedó sobre B. No cambió ningún permiso.
+
+#### Hallazgos nuevos confirmados sin pausar un hilo
+
+**Alta · Responder para un equipo ausente puede abrir la respuesta de otro (PE-2).**
+En `desktop/src/state.blood:113-118,132-134,155-158,210-215,245`, `turn_to` guarda B aunque no esté y
+`reply_of` busca en el equipo que muestra la ventana por defecto. Con solo A y su aviso K/R1, apliqué
+`reply(B,K)`, escribí y pulsé Enviar. La única orden fue para **A con R1**. La ventana muestra A.
+También hice reaparecer B mientras escribía. Si B presenta la misma clave y el mismo número, el
+borrador sigue abierto y la orden va a B. Para esta segunda variante forcé la igualdad de los números,
+que Aesy genera como UUID. Con otro número se descarta el borrador.
+
+Confirmé el estado y las órdenes de la ventana. Una vía posible para el evento atrasado es que el aviso
+de B salga del historial de 100 al llegar otros 100 silenciosos, siga en el escritorio y luego B se
+desempareje y desaparezca. `daemon/src/remote.blood:33-40,90-95` retira al desconectar solo los que
+recuerda y `daemon/src/notes.blood:69-73,186-188` permite Responder desde el aviso anterior. No
+reproduje esa cadena en un servidor de notificaciones real.
+
+**Media · se admiten dos pedidos para el mismo equipo (PA-3).**
+`core/src/core.blood:266-274,371-378,544-552`. En el caso de los dos saludos, con el pedido entrante
+oculto en el primero, pedí localmente a los 7.002 ms. `pair` devolvió verdadero. Conté dos enlaces
+del mismo ID y certificado con pedidos distintos, uno entrante y otro saliente. Al vencer el primer
+saludo recibí `Lost` para ese ID mientras el segundo pedido seguía vigente. No observé que se copiara
+un pedido a dos certificados.
+
+**Media · el reloj pide volver inmediatamente sin poder vencer el pedido (PA-2).**
+`core/src/core.blood:625-629,647-658`. A los 24 s cerré el enlace con un pedido que vencía a los 25 s.
+El nuevo, ya en `Inner`, esperaba la identidad hasta los 29 s. En 4.000 pasos de 1 ms, `tick` no emitió
+acciones y `next_tick` devolvió cero en todos. A los 29 s se cerró y cesó la repetición. Eso deja al
+daemon sin espera y a Android reprogramando de inmediato (`daemon/src/daemon.blood:237-241,281-287`,
+`Engine.kt:303-307`). Medí las decisiones del núcleo, no el uso de CPU.
+
+**Baja · la sincronización puede omitir el aviso más reciente.** `NotificationPolicy.kt:62-63,95-101,118-127`.
+Publiqué 120 avisos de 4.096 caracteres y actualicé el primero con texto y hora nuevos. La tanda
+incluyó 113, desde el octavo hasta el último, y omitió el recién actualizado. El mapa sigue ordenado
+por primera inserción. Afecta a quien se conecta después de esa actualización.
+
+**Baja · un aviso obsoleto borra Texto aun sin cambiar de equipo.** `desktop/src/state.blood:155-158,210-217`.
+Con Texto abierto para A y un borrador, recibí `reply` de A para un aviso que ya no admitía respuesta.
+Se vació el campo antes de comprobar el aviso. Solo quedó el mensaje de que ya no acepta respuestas.
+
+**Baja · la lista acumula sumas anteriores.** `instalar.sh:12-15,23-24,36-41`. Instalé dos versiones
+distintas del testigo `aesy`. Quedaron 14 entradas. Restauré a mano la primera versión encima de la
+segunda y `--quitar` la borró porque coincide con una suma histórica. El caso requiere restaurar
+exactamente una versión que el script ya había instalado.
+
+**Baja · no se puede actualizar ni quitar con la lista anterior.** `instalar.sh:12,21-27,36-41`.
+Instalé con el script de `603ec11` y los mismos testigos. El actual rechazó el primer binario.
+`--quitar` dejó los siete archivos, borró la lista de rutas y la siguiente instalación volvió a fallar.
+No se puede deducir de esa lista si el contenido cambió.
+
+#### Pausas forzadas, límites y verificaciones
+
+- En `Engine.kt:157-189,287-323` frené `acquireWorkLock` después de tomar la orden. Con plazo de
+  100 ms el llamador seguía esperando a los 600 ms. Liberé la barrera y recibí éxito con el equipo
+  desemparejado. El segundo `await` no tiene límite si `step` nunca vuelve. El `finally` libera al
+  terminar, incluso por excepción. No encontré un bloqueo permanente reproducible en el servicio.
+- En `NotificationPlugin.kt:40-65,87-88` ambos caminos toman primero `active` y después la política.
+  En JVM detuve la publicación entre actualizar la política y el mapa, dentro del monitor. La consulta
+  de R2 quedó bloqueada y al soltarla obtuvo el aviso nuevo. Los envíos al motor y la ejecución de
+  la respuesta ocurren fuera del monitor. No encontré espera circular con el motor.
+- Leí el XML de `mobile/modules/aesy/android/src/main/AndroidManifest.xml:78-107`. Las dos actividades
+  declaran `taskAffinity=""` y se excluyen de recientes. Solo `ShareActivity` está exportada entre
+  las dos. [La afinidad vacía](https://developer.android.com/guide/topics/manifest/activity-element#aff)
+  evita heredar la de Aesy. Por sí sola no exige tarea nueva cuando el llamador no la pide.
+- En una copia temporal de HEAD, con Blood 0.0.26 y Clang 22, pasaron `core` 66, `model` 3, `desktop`
+  12, `daemon` 5 y Blood Native 12. Pasaron `test.sh` y `test-touchpad.sh` con la entrada cerrada,
+  incluidas 20.000 secuencias. Repetí los casos adicionales en `/tmp` con el simulador, JVM, loopback,
+  HOME y XDG descartables, binarios testigo, `systemctl` y `xdg-user-dir` falsos. No usé teléfono ni
+  emulador. No verifiqué la navegación real entre tareas, la barra de estado ni la entrega a otra app.
+
+### Qué se hizo con la segunda comprobación
+
+Era la tercera vuelta sobre las mismas tres piezas, así que se replantearon (`docs/DECISIONES.md`, «Cada dato con su
+dueño»).
+
+| Falla | Resultado |
+|---|---|
+| Alta: misma operación de respuesta, distinto destinatario | **Límite aceptado** y anotado en PE-2. Hace falta una app sin accesos directos que reutilice el aviso y la orden para dos personas con el mismo nombre: Android no da nada para distinguirlas. |
+| Alta: responder para un equipo ausente abre la respuesta de otro | Corregida: el borrador lleva el equipo adentro y el aviso se busca en ese equipo. |
+| Media: dos saludos superpuestos | Corregida en la raíz: el pedido ya no se pasa entre conexiones. 400 órdenes al azar con hasta tres llamadas encimadas; el `core` anterior falla en el intento 59. |
+| Media: dos pedidos para el mismo equipo | Corregida: hay uno por certificado, y la simulación lo comprueba en cada paso. |
+| Media: el reloj da vueltas sin vencer el pedido | Corregida: los pedidos vencen aunque su conexión no esté abierta. Prueba con los tiempos del informe. |
+| Media: la marca se pierde al terminar el pedido | **Regla retirada** (PA-3): no protegía de nada que el otro equipo no pudiera hacer con una marca nueva. |
+| Media: el texto viaja dos veces | Corregida: se cuentan los bytes ya codificados, con las dos copias. |
+| Media: la lista del instalador sin comprobar | Corregida: lleva encabezado, se reemplaza entera y sin él no se usa. |
+| Baja: la tanda omite el aviso recién actualizado | Corregida: el que cambia pasa a ser el más nuevo. |
+| Baja: un aviso obsoleto borra lo escrito | Corregida: solo avisa. |
+| Baja: cartel de A sobre B | Corregida: los carteles dicen el nombre del equipo. |
+| Baja: la lista acumula sumas; lista de una versión anterior | Corregidas: guarda solo la versión actual. La lista anterior no salió nunca de esta rama. |
+| Baja: el primer vaciado del portapapeles | **Queda.** Con la app en segundo plano Android avisa del cambio y entrega vacío: ese es el eco de lo que copió Aesy. Tomarlo como vaciado mostraría el globo de copiado en cada reconexión. |
+
+Al probar en el emulador aparecieron además, y se corrigieron: avisos con `com.ejemplo` en vez del nombre de la app, la
+importancia leída de un canal equivocado, los avisos viejos saltando de nuevo al prender la PC, y nada de batería,
+colores ni avisos si el teléfono volvía antes de que la PC notara su ausencia. El instalador tiene su prueba:
+`pruebas/instalador.sh`.

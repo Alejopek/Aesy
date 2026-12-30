@@ -33,7 +33,7 @@ class FilesPlugin(
     private val identity: IdentityMaterial,
     private val channelOf: (String) -> EngineChannel?,
     private val emitEvent: (String) -> Unit,
-    private val sendPacket: (String, JsonObj) -> Unit,
+    private val sendPacket: (String, JsonObj) -> Boolean,
 ) : FeaturePlugin {
     private val nm = context.getSystemService(NotificationManager::class.java)
     private val wake = context.getSystemService(PowerManager::class.java)
@@ -43,6 +43,8 @@ class FilesPlugin(
 
     private val nextNo = AtomicLong(1)
     private val activeCount = AtomicInteger(0)
+    /** Solo para avisar al instante: quien decide es `core`. */
+    @Volatile private var allowed: Set<String> = emptySet()
     private val active = ConcurrentHashMap<Long, ActiveTransfer>()
     private val queues = ConcurrentHashMap<String, ArrayDeque<SendJob>>()
     private val sendingDevice = ConcurrentHashMap.newKeySet<String>()
@@ -142,15 +144,15 @@ class FilesPlugin(
                     )
                 }
                 emit(no, deviceId, name, true, done, size ?: done, "done", null)
-                notifyDone(no, name, ok = true)
+                notifyDone(no, name)
             } catch (e: TransferException) {
                 target?.abort()
                 emit(no, deviceId, name, true, 0, size, "failed", e.why)
-                notifyDone(no, name, ok = false)
+                notifyDone(no, name, e.why)
             } catch (_: Exception) {
                 target?.abort()
                 emit(no, deviceId, name, true, 0, size, "failed", "closed")
-                notifyDone(no, name, ok = false)
+                notifyDone(no, name, "closed")
             } finally {
                 active.remove(no)
                 lastNotification.remove(no)
@@ -160,19 +162,20 @@ class FilesPlugin(
         }, "aesy-rx-$no").apply { isDaemon = true; start() }
     }
 
-    fun enqueueOpenedSend(deviceId: String, files: List<OpenedShare>): Boolean {
-        if (files.isEmpty()) return false
-        if (channelOf(deviceId) == null) {
+    fun enqueueOpenedSend(deviceId: String, files: List<OpenedShare>): String? {
+        if (files.isEmpty()) return "io"
+        val why = if (channelOf(deviceId) == null) "offline" else if (deviceId !in allowed) "denied" else null
+        if (why != null) {
             for (file in files) try { file.descriptor.close() } catch (_: IOException) {}
-            emit(nextNo.getAndIncrement(), deviceId, files.first().name, false, 0, null, "failed", "offline")
-            return false
+            emit(nextNo.getAndIncrement(), deviceId, files.first().name, false, 0, null, "failed", why)
+            return why
         }
         val q = queues.getOrPut(deviceId) { ArrayDeque() }
         synchronized(q) {
             for (file in files) q.addLast(SendJob(deviceId, file))
         }
         pumpQueue(deviceId)
-        return true
+        return null
     }
 
     private fun pumpQueue(deviceId: String) {
@@ -229,9 +232,9 @@ class FilesPlugin(
                 val pkt = JsonObj()
                     .put("type", "kdeconnect.share.request")
                     .put("body", JsonObj().put("filename", name))
-                sendPacket(job.deviceId, pkt)
+                if (!sendPacket(job.deviceId, pkt)) throw TransferException("denied")
                 emit(no, job.deviceId, name, false, 0, 0, "done", null)
-                notifyDone(no, name, ok = true)
+                notifyDone(no, name)
                 return
             }
 
@@ -245,7 +248,7 @@ class FilesPlugin(
                 .put("body", body)
                 .put("payloadSize", size)
                 .put("payloadTransferInfo", JsonObj().put("port", server.localPort))
-            sendPacket(job.deviceId, pkt)
+            if (!sendPacket(job.deviceId, pkt)) throw TransferException("denied")
 
             emit(no, job.deviceId, name, false, 0, size, "active", null)
             notifyProgressThrottled(no, name, false, 0, size)
@@ -267,15 +270,16 @@ class FilesPlugin(
                 )
             }
             emit(no, job.deviceId, name, false, done, size, "done", null)
-            notifyDone(no, name, ok = true)
+            notifyDone(no, name)
         } catch (e: TransferException) {
             emit(no, job.deviceId, name, false, 0, knownSize, "failed", e.why)
-            notifyDone(no, name, ok = false)
+            notifyDone(no, name, e.why)
         } catch (_: Exception) {
             emit(no, job.deviceId, name, false, 0, knownSize, "failed", "closed")
-            notifyDone(no, name, ok = false)
+            notifyDone(no, name, "closed")
         } finally {
             try { file.descriptor.close() } catch (_: IOException) {}
+            try { tr.serverSocket?.close() } catch (_: IOException) {}
             tempCache?.delete()
             active.remove(no)
             lastNotification.remove(no)
@@ -304,6 +308,7 @@ class FilesPlugin(
     }
 
     fun recheckPermissions(allowedFileDevices: Set<String>) {
+        allowed = allowedFileDevices
         for (tr in active.values) {
             if (tr.deviceId !in allowedFileDevices) {
                 tr.cancelled.set(true)
@@ -435,11 +440,20 @@ class FilesPlugin(
         }
     }
 
-    private fun notifyDone(no: Long, name: String, ok: Boolean) {
+    private fun notifyDone(no: Long, name: String, why: String? = null) {
+        val ok = why == null
+        // Lo que la persona puede arreglar; el resto se ve en la app.
+        val hint = when (why) {
+            "denied" -> R.string.aesy_share_off
+            "ignored" -> R.string.aesy_transfer_ignored
+            "full" -> R.string.aesy_transfer_full
+            else -> null
+        }
         val title = context.getString(if (ok) R.string.aesy_transfer_done else R.string.aesy_transfer_failed, name)
         val note = Notification.Builder(context, CHANNEL_FILES)
             .setSmallIcon(if (ok) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
             .setContentTitle(title)
+            .setContentText(hint?.let(context::getString))
             .setAutoCancel(true)
             .build()
         nm.notify(NOTIF_BASE + no.toInt(), note)

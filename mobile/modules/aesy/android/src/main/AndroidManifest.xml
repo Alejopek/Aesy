@@ -11,6 +11,14 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Sin esto Android oculta el nombre de las otras apps y un aviso diría «com.ejemplo». -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application>
         <service
             android:name="dev.aesy.AesyService"
@@ -45,6 +53,7 @@
             android:directBootAware="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
@@ -66,7 +75,8 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- Girar el teléfono no las rehace: se mandaría dos veces lo mismo. -->
+        <!-- Girar el teléfono no las rehace: se mandaría dos veces lo mismo. Las que se abren desde afuera tienen tarea
+             propia: al cerrarse se vuelve a donde se estaba y no a Aesy. -->
         <activity
             android:name="dev.aesy.PickActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
@@ -76,6 +86,7 @@
 
         <activity
             android:name="dev.aesy.ShareActivity"
+            android:taskAffinity=""
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
@@ -99,6 +110,7 @@
 
         <activity
             android:name="dev.aesy.ClipboardReadActivity"
+            android:taskAffinity=""
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />

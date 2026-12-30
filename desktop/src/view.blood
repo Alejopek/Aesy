@@ -32,7 +32,7 @@ fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
     if s.device() is .Some(d) && d.online && d.paired {
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Wish(.Files { id: d.id.clone(), folder: false }))
-        v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .Type(.Text))
+        v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .Type(.Text { device: d.id.clone() }))
     }
     for i in 0..std.num.min(s.model.devices.len(), 9) {
         v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods { cmd: true }, .Pick(s.model.devices[i].id.clone()))
@@ -215,7 +215,7 @@ priv fn device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<M
     }
     if linked {
         actions(s, d, k, w, mut v)
-        if s.typing is .Text { compose(s, k, mut v) }
+        if s.typing is .Text { .. } { compose(s, k, mut v) }
         transfers(s, d, k, w, mut v)
         media(s, d, k, w, mut v)
         notices(s, d, k, mut v)
@@ -255,7 +255,7 @@ priv fn action(mut v: ui.View<Msg>, s: State, d: aesy.model.Device, key: str, fe
     let skin = Skin { bg: k.high, ink: if on { k.ink } else { k.soft }, radius: 22.0 }
     let b = ui.Box { w: .Fill, h: .Fixed(104.0), align: .Center, justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }
     let msg = if on { move msg } else {
-        Msg.Toast(s.t("${aesy.model.feature_name(s.prefs.spanish, feature)} está apagado para este equipo. Se enciende en Permisos.", "${aesy.model.feature_name(s.prefs.spanish, feature)} is off for this device. Turn it on in Permissions."))
+        Msg.Toast(s.t("${aesy.model.feature_name(s.prefs.spanish, feature)} está apagado para ${d.name}. Se enciende en Permisos.", "${aesy.model.feature_name(s.prefs.spanish, feature)} is off for ${d.name}. Turn it on in Permissions."))
     }
     tap(mut v, key, label, skin, b, msg) { v =>
         v.col("c", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { v =>
@@ -267,7 +267,7 @@ priv fn action(mut v: ui.View<Msg>, s: State, d: aesy.model.Device, key: str, fe
 
 priv fn actions(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
     let files = Msg.Wish(.Files { id: d.id.clone(), folder: false })
-    let write_text = Msg.Type(if s.typing is .Text { .None } else { .Text })
+    let write_text = Msg.Type(if s.typing is .Text { .. } { .None } else { .Text { device: d.id.clone() } })
     let half = w < 460.0
     v.row("a", ui.Box { gap: 10.0 }) { v =>
         action(mut v, s, d, "files", "files", .Send, s.t("Enviar archivos", "Send files"), k, files)
@@ -418,7 +418,7 @@ priv fn notices(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
                     }
                 } else if n.reply_id is .Some(_) || !n.actions.is_empty() {
                     v.row("acts", ui.Box { gap: 8.0 }) { v =>
-                        if n.reply_id is .Some(to) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.tonal(), .Type(.Reply { notice: n.id.clone(), to: to.clone() })) }
+                        if n.reply_id is .Some(to) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.tonal(), .Type(.Reply { device: d.id.clone(), notice: n.id.clone(), to: to.clone() })) }
                         for name in n.actions { pill(mut v, "a$name", .None, name, Skin { bg: k.low, ink: k.ink }, .Send { id: d.id.clone(), message: .NoticeAct { id: n.id.clone(), action: name.clone() } }) }
                     }
                 }
@@ -452,12 +452,12 @@ priv fn permits(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
             }
         }
         v.row("end", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { v =>
-            if s.typing is .Unpair {
+            if s.typing is .Unpair { .. } {
                 write(mut v, "t", s.t("¿Seguro? Para volver a usarlos hay que emparejar de nuevo.", "Sure? You will have to pair again to use them."), 13.0, PLAIN, k.ink)
                 v.space()
                 pill(mut v, "no", .None, "No", k.quiet(), .Type(.None))
                 pill(mut v, "yes", .None, s.t("Desemparejar", "Unpair"), k.danger(), .Reject(d.id.clone()))
-            } else { pill(mut v, "unpair", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.high, ink: k.error }, .Type(.Unpair)) }
+            } else { pill(mut v, "unpair", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.high, ink: k.error }, .Type(.Unpair { device: d.id.clone() })) }
         }
     }
 }

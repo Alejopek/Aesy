@@ -61,7 +61,9 @@ Cada regla tiene un identificador. Las pruebas lo nombran, para saber cuál cubr
   CVE-2025-32900)*
 - **NA-2.** Un anuncio UDP solo sirve para intentar una conexión. No actualiza nombre, tipo ni dirección de
   un equipo conocido. *(CVE-2025-32900)*
-- **NA-3.** A un equipo sin emparejar solo se le aceptan paquetes `kdeconnect.pair`.
+- **NA-3.** A un equipo sin emparejar solo se le aceptan paquetes `kdeconnect.pair`. Si ya aceptó un pedido nuestro y
+  acá falta confirmar el código, lo que manda espera sin interpretarse, hasta 32 paquetes de 8 KiB; al rechazar o
+  vencer se tira.
 - **NA-4.** Desemparejar solo vale dentro de una sesión TLS con el certificado fijado. *(CVE-2025-32899)*
 
 ### Emparejamiento
@@ -72,8 +74,10 @@ Cada regla tiene un identificador. Las pruebas lo nombran, para saber cuál cubr
 - **PA-2.** La marca de tiempo tiene una tolerancia de 30 minutos y el pedido vence a los 30 segundos. Si el
   otro lado ya aceptó, la persona de este lado tiene 30 segundos más. El plazo se mira al confirmar, no solo
   con el reloj del motor. El pedido es entre dos certificados: si el mismo equipo se vuelve a conectar, sigue.
-- **PA-3.** Un solo pedido pendiente por equipo. Repetirlo no renueva el plazo ni cambia el código. En el
-  teléfono, cada equipo suena como mucho una vez por minuto y entre todos, tres; el aviso dice cuántos esperan.
+- **PA-3.** Un solo pedido pendiente por equipo. Mientras está vigente, repetirlo no renueva el plazo ni cambia el
+  código. Vencido, uno nuevo empieza de cero, aunque traiga la misma marca: recordar las viejas no frenaría a
+  nadie, porque quien puede repetirla puede elegir otra. Lo que protege es que cada uno venza y que una persona
+  compare y confirme cada vez. En el teléfono, cada equipo suena como mucho una vez por minuto y entre todos, tres; el aviso dice cuántos esperan.
 - **PA-4.** El nombre remoto se limpia, se recorta a 32 caracteres y se muestra entre comillas.
 
 El código tiene 8 dígitos hexadecimales (32 bits) porque es lo que fija el protocolo. La marca de tiempo
@@ -83,7 +87,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 
 - **LI-1.** Paquete de identidad, o de un equipo sin emparejar: 8 KiB. Paquete normal: 1 MiB. Profundidad JSON: 16. Capacidades: 256.
   El límite se aplica **antes** de reservar memoria o de interpretar. En Android, lo que el motor todavía no
-  atendió también tiene tope: 4 lecturas por conexión y 64 llamadas o anuncios de desconocidos.
+  atendió también tiene tope: 4 lecturas por conexión, 32 llamadas y 32 anuncios de desconocidos, aparte para que
+  UDP, que se falsifica, no tape a TCP.
 - **LI-2.** El saludo completo tiene 5 s y cada espera, su propio plazo.
 - **LI-3.** Un intento cada 500 ms por dirección y por ID, 32 conexiones sin emparejar como máximo y 4 por
   dirección, y tablas de seguimiento acotadas.
@@ -96,7 +101,9 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **PE-1.** Permisos por equipo y por función. Entrada remota, archivos, portapapeles, comandos y scrcpy
   empiezan **apagados**.
 - **PE-2.** El permiso se revisa en `core/`, en un único punto, al recibir y al enviar. Una respuesta vale para
-  la conversación que se estaba viendo: si el aviso pasa a ser de otra, no sale.
+  la conversación que se estaba viendo: si el aviso pasa a ser de otra, no sale. **Límite:** si una app no usa
+  accesos directos, reutiliza el mismo aviso **y** la misma orden de respuesta para dos personas que se llaman
+  igual, Android no da nada que las distinga.
 - **PE-3.** Los comandos se definen en la PC. El teléfono manda un ID; nunca texto para ejecutar. Se lanzan
   con una lista de argumentos, sin shell.
 

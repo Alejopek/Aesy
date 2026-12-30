@@ -45,17 +45,19 @@ abstract class SendActivity : Activity() {
                     }
                 }
                 pendingDescriptors = opened.map { it.descriptor }
-                if (!svc.sendOpenedFiles(deviceId, opened)) throw IOException("queue rejected")
+                svc.sendOpenedFiles(deviceId, opened)?.let { throw TransferException(it) }
                 handedOff.set(true)
                 pendingDescriptors = emptyList()
                 runOnUiThread { finish() }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 for (file in opened) try { file.descriptor.close() } catch (_: IOException) {}
                 pendingDescriptors = emptyList()
-                runOnUiThread {
-                    Toast.makeText(this, R.string.aesy_share_no_device, Toast.LENGTH_SHORT).show()
-                    finish()
+                val message = when ((e as? TransferException)?.why) {
+                    "offline" -> R.string.aesy_share_no_device
+                    "denied" -> R.string.aesy_share_off
+                    else -> R.string.aesy_share_unreadable
                 }
+                runOnUiThread { leave(message) }
             }
         }, "aesy-share-open").apply { isDaemon = true; start() }
     }
@@ -137,8 +139,7 @@ class ShareActivity : SendActivity() {
                 JsonObj().put("text", text)
             }
             val pkt = JsonObj().put("type", "kdeconnect.share.request").put("body", body)
-            svc.sendPacket(deviceId, pkt)
-            finish()
+            if (svc.sendPacket(deviceId, pkt)) finish() else leave(R.string.aesy_share_off)
         }
     }
 

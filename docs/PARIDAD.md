@@ -1,26 +1,27 @@
 # Paridad con KDE Connect
 
 Una función figura como **lista** solo si anda entre los equipos reales, tiene pruebas y la revisó otro
-proveedor. **Todavía no hay ninguna lista**: las de la etapa 1 están escritas, probadas en la PC y revisadas,
-y les falta la prueba con el Redmi.
+proveedor. **Todavía no hay ninguna lista**: las de la etapa 1 están escritas, revisadas y probadas con un
+Android 16 emulado, y les falta la prueba con el Redmi.
 
 "Oficial" es KDE Connect 26.08.3 para PC, hablando con el daemon en una red virtual. "Falso" es un servidor de
-prueba que imita al escritorio (avisos, música, volumen, compositor).
+prueba que imita al escritorio (avisos, música, volumen, compositor). "Emulado" es la app en un Android 16 de
+Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi ni de la batería.
 
 | Función | Paquetes | Etapa | Estado | Probado hasta hoy |
 |---|---|---|---|---|
-| Descubrimiento y emparejamiento | `identity`, `pair` | 1 | Falta el teléfono | Oficial y entre dos Aesy; hostil (`pruebas/hostil.sh`) |
-| Conexión por IP y reconexión | `identity` | 1 | Falta el teléfono | Entre dos Aesy: 40 ms si el otro reinicia, 680 ms si se corta la red |
-| Batería | `battery` | 1 | Falta el teléfono | Oficial |
-| Ping | `ping` | 1 | Falta el teléfono | Oficial |
-| Encontrar teléfono, también en silencio | `findmyphone.request` | 1 | Falta el teléfono | De la PC, oficial. Que suene en silencio solo se ve en el teléfono |
-| Archivos y carpetas | `share.request`, `aesy.files` | 1 | Falta el teléfono | Entre dos Aesy, oficial y arrastrando a la ventana |
-| Texto y enlaces | `share.request` | 1 | Falta el teléfono | Oficial |
-| Portapapeles | `clipboard`, `clipboard.connect` | 1 | Falta el teléfono | De la PC, con compositor de prueba. En Android, las reglas |
-| Notificaciones | `notification.*` | 1 | Falta el teléfono | De la PC, falso. En Android, el filtro y los límites |
-| Entrada remota | `mousepad.*` | 1 | Falta el teléfono | De la PC, con compositor de prueba. En Android, los gestos |
-| Multimedia | `mpris.*` | 1 | Falta el teléfono | De la PC, falso. En Android, las reglas |
-| Volumen de la PC | `systemvolume.*` | 1 | Falta el teléfono | Falso |
+| Descubrimiento y emparejamiento | `identity`, `pair` | 1 | Falta el teléfono | Oficial, entre dos Aesy y emulado, también con la app cerrada; hostil (`pruebas/hostil.sh`) |
+| Conexión por IP y reconexión | `identity` | 1 | Falta el teléfono | Entre dos Aesy: 40 ms si el otro reinicia, 680 ms si se corta la red. Emulado: al cortar el Wi-Fi, al reiniciar Android y si la app se cae |
+| Batería | `battery` | 1 | Falta el teléfono | Oficial y emulado |
+| Ping | `ping` | 1 | Falta el teléfono | Oficial y emulado |
+| Encontrar teléfono, también en silencio | `findmyphone.request` | 1 | Falta el teléfono | De la PC, oficial. Emulado en silencio y con No molestar; falta oírlo |
+| Archivos y carpetas | `share.request`, `aesy.files` | 1 | Falta el teléfono | Entre dos Aesy, oficial, arrastrando a la ventana y emulado desde el menú compartir |
+| Texto y enlaces | `share.request` | 1 | Falta el teléfono | Oficial y emulado |
+| Portapapeles | `clipboard`, `clipboard.connect` | 1 | Falta el teléfono | De la PC, con compositor de prueba. Emulado con la app abierta y desde el mosaico |
+| Notificaciones | `notification.*` | 1 | Falta el teléfono | De la PC, falso. Emulado: ver, responder un SMS y filtrar por app |
+| Entrada remota | `mousepad.*` | 1 | Falta el teléfono | De la PC, con compositor de prueba. Emulado con teclado y con uno, dos y tres dedos: mover, clic, clic derecho y del medio, desplazar en los dos ejes y arrastrar |
+| Multimedia | `mpris.*` | 1 | Falta el teléfono | De la PC, falso. Emulado en los dos sentidos |
+| Volumen de la PC | `systemvolume.*` | 1 | Falta el teléfono | Falso y emulado |
 | Archivos del teléfono | `sftp.*` | 2 | Pendiente | |
 | Presentaciones | `presenter` | 2 | Pendiente | |
 | Comandos | `runcommand.*` | 2 | Pendiente | |

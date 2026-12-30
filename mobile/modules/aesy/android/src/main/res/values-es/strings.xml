@@ -32,9 +32,13 @@
     <string name="aesy_share_choose_device">Enviar a equipo</string>
     <string name="aesy_share_no_device">No hay equipos emparejados conectados</string>
     <string name="aesy_share_too_many">Demasiados elementos (máximo 1000)</string>
+    <string name="aesy_share_off">Está apagado para ese equipo. Encendelo en Aesy.</string>
+    <string name="aesy_share_unreadable">No se pudo leer el archivo</string>
     <string name="aesy_transfer_cancel">Cancelar</string>
     <string name="aesy_transfer_receiving">Recibiendo %1$s</string>
     <string name="aesy_transfer_sending">Enviando %1$s</string>
     <string name="aesy_transfer_done">Completado: %1$s</string>
     <string name="aesy_transfer_failed">Falló: %1$s</string>
+    <string name="aesy_transfer_ignored">El otro equipo no lo aceptó. Fijate que tenga permitidos los archivos.</string>
+    <string name="aesy_transfer_full">No queda lugar</string>
 </resources>

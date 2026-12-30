@@ -180,3 +180,15 @@ aisladas. Ambos builds terminaron bien y todos los casos del guion dieron `OK`, 
 - Las notificaciones de escritorio truncan título/cuerpo, limpian controles y escapan marcado cuando el
   servicio anuncia `body-markup`; los tests de `linux/notify` cubren esto. El límite de renderizado no
   limita el estado retenido por el daemon, que es H-11.
+
+## Lo que no se había podido probar (30/12)
+
+Sin root alcanza con un espacio de usuarios propio.
+
+- **Disco lleno:** `pruebas/archivos.sh` monta un disco de 3 MiB. No quedaban restos, pero quien mandaba esperaba
+  10 s y leía "no respondió a tiempo": quien recibe reservaba el lugar antes de conectarse y nunca llamaba. Ahora se
+  conecta y corta, y quien manda lo sabe al instante. En Android un disco lleno figuraba como "el otro equipo cortó".
+- **Permiso apagado del otro lado:** decía lo mismo que un equipo que no responde. Ahora dice que no lo aceptó y qué
+  revisar. Sigue tardando 10 s: el protocolo no tiene forma de decir que no.
+- **LO-2 con otro UID real:** `pruebas/otro-usuario.sh`. Otro usuario no llega al socket, y si alguien le afloja los
+  permisos a mano, conecta pero el daemon no le contesta.

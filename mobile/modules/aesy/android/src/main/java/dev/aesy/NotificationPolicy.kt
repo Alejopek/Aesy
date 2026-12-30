@@ -23,8 +23,8 @@ data class NotificationInput(
     val minimumImportance: Boolean = false,
     val actions: List<String> = emptyList(),
     val canReply: Boolean = false,
-    /** Con quién se habla. Hay apps que usan el mismo aviso para conversaciones distintas. */
-    val conversation: String = title,
+    /** Con quién se habla: se compara entera. Hay apps que usan el mismo aviso para conversaciones distintas. */
+    val conversation: Any = title,
 )
 
 data class NotificationPayload(
@@ -54,7 +54,7 @@ class NotificationPolicy(
 ) {
     private data class Entry(
         var payload: NotificationPayload,
-        var conversation: String,
+        var conversation: Any,
         var sentTo: LinkedHashSet<String> = LinkedHashSet(),
     )
 
@@ -98,6 +98,8 @@ class NotificationPolicy(
             old.conversation = input.conversation
             if (same) return NotificationPostResult(null, emptyMap())
         }
+        // Al final: el que cambió es el más nuevo.
+        entries.remove(input.key)
         entries[input.key] = old ?: Entry(payload, input.conversation)
         val cancellations = LinkedHashMap<String, Set<String>>()
         while (entries.size > MAX_NOTIFICATIONS) {
@@ -119,7 +121,13 @@ class NotificationPolicy(
         val last = synced[deviceId]
         if (last != null && nowMs - last < SYNC_QUIET_MS) return emptyList()
         synced[deviceId] = nowMs
-        return current()
+        // Los más nuevos que entren: la tanda entera se arma antes de salir y no puede pasar lo que admite una conexión.
+        var room = SYNC_BYTES
+        return current().asReversed().takeWhile { n ->
+            // El título y el texto viajan dos veces: también adentro de `ticker`.
+            room -= 2 * (encoded(n.title) + encoded(n.text)) + encoded(n.key) + encoded(n.appName) + n.actions.sumOf(::encoded) + NOTICE_BYTES
+            room >= 0
+        }.asReversed().map { it.copy(silent = true) } // Ya sonaron acá: a la lista de la PC, sin cartel.
     }
 
     /** Quien recién se une no tiene nada: puede pedir enseguida. */
@@ -156,7 +164,7 @@ class NotificationPolicy(
     fun applications(): List<NotificationApp> = apps.values.toList()
 
     private fun rememberApp(packageName: String, name: String) {
-        if (packageName.isBlank()) return
+        if (packageName.isBlank() || packageName == ownPackage) return
         val old = apps[packageName]
         val app = NotificationApp(packageName.take(MAX_FIELD_CHARS), name.take(MAX_FIELD_CHARS), old?.enabled ?: true)
         if (app == old) return
@@ -178,5 +186,19 @@ class NotificationPolicy(
         const val MAX_FIELD_CHARS = 4096
         const val MAX_APPS = 512
         const val SYNC_QUIET_MS = 1000L
+        /** La mitad de lo que admite `LinkConnection`: queda lugar para lo demás. */
+        const val SYNC_BYTES = 2 * 1024 * 1024
+        /** Los nombres de los campos, la hora y el número de respuesta. */
+        private const val NOTICE_BYTES = 512
+
+        /** Lo que ocupa a lo sumo escrito en JSON y UTF-8. */
+        private fun encoded(s: String): Int = s.sumOf { c ->
+            when {
+                c < ' ' -> 6
+                c == '"' || c == '\\' -> 2
+                c.code < 0x80 -> 1
+                else -> 3
+            }.toInt()
+        }
     }
 }

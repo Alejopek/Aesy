@@ -17,7 +17,7 @@ struct Wire {
     queue: Vec<(u64, Vec<u8>)> = []
 }
 
-struct Net { nodes: Vec<Core>, wires: Vec<Wire>, clock: u64, saved: Vec<str>, vouched: bool = false, agreed: str = "" }
+struct Net { nodes: Vec<Core>, wires: Vec<Wire>, clock: u64, saved: Vec<str>, vouched: bool = false, agreed: str = "", spinning: bool = false }
 
 const IDS: [str; 3] = [PC, PHONE, PHONE]
 
@@ -150,7 +150,14 @@ fn Net.sound(n: Net) -> bool {
         if c.links.len() > MAX_GUESTS + MAX_DEVICES || c.devices.len() > 1 { return false }
         // Lo guardado es siempre lo último que se pidió guardar.
         if !c.devices.is_empty() && c.save() != n.saved[i] { return false }
+        // Un pedido por certificado, y siempre con una conexión que ya lo mostró.
+        for a in 0..c.asks.len() {
+            let q = c.asks[a]
+            for b in 0..a { if c.asks[b].id == q.id && c.asks[b].cert == q.cert { return false } }
+            if !(c.links.any { l => (l.stage == .Inner || l.stage == .Open) && l.peer.id == q.id && l.cert == q.cert }) { return false }
+        }
     }
+    if n.spinning { return false }
     // La persona de la PC solo confirma lo que ve igual en el teléfono: el impostor nunca queda guardado.
     let pc = n.nodes[0]
     if !pc.devices.is_empty() && (!n.vouched || pc.devices[0].cert != cert_of(1)) { return false }
@@ -171,7 +178,13 @@ fn Net.step(mut n: Net, op: u64, x: u64) {
         return
     }
     if op == 6 {
-        for i in 0..3u64 { let more: Vec<Action> = []; n.nodes[i].tick(now, mut more); n.run(i, move more) }
+        for i in 0..3u64 {
+            let more: Vec<Action> = []
+            n.nodes[i].tick(now, mut more)
+            // Pedir que lo llamen ya mismo, recién llamado, es dar vueltas sin parar.
+            n.spinning = n.spinning || n.nodes[i].next_tick(now) == .Some(0)
+            n.run(i, move more)
+        }
         return
     }
     if op == 7 {
@@ -245,6 +258,74 @@ test "el camino feliz empareja a los dos, con cualquier lado llamando" {
         for _ in 0..4 { n.deliver(0) }
         assert paired(n.nodes[0], PHONE) && paired(n.nodes[1], PC)
         assert n.sound()
+    }
+}
+
+test "PA-1: reconectarse en medio del pedido nunca deja a uno solo emparejado, llegue lo que llegue primero" {
+    verify.property(seed: 11, trials: 400) { mut t =>
+        let n = start()
+        n.call(1, 0)
+        for _ in 0..12 { if !n.wires.is_empty() { n.deliver(0) } }
+        // Pide cualquiera, y cualquiera de las dos personas confirma antes de que se reconecten.
+        n.step(7, t.pick(2))
+        for _ in 0..4 { n.deliver(0) }
+        let first = t.pick(2)
+        n.step(8, first)
+        for _ in 0..4 { n.deliver(0) }
+        // Hasta tres llamadas encimadas, con saludos a medio hacer, y el reloj andando.
+        n.clock += if t.pick(2) == 0 { 2000 } else { 6000 }
+        for _ in 0..1 + t.pick(3) {
+            n.clock += 1500
+            let caller = t.pick(2)
+            n.call(caller, 1 - caller)
+            for _ in 0..t.pick(16) { if !n.wires.is_empty() { n.deliver(t.pick(n.wires.len())) } }
+            if t.pick(2) == 0 { n.step(6, 0) }
+        }
+        n.settle()
+        n.step(8, 1 - first)
+        n.settle()
+        n.sound() && paired(n.nodes[0], PHONE) && paired(n.nodes[1], PC)
+    }
+}
+
+test "PA-1: pase lo que pase en el medio, al volver a hablar están emparejados los dos o ninguno" {
+    let outcomes = [0u64, 0]
+    verify.property(seed: 29, trials: 400) { mut t =>
+        let n = start()
+        for _ in 0..120 {
+            let op = t.pick(10)
+            n.step(op, if op == 5 { t.pick(2) } else { t.pick(256) })
+        }
+        n.settle()
+        // Lo que se haya perdido en el camino vence, y al reconectarse cada uno habla.
+        n.clock += 31_000
+        n.step(6, 0)
+        n.settle()
+        n.call(1, 0)
+        n.settle()
+        for who in 0..2u64 {
+            let out: Vec<Action> = []
+            let _ = n.nodes[who].send(n.now(), IDS[1 - who], .Ping { text: "" }, mut out)
+            n.run(who, move out)
+        }
+        n.settle()
+        let both = paired(n.nodes[0], PHONE)
+        outcomes[if both { 1 } else { 0 }] += 1
+        n.sound() && both == paired(n.nodes[1], PC)
+    }
+    assert outcomes[0] > 40 && outcomes[1] > 40
+}
+
+/// Llega todo lo que está en camino.
+fn Net.settle(mut n: Net) {
+    while true {
+        let next: Option<u64> = .None
+        for i in 0..n.wires.len() {
+            let w = n.wires[i]
+            if !w.queue.is_empty() || (!w.secure && w.closed is .None && w.from_ready && w.to_ready) { next = .Some(i); break }
+        }
+        let .Some(i) = next else { return }
+        n.deliver(i)
     }
 }
 

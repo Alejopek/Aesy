@@ -33,6 +33,16 @@ test "al abrir espera al servicio y muestra la PC unida" {
     assert t.text(DETAIL) == "Connected, battery at 64%"
 }
 
+test "otra conexión con la misma PC pregunta de nuevo qué suena" {
+    let t = open(devices(PC))
+    t.tap("root/nav/home/page/body/more/ping")
+    let last = t.called("Aesy", "request")
+    hear(mut t, devices(PC))
+    assert t.called("Aesy", "request") == last
+    hear(mut t, devices(PC.replace("\"online\":true", "\"online\":true,\"link\":2")))
+    assert t.called("Aesy", "request").contains("requestSinks")
+}
+
 test "si el servicio no arranca lo dice y deja probar de nuevo" {
     let t = native.Test.open<State, Msg>(init(), draw, on)
     t.reply("storage", 404, "")
@@ -99,6 +109,17 @@ test "PE-1: si el equipo se va, ni lo aceptado ni lo escrito pasan a otro" {
     assert t.text("root/toast") == "El equipo no está conectado."
 }
 
+test "PE-2: pasar a otro equipo cierra lo que se escribía para el primero" {
+    let other = "{\"id\":\"b\",\"name\":\"otra\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"text\"]}"
+    let t = open(devices("$PC,$other"))
+    t.tap("root/nav/home/page/body/more/text")
+    t.type_text("root/writer/text", "para arch-ale")
+    t.tap("root/nav/home/page/body/top/devices/pc")
+    assert t.app.state.draft == "para arch-ale"
+    t.tap("root/nav/home/page/body/top/devices/b")
+    assert t.text(HEAD) == "otra" && !t.has("root/writer") && t.app.state.draft.is_empty()
+}
+
 test "lo escrito espera a que el equipo vuelva, y no tapa el touchpad" {
     let pc = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"laptop\",\"paired\":true,\"online\":true,\"allowed\":[\"text\",\"input\"]}"
     let t = open(devices(pc))
@@ -107,6 +128,9 @@ test "lo escrito espera a que el equipo vuelva, y no tapa el touchpad" {
     hear(mut t, devices(pc.replace("\"online\":true", "\"online\":false")))
     t.tap("root/writer/ok")
     assert t.app.state.draft == "sigo acá" && t.app.state.asks.is_empty() && t.text("root/toast") == "El equipo no está conectado."
+    hear(mut t, devices(pc.replace("\"paired\":true", "\"paired\":false")))
+    t.tap("root/writer/ok")
+    assert t.app.state.draft == "sigo acá" && t.app.state.asks.is_empty() && t.text("root/toast") == "El equipo no está emparejado."
     hear(mut t, devices(pc))
     t.tap("root/writer/ok")
     assert t.app.state.asks.len() == 1 && !t.has("root/writer")
