@@ -374,3 +374,22 @@ de Hyprland ni el servicio de usuario.
 
 El README principal está en inglés, porque es lo que se lee afuera, con el mismo en español al lado. La documentación
 técnica sigue en español.
+
+## 2026-12-30 · Dos fallas de la 0.1.0
+
+**El certificado comprimido.** Dos PCs con el paquete publicado se emparejaban y después no volvían a unirse. El shim apagaba la
+compresión de certificados con un `#ifdef`: en el Ubuntu donde se compila, con OpenSSL 3.0, la opción no existe y se salteaba sin
+decir nada; en una PC con 3.2 o más, el certificado viaja comprimido, `check_wire` no lo ve y se corta como si fuera otro. Con el
+teléfono no pasa. Falló cerrado: rechazaba al bueno. Ahora los dos valores se definen si faltan. Se escapó porque las pruebas de
+red corrían con lo compilado en esta PC: `AESY_BIN` las corre con lo que se va a repartir, y eso pasa a ser parte de publicar.
+
+**Dos caminos al mismo equipo.** Mientras falta un emparejado, la PC llama cada 30 s a las direcciones que conoce, menos a la que
+está en uso. La Wi-Fi y Tailscale son dos direcciones del mismo teléfono: la otra recibía la llamada y la conexión se mudaba, 143
+veces en una hora. Ahora el daemon recuerda qué equipo vio en cada dirección y no llama a las otras de alguien que está unido.
+Eso solo sirve para callar: se sigue llamando únicamente a lo que escribió la persona y a lo que hoy es suyo en Tailscale (TS-1).
+Si todos los que están entraron por la VPN, el anuncio general trae a la red local al que esté en ella. Límite: pasa mientras
+falte alguien; si no, sigue por la VPN hasta la próxima vez que se una. `pruebas/dos-caminos.sh` cubre las dos fallas.
+
+La primera versión del arreglo llamaba a direcciones recordadas para salir de la VPN, y podía llamar a una que ya no era de la
+persona. Lo encontró la revisión, junto con dos huecos de la prueba: contaba como unido un TCP sin saludo, y sin los programas
+pedidos usaba los instalados.

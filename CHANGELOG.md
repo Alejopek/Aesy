@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased · *Sin publicar*
+
+- Two PCs with the published packages pair but do not find each other again after disconnecting, on systems with OpenSSL 3.2 or
+  later. *Dos PCs con los paquetes publicados se emparejan pero no vuelven a unirse.*
+- With Tailscale on both and another paired device missing, the connection moved between the two networks every 30 seconds. Now it
+  stays on the local one. *Con Tailscale y otro equipo emparejado ausente, la conexión saltaba de una red a otra.*
+
 ## 0.1.0 · 2026-12-30
 
 First version. *Primera versión.*

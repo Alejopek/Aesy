@@ -225,6 +225,8 @@ fn Daemon.set_host(mut d: Daemon, host: str, on: bool) -> Option<str> needs { Wo
     if on {
         if d.hosts.len() >= MAX_HOSTS { let _ = d.hosts.remove(0) ?? ip }
         d.hosts.push(ip)
+        // Pedida a mano se llama, aunque antes fuera de alguien que ya está unido.
+        d.seen.retain { s => s.host != ip.text() }
         d.announce_at = 0
     }
     if (try save_hosts(d.dir, d.hosts)) is .Err(_) { log("No se pudieron guardar las direcciones.") }

@@ -20,7 +20,10 @@ priv const ADDRESSES_MS: u64 = 2000
 priv const SEEK_FAST_MS: u64 = 1000
 priv const SEEK_SLOW_MS: u64 = 30000
 priv const MAX_HOSTS: u64 = 16
+priv const MAX_SEEN: u64 = 40
 priv const NEVER: u64 = 1 << 60
+
+priv struct Seen { host: str, id: str }
 
 linear struct Conn { link: u64, wire: Wire, dead: bool = false }
 
@@ -61,6 +64,8 @@ linear struct Daemon {
     spanish: bool
     /// Direcciones escritas por la persona, para redes donde el anuncio general no llega.
     hosts: Vec<std.sys.Ipv4Addr> = []
+    /// En qué direcciones se vio a cada emparejado: el mismo puede tener varias, como la Wi-Fi y Tailscale.
+    seen: Vec<Seen> = []
     addresses: Vec<std.sys.Ipv4Addr> = []
     addresses_at: u64 = 0
     announce_at: u64 = 0
@@ -240,16 +245,33 @@ fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
 fn Daemon.announce(mut d: Daemon, at: aesy.core.Now) needs { World } {
     let packet = d.core.announcement(at)
     // Quien ya está unido toma el anuncio como un pedido de llamar de nuevo: a ese no se le manda.
-    let here: Vec<str> = []
-    for v in d.core.views(at) { if v.paired && d.core.channel(v.id) is .Some((_, host)) { here.push(host) } }
-    // Sin red falla, y se repite cuando cambien las direcciones.
-    if d.shout || here.is_empty() {
-        let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), DISCOVERY), packet)
+    let online: Vec<Seen> = []
+    for v in d.core.views(at) {
+        if !v.paired { continue }
+        let .Some((_, host)) = d.core.channel(v.id) else { continue }
+        d.seen.retain { s => s.host != host }
+        if d.seen.len() >= MAX_SEEN { let _ = try d.seen.remove(0) }
+        d.seen.push(Seen { host: host.clone(), id: v.id.clone() })
+        online.push(Seen { host, id: v.id.clone() })
     }
     let hosts = d.hosts.clone()
-    if d.desk.tailnet is .Some(peers) { for p in peers { if p.online && !hosts.contains(p.ip) { hosts.push(p.ip) } } }
+    // TS-1: se llama a lo que escribió la persona y a lo que hoy es suyo en Tailscale. `seen` solo sirve para callar.
+    let vpn: Vec<str> = []
+    if d.desk.tailnet is .Some(peers) { for p in peers { vpn.push(p.ip.text()); if p.online && !hosts.contains(p.ip) { hosts.push(p.ip) } } }
+    // A sus otras direcciones tampoco, o la conexión saltaría de una a otra en cada anuncio. Salvo para salir de la VPN.
+    // shortcut: si el router le dio una de ellas a otro equipo, a ese no se lo llama hasta buscar a mano o cambiar de red
+    let quiet = [o.host.clone() for o in online]
+    for s in d.seen { for o in online {
+        if o.id == s.id && (!vpn.contains(o.host) || vpn.contains(s.host)) { quiet.push(s.host.clone()) }
+    } }
+    // Si todos los que están entraron por la VPN, el anuncio general trae a la red local al que esté en ella. Sin red falla,
+    // y se repite cuando cambien las direcciones.
+    let away = online.all { o => vpn.contains(o.host) }
+    if d.shout || away {
+        let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), DISCOVERY), packet)
+    }
     for ip in hosts {
-        if d.shout || !here.contains(ip.text()) { let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(ip, DISCOVERY), packet) }
+        if d.shout || !quiet.contains(ip.text()) { let _ = try std.sys.Net.send_to(d.udp, std.sys.SocketAddr.v4(ip, DISCOVERY), packet) }
     }
     d.shout = false
 }
