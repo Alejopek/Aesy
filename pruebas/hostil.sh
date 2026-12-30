@@ -284,24 +284,28 @@ else:
 
 # --- 2e. IPC MAX_CLIENTS=16 ---
 ipc_socks = []
+closed_extra = 0
 try:
-    for _ in range(18):
+    for n in range(18):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(1.0)
         try:
             s.connect(sock_a)
             s.sendall(b'{"do":"watch"}\n')
             ipc_socks.append(s)
+        except BrokenPipeError:
+            # Cortada antes de llegar a escribir: también es un rechazo, si es de las que sobran.
+            closed_extra += n >= 16
+            s.close()
         except Exception:
             s.close()
         time.sleep(0.02)
-    closed_extra = 0
     for s in ipc_socks[16:]:
         res = recv_all_quiet(s, timeout=0.3)
         if res == b"":
             closed_extra += 1
-    if len(ipc_socks) >= 18 and closed_extra == len(ipc_socks) - 16:
-        ok(f"IPC MAX_CLIENTS=16 respetado (cerrados extra={closed_extra}/{len(ipc_socks)-16})")
+    if len(ipc_socks) >= 16 and closed_extra == 2:
+        ok(f"IPC MAX_CLIENTS=16 respetado (cerrados extra={closed_extra}/2)")
     else:
         mal("IPC MAX_CLIENTS=16", f"conectados={len(ipc_socks)} cerrados_extra={closed_extra}")
 finally:
