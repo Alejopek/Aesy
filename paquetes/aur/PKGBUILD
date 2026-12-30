@@ -1,6 +1,6 @@
 # Maintainer: Alejopek <134131436+Alejopek@users.noreply.github.com>
 pkgname=aesy-bin
-pkgver=0.1.1
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Your phone and your PC, connected: notifications, files, clipboard, music and a touchpad over your own network"
 arch=('x86_64')

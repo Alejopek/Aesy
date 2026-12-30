@@ -2,11 +2,11 @@
   "expo": {
     "name": "Aesy",
     "slug": "aesy",
-    "version": "0.1.1",
+    "version": "0.2.0",
     "platforms": ["android"],
     "android": {
       "package": "dev.aesy",
-      "versionCode": 2,
+      "versionCode": 3,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",

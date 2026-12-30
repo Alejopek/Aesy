@@ -3,7 +3,7 @@ namespace aesy.core
 /// La del protocolo.
 pub const VERSION: u64 = 8
 /// La de Aesy: la dicen la ventana, el teléfono y `aesy --version`. La misma va en `mobile/app.json`.
-pub const RELEASE: str = "0.1.1"
+pub const RELEASE: str = "0.2.0"
 pub const MAX_IDENTITY: u64 = 8192
 pub const MAX_PACKET: u64 = 1048576
 priv const MAX_DEPTH: u64 = 16
