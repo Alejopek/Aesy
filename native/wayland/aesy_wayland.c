@@ -137,6 +137,9 @@ static bool bind_devices(aesy_wl *w, struct wl_registry *reg) {
     return true;
 }
 
+// Desde libwayland 1.23. Con una anterior el tope es 4 KiB: si el compositor se atrasa, se corta antes.
+__attribute__((weak)) void wl_display_set_max_buffer_size(struct wl_display *display, size_t max_buffer_size);
+
 aesy_wl *aesy_wl_open(int32_t *error) {
     if (error) *error = AESY_WL_E_IO;
     aesy_wl *w = calloc(1, sizeof(*w));
@@ -146,7 +149,7 @@ aesy_wl *aesy_wl_open(int32_t *error) {
     if (w->timer < 0 || w->poll_fd < 0 || wl_watch(w, w->timer, EPOLLIN)) goto fail;
     w->display = wl_display_connect(NULL);
     if (!w->display || wl_watch(w, wl_display_get_fd(w->display), EPOLLIN)) goto fail;
-    wl_display_set_max_buffer_size(w->display, 512 * 1024);
+    if (wl_display_set_max_buffer_size) wl_display_set_max_buffer_size(w->display, 512 * 1024);
     struct wl_registry *reg = wl_display_get_registry(w->display);
     if (!reg) goto fail;
     bool ok = bind_devices(w, reg);

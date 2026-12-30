@@ -265,6 +265,8 @@ static const struct wl_data_device_listener shim_device = {
     device_offer, device_enter, device_leave, device_motion, device_drop, device_selection};
 
 static void forget_read(void);
+// Desde libwayland 1.23. Sin ella no se distinguen las conexiones, y la ventana tiene una sola.
+__attribute__((weak)) struct wl_display *wl_proxy_get_display(struct wl_proxy *proxy);
 int wl_proxy_add_listener(struct wl_proxy *proxy, void (**implementation)(void), void *data) {
     if (!original_add)
         original_add = (add_fn)dlsym(RTLD_NEXT, "wl_proxy_add_listener");
@@ -273,7 +275,7 @@ int wl_proxy_add_listener(struct wl_proxy *proxy, void (**implementation)(void),
     const char *cls = wl_proxy_get_class(proxy);
     if (cls && !strcmp(cls, "wl_data_device")) {
         device *d = device_for(proxy);
-        struct wl_display *display = wl_proxy_get_display(proxy);
+        struct wl_display *display = wl_proxy_get_display ? wl_proxy_get_display(proxy) : NULL;
         if (!d) {
             for (size_t i = 0; i < DEVICE_MAX; ++i) {
                 if (devices[i].used && devices[i].display == display) {
@@ -364,7 +366,7 @@ static void forget_display(struct wl_display *display) {
 void wl_display_disconnect(struct wl_display *display) {
     if (!original_disconnect)
         original_disconnect = (disconnect_fn)dlsym(RTLD_NEXT, "wl_display_disconnect");
-    forget_display(display);
+    forget_display(wl_proxy_get_display ? display : NULL);
     if (original_disconnect)
         original_disconnect(display);
 }

@@ -8,7 +8,6 @@ prueba() { local que=$1; shift; if "$@"; then echo "OK    $que"; else echo "FALL
 mkdir -p "$tmp"/{app/build,app/daemon,app/desktop,falso}
 cp "$raiz/instalar.sh" "$tmp/app/"; cp "$raiz/daemon/aesy.service" "$tmp/app/daemon/"; cp -r "$raiz/desktop/recursos" "$tmp/app/desktop/"
 printf '#!/bin/sh\necho "$@" >>"$HOME/ordenes"\n' >"$tmp/falso/systemctl"
-printf '#!/bin/sh\necho "$HOME/Bajadas"\n' >"$tmp/falso/xdg-user-dir"
 chmod +x "$tmp"/falso/*
 version() { for f in aesy aesyd aesy-ventana; do printf '#!/bin/sh\n# %s %s\ntouch "$HOME/abierta"\n' "$f" "$1" >"$tmp/app/build/$f"; done; }
 casa() { h=$tmp/$1; mkdir -p "$h"; b=$h/.local/bin; l=$h/.local/share/aesy/instalado; }
@@ -20,7 +19,7 @@ vale() { [[ $1 == "$2" ]]; }
 version 1
 casa 'Casa %f & co'
 prueba "instala" correr
-prueba "siete archivos y la lista" vale "$(cuantos)" 8
+prueba "seis archivos y la lista" vale "$(cuantos)" 7
 if command -v gio >/dev/null; then
     env HOME="$h" gio launch "$h/.local/share/applications/aesy.desktop" 2>/dev/null || true; sleep 0.3
     prueba "el lanzador abre la ventana aunque la ruta tenga % y espacios" test -e "$h/abierta"
@@ -28,7 +27,7 @@ fi
 cp "$b/aesy" "$tmp/aesy-1"
 version 2
 prueba "actualiza" correr
-prueba "la lista tiene solo lo de ahora" vale "$(wc -l <"$l")" 8
+prueba "la lista tiene solo lo de ahora" vale "$(wc -l <"$l")" 7
 prueba "queda la versión nueva" cmp -s "$b/aesy" "$tmp/app/build/aesy"
 prueba "reinicia el servicio" vale "$(tail -n 1 "$h/ordenes")" "--user restart aesy.service"
 cp "$tmp/aesy-1" "$b/aesy"; echo otro >"$h/.local/share/icons/hicolor/scalable/apps/aesy.svg"
@@ -58,7 +57,7 @@ printf '#!/bin/sh\nfor d; do :; done\n[ "$d" = "$HOME/.local/bin/aesyd" ] && exi
 prueba "se corta en el medio" no correr
 rm "$tmp/falso/install"
 prueba "y la próxima vez reconoce las dos versiones" correr
-prueba "sin basura" vale "$(cuantos)" 8
+prueba "sin basura" vale "$(cuantos)" 7
 
 casa 'con"comilla'
 prueba "una ruta con comillas se rechaza" no correr

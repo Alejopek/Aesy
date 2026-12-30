@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0 · 2026-12-30
+
+First version. *Primera versión.*
+
+- Pairing with a code that both sides compare, certificates pinned per device, and permissions per device and feature.
+- Notifications with pictures, replies and buttons; files and whole folders; clipboard, text and links; touchpad and keyboard;
+  music and volume in both directions; ping and find my phone, even silenced.
+- The phone's screen and cameras through scrcpy, with the camera always the right way up.
+- Finds the other device on the local network, by address, and through Tailscale.
+- Shared Material You colours, English and Spanish, reduced motion and a low-power mode.
+- Packages for Arch, Debian, Ubuntu and Fedora, an AppImage and an APK for arm64.
+
+Known limits: only tried on Hyprland with one phone (Redmi Note 13 Pro 5G, Android 16). On GNOME the touchpad, the keyboard and
+the clipboard do not work. The PC window has no screen reader support, because `pkg/ui` does not offer it on Linux yet.

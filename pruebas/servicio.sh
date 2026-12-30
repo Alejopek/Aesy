@@ -1,37 +1,62 @@
 #!/usr/bin/env bash
-# LO-3: el daemon arranca con las restricciones de `daemon/aesy.service`, en una unidad temporal, sin red y sin
-# tocar el escritorio ni el estado de quien prueba.
+# LO-3: el daemon arranca con `daemon/aesy.service` tal cual, en una unidad temporal, sin red y con otras carpetas: no toca el
+# escritorio ni el estado de quien prueba.
 set -euo pipefail
 raiz=$(cd -- "$(dirname -- "$0")/.." && pwd)
-dir=$(mktemp -d -p "$HOME/.cache" aesy-prueba.XXXX)
-trap 'systemctl --user stop aesy-prueba 2>/dev/null || true; rm -rf -- "$dir"' EXIT
+dir=$(mktemp -d -p "$HOME/.cache" aesy-prueba.XXXX) unidades=$XDG_RUNTIME_DIR/systemd/user
+quitar() {
+    systemctl --user stop aesy-prueba 2>/dev/null || true
+    rm -rf -- "$dir" "$unidades"/aesy-prueba{,-adentro}.service
+    systemctl --user daemon-reload
+}
+trap quitar EXIT
+mkdir -p "$unidades" "$dir/falso" "$dir/run"; chmod 700 "$dir/run"
 cp "$raiz/build/aesyd" "$dir/aesyd"
-props=()
-while read -r linea; do
-    [[ $linea == [A-Z]*=* && $linea != ExecStart=* && $linea != Restart* ]] && props+=(-p "$(sed "s|%h/.local/bin|$dir|; s|%h|$HOME|g; s|%t|$XDG_RUNTIME_DIR|g" <<<"$linea")")
-done < <(sed -n '/^\[Service\]/,/^\[Install\]/p' "$raiz/daemon/aesy.service")
+printf '#!/bin/sh\ncat "%s/descargas"\n' "$dir" >"$dir/falso/xdg-user-dir"; chmod +x "$dir/falso/xdg-user-dir"
+echo "$dir/Bajadas ñ" >"$dir/descargas"
 fallas=0
 prueba() { local que=$1; shift; if "$@" >/dev/null 2>&1; then echo "OK    $que"; else echo "FALLA $que"; fallas=1; fi; }
-systemd-run --user --quiet --collect --unit aesy-prueba "${props[@]}" -p PrivateNetwork=yes -p ReadWritePaths="$dir" \
-    -p UnsetEnvironment="WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS" -E XDG_RUNTIME_DIR="$dir" -E AESY_STATE="$dir/s" -E AESY_DOWNLOADS="$dir/d" "$dir/aesyd"
-for _ in $(seq 100); do [[ -S $dir/aesy.sock ]] && break; sleep 0.02; done
-responde() { XDG_RUNTIME_DIR=$dir "$raiz/build/aesy" devices; }
+# unidad NOMBRE ORDEN: la de verdad, con otra orden y otras carpetas.
+unidad() {
+    sed "s|^ExecStart=.*|ExecStart=$2|; s|%h/.local/bin|$dir|; s|%E|$dir/cfg|g; s|%t|$dir/run|g; /^Restart/d; /^PartOf/d; /^After/d
+        s|^\[Service\]|&\nPrivateNetwork=yes\nUnsetEnvironment=WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS\nEnvironment=PATH=$dir/falso:/usr/bin XDG_RUNTIME_DIR=$dir/run XDG_CONFIG_HOME=$dir/cfg XDG_DATA_HOME=$dir/datos|" \
+        "$raiz/daemon/aesy.service" >"$unidades/$1.service"
+    systemctl --user daemon-reload
+}
+unidad aesy-prueba "$dir/aesyd"
+systemctl --user start aesy-prueba
+for _ in $(seq 100); do [[ -S $dir/run/aesy.sock ]] && break; sleep 0.02; done
+responde() { XDG_RUNTIME_DIR=$dir/run "$raiz/build/aesy" devices; }
 prueba "arranca y responde con todo restringido" responde
+prueba "guarda lo suyo" test -s "$dir/datos/aesy/device_id"
 pid=$(systemctl --user show -P MainPID aesy-prueba)
 prueba "sin privilegios nuevos" grep -q '^NoNewPrivs:.*1' "/proc/$pid/status"
 prueba "con filtro de llamadas al sistema" grep -q '^Seccomp:.*2' "/proc/$pid/status"
 prueba "sin capacidades" grep -q '^CapEff:.*0000000000000000' "/proc/$pid/status"
-no_corre() { ! systemd-run --user --quiet --collect --wait "${props[@]}" /usr/bin/true; }
+systemctl --user status aesy-prueba --no-pager -n 5 2>/dev/null | sed -n '1,12p'
+no_corre() { unidad aesy-prueba-adentro /usr/bin/true; ! una_vez; }
+una_vez() { sed -i 's|^\[Service\]|&\nType=oneshot|' "$unidades/aesy-prueba-adentro.service"; systemctl --user daemon-reload; systemctl --user start aesy-prueba-adentro; }
 prueba "no puede ejecutar otros programas" no_corre
 # Adentro no se puede ejecutar nada, así que los archivos se prueban en una unidad igual salvo por eso.
 adentro() {
-    local p sin=()
-    for p in "${props[@]}"; do [[ $p == *ExecPaths=* ]] && p=Nice=0; sin+=("$p"); done
-    systemd-run --user --quiet --collect --wait "${sin[@]}" -p ReadWritePaths="$dir" bash -c "$1"
+    echo "$1" >"$dir/orden"
+    unidad aesy-prueba-adentro "/bin/sh $dir/orden"
+    sed -i '/ExecPaths=/d' "$unidades/aesy-prueba-adentro.service"
+    una_vez
 }
-prueba "escribe en lo suyo" adentro "touch '$dir/si'"
+prueba "escribe en su estado" adentro "touch '$dir/datos/aesy/si'"
+prueba "y en Descargas, se llame como se llame" adentro "touch '$dir/Bajadas ñ/si'"
 prueba "no escribe en el resto de la carpeta personal" adentro "! touch '$HOME/.cache/aesy-no'"
 prueba "ni en la configuración" adentro "! touch '$HOME/.config/aesy-no'"
-if compgen -G "$HOME/.ssh/*" >/dev/null; then prueba "no ve las claves SSH" adentro "! compgen -G '$HOME/.ssh/*'"; fi
-systemctl --user status aesy-prueba --no-pager -n 5 2>/dev/null | sed -n '1,12p'
+prueba "ni cambia adónde puede escribir" adentro "! ln -sfn / '$dir/cfg/aesy/descargas'"
+# Sin carpeta de descargas, `xdg-user-dir` contesta la carpeta personal: no se abre entera.
+sola=$dir/sola; mkdir "$sola"; echo "$sola" >"$dir/descargas"
+sin_descargas() {
+    echo "! touch '$sola/no' && touch '$sola/Downloads/si'" >"$dir/orden"
+    unidad aesy-prueba-adentro "/bin/sh $dir/orden"
+    sed -i "/ExecPaths=/d; s|^Environment=|&HOME=$sola |" "$unidades/aesy-prueba-adentro.service"
+    una_vez
+}
+prueba "sin carpeta de descargas no se abre la personal" sin_descargas
+if compgen -G "$HOME/.ssh/*" >/dev/null; then prueba "no ve las claves SSH" adentro "! ls '$HOME'/.ssh/*"; fi
 exit $fallas

@@ -352,3 +352,25 @@ no aparece acá.
 
 Eran diez minutos. Con el mismo tema durante horas, eso es una tanda de cuatro pedidos cada vez. Sin límite de tiempo, un
 corte de internet dejaría ese disco sin tapa hasta reiniciar.
+
+## 2026-12-30 · La unidad busca sola la carpeta de descargas
+
+El instalador le escribía al encierro del servicio dónde está Descargas. Un paquete no puede: se instala para todas las
+personas de la PC y el nombre cambia con el idioma. Ahora la unidad lo averigua antes de arrancar, fuera del encierro, y
+deja dos enlaces en `~/.config/aesy` que el servicio no puede tocar. De paso se cerró una falla: sin carpeta de descargas
+configurada, `xdg-user-dir` contesta la carpeta personal, y el servicio podía escribir en toda ella. `pruebas/servicio.sh`
+prueba la unidad de verdad. Se descartó un generador de systemd: es otro programa que instalar para lo mismo.
+
+## 2026-12-30 · Cómo se reparte
+
+Los paquetes se compilan en un Ubuntu 24.04 descartable, para que sirvan desde la glibc 2.39, y para cualquier x86-64: sin
+`BLOOD_CPU=generic` pedirían un procesador con AVX2. Un solo árbol da el .deb, el .rpm, la AppImage y el .tar.gz que usa el
+AUR. Las herramientas son las de cada formato; `nfpm` ahorraba un archivo a cambio de bajar otro programa. La letra Rubik
+viene al lado del programa y no se instala en el sistema.
+
+La AppImage copia el servicio afuera y lo corre con el mismo encierro de systemd, en una unidad que dura hasta cerrar la
+sesión. Correrlo desde adentro lo dejaba sin encierro. No hay Flatpak: su caja no deja usar el puntero virtual, el socket
+de Hyprland ni el servicio de usuario.
+
+El README principal está en inglés, porque es lo que se lee afuera, con el mismo en español al lado. La documentación
+técnica sigue en español.

@@ -10,6 +10,8 @@ if [[ ${AESY_RED:-} != 1 ]]; then
     exec unshare --user --map-current-user --keep-caps --net --mount --pid --fork --kill-child --mount-proc \
         -- "$raiz/pruebas/red.sh" "$@"
 fi
+# La línea de comandos habla el idioma del sistema, y las pruebas leen lo que dice.
+export LC_ALL= LANG=es_AR.UTF-8
 tmp=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 unshare --net sleep infinity & otra=$!

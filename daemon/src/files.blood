@@ -125,6 +125,8 @@ fn downloads_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { Setup } {
         let line = raw.trim()
         if !line.starts_with("XDG_DOWNLOAD_DIR=\"") || !line.ends_with("\"") || line.len() < 19 { continue }
         let path = line[18..line.len() - 1].clone()
+        // `$HOME/` solo quiere decir que no hay carpeta de descargas.
+        if path == "$$HOME/" { break }
         if path.starts_with("$$HOME/") { return "$home/${path[6..]}" }
         if path.starts_with("/") { return path }
     }

@@ -4,16 +4,19 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
+# El `+` corre antes y fuera del encierro. La carpeta de descargas se llama distinto en cada idioma: estos dos enlaces le
+# dicen al encierro dónde se puede escribir, y el servicio no los puede tocar.
+ExecStartPre=+/bin/sh -c 'd=$$(xdg-user-dir DOWNLOAD 2>/dev/null); case "$${d%%/}" in ""|"$$HOME") d=$$HOME/Downloads;; esac; e=$${XDG_DATA_HOME:-$$HOME/.local/share}/aesy; c=$${XDG_CONFIG_HOME:-$$HOME/.config}/aesy; mkdir -p "$$d" "$$e" "$$c" && ln -sfn "$$d" "$$c/descargas" && ln -sfn "$$e" "$$c/estado"'
 ExecStart=%h/.local/bin/aesyd
 Restart=on-failure
 RestartSec=2
 
-# LO-3. Escribe solo en su estado y en Descargas. `instalar.sh` agrega la carpeta si está en otro lado.
+# LO-3. Escribe solo en su estado y en Descargas.
 NoNewPrivileges=yes
 ProtectSystem=strict
 # `strict` no alcanza a /home.
 ProtectHome=read-only
-ReadWritePaths=%t -%h/.local/share/aesy -%h/Downloads
+ReadWritePaths=%t -%E/aesy/estado -%E/aesy/descargas
 InaccessiblePaths=-%h/.ssh -%h/.gnupg
 # No lanza ningún programa: ni un fallo de memoria debería poder hacerlo.
 NoExecPaths=/

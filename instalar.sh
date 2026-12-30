@@ -5,8 +5,7 @@ cd -- "$(dirname -- "$0")"
 datos=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=$HOME/.local/bin unidades=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 lanzador=$datos/applications/aesy.desktop icono=$datos/icons/hicolor/scalable/apps/aesy.svg
-encierro=$unidades/aesy.service.d/descargas.conf
-puestos=("$bin"/{aesy,aesyd,aesy-ventana} "$unidades/aesy.service" "$encierro" "$lanzador" "$icono")
+puestos=("$bin"/{aesy,aesyd,aesy-ventana} "$unidades/aesy.service" "$lanzador" "$icono")
 # La suma de cada archivo que puso este script. Lo que no esté, o ya no sea igual, no se pisa ni se borra.
 lista=$datos/aesy/instalado titulo='# Lo que puso instalar.sh de Aesy. No lo edites: sirve para no tocar lo que no es suyo.'
 propio() { [[ -f $1 && ! -L $1 ]] && grep -qxFs -- "$(sha256sum -- "$1")" "$lista"; }
@@ -25,9 +24,8 @@ if [[ ${1:-} == --quitar ]]; then
     systemctl --user daemon-reload
     exit
 fi
-descargas=$(xdg-user-dir DOWNLOAD 2>/dev/null || echo "$HOME/Downloads")
-# Estas rutas van a un lanzador y a una unidad de systemd, y cada uno entiende las comillas a su manera.
-if [[ $bin$datos$descargas == *[\"\\\`\$$'\n']* ]]; then
+# Estas rutas van a un lanzador, que entiende las comillas a su manera.
+if [[ $bin$datos == *[\"\\\`\$$'\n']* ]]; then
     echo "No sé instalar en una ruta con comillas, barras invertidas, \$ o saltos de línea." >&2
     exit 1
 fi
@@ -48,10 +46,7 @@ poner 644 desktop/recursos/aesy.svg "$icono"
 # programa antes de traducirlo: por eso va con `env`.
 texto=$(<desktop/recursos/aesy.desktop) orden="Exec=env \"${bin//%/%%}/aesy-ventana\""
 poner 644 /dev/stdin "$lanzador" <<<"${texto/Exec=aesy-ventana/"$orden"}"
-poner 644 /dev/stdin "$encierro" <<<"[Service]
-ReadWritePaths=\"${descargas//%/%%}\" \"${datos//%/%%}/aesy\""
-# Las carpetas tienen que existir antes de que systemd arme el encierro.
-install -d -- "$bin" "$descargas"
+install -d -- "$bin"
 install -d -m 700 -- "$datos/aesy"
 sumas=$(for f in "${puestos[@]}"; do echo "$(sha256sum <"$arma$f" | cut -d ' ' -f 1)  $f"; done)
 # Mientras se copia valen las dos versiones: si se corta en el medio, la próxima vez reconoce lo que haya quedado.

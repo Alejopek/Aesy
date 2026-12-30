@@ -18,6 +18,30 @@ priv const USAGE: str = "Uso: aesy ORDEN [EQUIPO] [DATOS]
 
 EQUIPO es el nombre, el ID o el comienzo del ID."
 
+priv const USAGE_EN: str = "Usage: aesy COMMAND [DEVICE] [DATA]
+
+  devices                       known and nearby devices
+  connect IP                    looks for a device by its address
+  pair DEVICE                   asks to pair
+  confirm DEVICE CODE           accepts, after comparing the code with the other device
+  reject DEVICE                 refuses, cancels or unpairs
+  allow DEVICE FEATURE on|off   changes a permission
+  ping DEVICE [TEXT]
+  ring DEVICE                   makes it ring
+  text DEVICE TEXT              sends a text or a link
+  send DEVICE PATH...           sends files or folders and shows the progress
+  cancel DEVICE                 stops the transfers with that device
+  watch                         prints what happens, as JSON
+  --version                     which version this is
+
+DEVICE is its name, its ID or the start of the ID."
+
+priv fn in_spanish() -> bool needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] { if std.sys.Env.var(name) is .Some(v) && !v.is_empty() { return v.starts_with("es") } }
+    false
+}
+priv fn t(es: str, en: str) -> str needs { std.sys.Env } { if in_spanish() { es.clone() } else { en.clone() } }
+
 @derive(Copy, Eq, Show)
 priv enum Stop { Usage, NoDaemon, Closed, NoDevice, Ambiguous }
 
@@ -87,22 +111,22 @@ priv fn find(devices: std.json.Value, wanted: str) -> str fails { Stop } {
     found
 }
 
-priv fn show(devices: std.json.Value) -> str {
+priv fn show(devices: std.json.Value) -> str needs { std.sys.Env } {
     let out = ""
     for i in 0..devices.len() {
         let .Some(o) = devices.at_view(i) else { continue }
         let id = aesy.core.text(o, "id") ?? ""
-        let state = if aesy.core.yes(o, "paired") { if aesy.core.yes(o, "online") { "conectado" } else { "sin conexión" } } else { "sin emparejar" }
+        let state = if aesy.core.yes(o, "paired") { if aesy.core.yes(o, "online") { t("conectado", "connected") } else { t("sin conexión", "offline") } } else { t("sin emparejar", "not paired") }
         out.push("${id[..std.num.min(id.len(), 8)]}  \"${aesy.core.text(o, "name") ?? ""}\"  $state")
-        if aesy.core.yes(o, "impostor") { out.push("  ATENCIÓN: otro equipo usó este ID con un certificado distinto") }
+        if aesy.core.yes(o, "impostor") { out.push(t("  ATENCIÓN: otro equipo usó este ID con un certificado distinto", "  WARNING: another device used this ID with a different certificate")) }
         let allowed = aesy.core.strings(o, "allowed")
-        if !allowed.is_empty() { out.push("\n          permitido: ${std.text.join(allowed, ", ")}") }
+        if !allowed.is_empty() { out.push("\n          ${t("permitido", "allowed")}: ${std.text.join(allowed, ", ")}") }
         if o.get_view("asking") is .Some(ask) {
-            out.push("\n          ${if aesy.core.yes(ask, "theirs") { "pide emparejar" } else { "esperando" }}, código ${aesy.core.text(ask, "code") ?? ""}")
+            out.push("\n          ${if aesy.core.yes(ask, "theirs") { t("pide emparejar", "asks to pair") } else { t("esperando", "waiting") }}, ${t("código", "code")} ${aesy.core.text(ask, "code") ?? ""}")
         }
         out.push("\n")
     }
-    if out.is_empty() { "No hay equipos. Abrí Aesy o KDE Connect en el otro, en la misma red.\n" } else { out }
+    if out.is_empty() { t("No hay equipos. Abrí Aesy o KDE Connect en el otro, en la misma red.\n", "No devices. Open Aesy or KDE Connect on the other one, on the same network.\n") } else { out }
 }
 
 priv fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text)) }
@@ -203,8 +227,8 @@ priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.E
         let done = aesy.core.count(e, "done") ?? 0
         let total = std.num.max(aesy.core.count(e, "total") ?? done, 1)
         if state == "active" { print("\r$name  ${done * 100 / total} %  "); continue }
-        if state == "done" { print("\r$name  ${size_text(done)}, listo\n") } else {
-            print("\r$name  no se envió: ${aesy.core.reason(aesy.core.text(e, "why") ?? "", true)}\n")
+        if state == "done" { print("\r$name  ${size_text(done)}, ${t("listo", "done")}\n") } else {
+            print("\r$name  ${t("no se envió", "not sent")}: ${aesy.core.reason(aesy.core.text(e, "why") ?? "", in_spanish())}\n")
             failed = 1
         }
         left -= 1
@@ -212,20 +236,20 @@ priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.E
     failed
 }
 
-priv fn report(reply: std.json.Value) -> u8 needs { std.sys.Stdio } {
+priv fn report(reply: std.json.Value) -> u8 needs { std.sys.Stdio, std.sys.Env } {
     if aesy.core.yes(reply, "ok") { return 0 }
-    std.sys.Stdio.eprintln(aesy.core.reason(aesy.core.text(reply, "why") ?? "", true))
+    std.sys.Stdio.eprintln(aesy.core.reason(aesy.core.text(reply, "why") ?? "", in_spanish()))
     1
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         try { run()? } catch {
-            Stop.Usage => { std.sys.Stdio.eprintln(USAGE); 2 }
-            Stop.NoDaemon => { std.sys.Stdio.eprintln("El daemon no está corriendo."); 1 }
-            Stop.Closed => { std.sys.Stdio.eprintln("El daemon cerró la conexión."); 1 }
-            Stop.NoDevice => { std.sys.Stdio.eprintln("No hay un equipo con ese nombre o ID."); 1 }
-            Stop.Ambiguous => { std.sys.Stdio.eprintln("Hay más de un equipo así: usá el ID completo."); 1 }
+            Stop.Usage => { std.sys.Stdio.eprintln(t(USAGE, USAGE_EN)); 2 }
+            Stop.NoDaemon => { std.sys.Stdio.eprintln(t("El servicio no está corriendo: systemctl --user start aesy", "The service is not running: systemctl --user start aesy")); 1 }
+            Stop.Closed => { std.sys.Stdio.eprintln(t("El servicio cerró la conexión.", "The service closed the connection.")); 1 }
+            Stop.NoDevice => { std.sys.Stdio.eprintln(t("No hay un equipo con ese nombre o ID.", "No device has that name or ID.")); 1 }
+            Stop.Ambiguous => { std.sys.Stdio.eprintln(t("Hay más de un equipo así: usá el ID completo.", "More than one device matches: use the whole ID.")); 1 }
         }
     }
 }

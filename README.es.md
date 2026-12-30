@@ -1,0 +1,105 @@
+<div align="center">
+
+<img src="desktop/recursos/aesy.svg" width="112" alt="">
+
+# Aesy
+
+**Tu teléfono y tu PC, conectados.**
+
+Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Linux,<br>directo por tu propia red. Sin cuentas y sin servidores.
+
+[![Versión](https://img.shields.io/github/v/release/Alejopek/Aesy?color=3b5b96&label=versi%C3%B3n)](https://github.com/Alejopek/Aesy/releases/latest)
+[![Licencia](https://img.shields.io/badge/licencia-GPL--3.0--or--later-3b5b96)](LICENSE)
+![Plataformas](https://img.shields.io/badge/Linux%20(Wayland)%20%C2%B7%20Android%209%2B-3b5b96)
+[![Escrito en Blood](https://img.shields.io/badge/escrito%20en-Blood-9c2f3f)](https://github.com/anomalyco/blood)
+
+[Descargar](#descargar) · [Qué hace](#qué-hace) · [Seguridad](#seguridad-y-privacidad) · [Cómo está hecho](#cómo-está-hecho) · [English](README.md)
+
+<img src="docs/img/aesy.png" alt="Aesy en la PC y en el teléfono. Un hilo líquido une los dos equipos, con las acciones colgando, arriba de la música, las notificaciones y un archivo en camino.">
+
+</div>
+
+> [!WARNING]
+> **Aesy es experimental.** Nadie la auditó y depende de [Blood](https://github.com/anomalyco/blood), un compilador pre-alpha.
+> No le confíes nada que no puedas perder o que no deba filtrarse.
+
+## Qué hace
+
+|  |  |
+|---|---|
+| **Notificaciones** | Las ves en la PC, agrupadas por app y con sus imágenes. Respondé, usá sus botones o descartalas. |
+| **Archivos y carpetas** | Arrastralos a la ventana o compartilos desde Android. Las carpetas conservan su estructura, y quien manda sabe que llegaron enteros. |
+| **Portapapeles y texto** | Copiás de un lado y pegás del otro. Los enlaces se abren en el navegador. |
+| **Touchpad y teclado** | El teléfono mueve el puntero, con gestos de dos y tres dedos, y escribe en cualquier idioma. |
+| **Música y volumen** | Manejás lo que suena, en los dos sentidos y con su carátula. |
+| **Pantalla y cámaras** | Ves la pantalla y las cámaras del teléfono en la PC, derechas aunque lo gires. Usa [scrcpy](https://github.com/Genymobile/scrcpy). |
+| **Encontrar el teléfono** | Suena aunque esté en silencio, y cualquiera de los dos lados lo calla. |
+| **Fuera de casa** | Si los dos equipos están en tu red de [Tailscale](https://tailscale.com), se encuentran solos. |
+| **Una sola cara** | Colores Material You que siguen a tu escritorio, y el teléfono cambia con él. En español y en inglés. |
+
+Habla el protocolo 8 de KDE Connect con código propio: también se empareja con el KDE Connect de otra PC. Todavía faltan SMS,
+llamadas, comandos remotos, diapositivas y ver los archivos del teléfono. [Qué anda y cómo se comprobó](docs/PARIDAD.md).
+
+<div align="center">
+<img src="docs/img/telefono.png" alt="La app: inicio, touchpad, permisos y ajustes.">
+</div>
+
+## Descargar
+
+Se instala en los dos lados. Todo está en la [página de versiones](https://github.com/Alejopek/Aesy/releases/latest), con su suma de control.
+
+| Sistema | |
+|---|---|
+| **Android 9 o posterior** (arm64) | `Aesy-0.1.0-arm64.apk` |
+| **Arch Linux** | `yay -S aesy-bin` |
+| **Debian 13, Ubuntu 24.04** o posterior | `sudo apt install ./aesy_0.1.0_amd64.deb` |
+| **Fedora 40** o posterior | `sudo dnf install ./aesy-0.1.0-1.x86_64.rpm` |
+| **Cualquier otro** con systemd y glibc 2.39 | `Aesy-0.1.0-x86_64.AppImage` |
+
+Hace falta Wayland y una placa con Vulkan u OpenGL. El touchpad, el teclado y el portapapeles le piden al compositor
+protocolos que tienen Hyprland, Sway, niri y otros, y GNOME no. Por ahora solo se usó en Hyprland.
+
+### La primera conexión
+
+1. En Arch, encendé el servicio: `systemctl --user enable --now aesy`. Los otros paquetes lo encienden al entrar en la sesión, y la AppImage al abrirla.
+2. Abrí Aesy en el teléfono y en la PC, los dos en la misma red.
+3. Tocá el otro equipo, fijate que los dos muestren el **mismo código** y aceptá de los dos lados.
+
+Después encendé lo que quieras para cada equipo: archivos, portapapeles, touchpad y teclado empiezan apagados. Si tenés un
+firewall, abrí el puerto 1716 en TCP y UDP. Aesy puede convivir con KDE Connect.
+
+## Seguridad y privacidad
+
+- Todo va por TLS, directo de un equipo al otro. Cada uno recuerda el certificado del otro, y si cambia se corta la conexión.
+- Los permisos son por equipo y por función. Lo que da control sobre la PC empieza apagado.
+- El servicio corre sin root, encerrado por systemd: solo puede escribir en su carpeta y en Descargas.
+- Sin telemetría. Hay dos cosas que usan internet, y las dos se ven en Ajustes: las carátulas que un reproductor solo da
+  como dirección web, y **Buscar actualización**, solo cuando lo tocás.
+
+El [modelo de amenazas](docs/AMENAZAS.md) dice de qué protege y de qué no. ¿Encontraste un agujero? Mirá [SECURITY.md](SECURITY.md).
+
+## Cómo está hecho
+
+Aesy empezó como una pregunta: ¿alcanza [Blood](https://github.com/anomalyco/blood), un lenguaje muy joven, para una
+aplicación de verdad? Dos tercios del código son Blood: el protocolo, el servicio, la ventana y la interfaz de la app. El
+resto es Kotlin, donde Android exige sus propias clases, y un poco de C para TLS y Wayland.
+
+```
+core/      el protocolo y las reglas, sin entrada ni salida: el mismo código corre en la PC y en el teléfono
+daemon/    el servicio           desktop/  la ventana          cli/  la línea de comandos
+mobile/    la app de Android     linux/    D-Bus, MPRIS, PulseAudio y avisos, en Blood puro
+native/    el C que no se pudo evitar
+```
+
+El servicio usa unos 12 MB de memoria y nada de CPU en reposo. Escondida, la ventana no dibuja nada. El registro honesto de
+qué salió bien, qué costó y qué fallas del compilador aparecieron está en [docs/BLOOD.md](docs/BLOOD.md).
+
+## Colaborar
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explica cómo compilarla y correr las pruebas. Además: [decisiones](docs/DECISIONES.md),
+[código que no es Blood, y por qué](docs/FRONTERAS.md), [paridad con KDE Connect](docs/PARIDAD.md) y [plan](docs/PLAN.md).
+
+## Licencia
+
+[GPL-3.0-or-later](LICENSE). Aesy no tiene relación con KDE. Incluye la letra [Rubik](https://github.com/googlefonts/rubik) (OFL) y
+[wgpu-native](https://github.com/gfx-rs/wgpu-native) (MIT o Apache-2.0).

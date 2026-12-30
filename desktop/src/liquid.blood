@@ -18,11 +18,16 @@ fn swing(x: f32) -> f32 { 4.0 * x * (1.0 - x) }
 /// El borde de un relleno. Los triángulos salen con dientes; un trazo fino encima los tapa.
 priv fn hem(ink: ui.Color) -> ui.canvas.StrokeStyle { stroke(1.5, ink) }
 
-/// Rellena una forma que se ve entera desde su centro. `reach` da el radio en cada ángulo.
-fn fill_round(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, steps: u64, ink: ui.Color, rim: ui.Color, reach: |f32| -> f32) {
+/// Rellena una forma que se ve entera desde su centro. `reach` da el radio en cada ángulo. `corner`: si es un cuadrado
+/// blando, su medio ancho y su medio alto; los pasos se juntan en las esquinas, que es donde se notan.
+fn fill_round(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, steps: u64, ink: ui.Color, rim: ui.Color, corner: Option<(f32, f32)>, reach: |f32| -> f32) {
     let was = pt(at.x + reach(0.0), at.y)
     for i in 1..(steps + 1) {
         let a = TAU * i.to_f32() / steps.to_f32()
+        if corner is .Some(half) {
+            let near = a + 0.17 * std.f32.sin(4.0 * a)
+            a = std.f32.atan2(half.1 * std.f32.sin(near), half.0 * std.f32.cos(near))
+        }
         let r = reach(if i == steps { 0.0 } else { a })
         let here = pt(at.x + r * std.f32.cos(a), at.y + r * std.f32.sin(a))
         c.tri(at, was, here, ink, rim, rim, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
@@ -68,12 +73,12 @@ priv fn Vessel.half(vessel: Vessel, x: f32, a: f32, b: f32) -> f32 {
 
 /// Una galleta de borde ondulado. `depth`: cuánto se marcan los pétalos.
 fn paint_cookie(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, petals: f32, depth: f32, turn: f32, ink: ui.Color, rim: ui.Color) {
-    fill_round(mut c, at, 60, ink, rim) { a => r * (1.0 - depth + depth * std.f32.cos(petals * (a - turn))) }
+    fill_round(mut c, at, 60, ink, rim, .None) { a => r * (1.0 - depth + depth * std.f32.cos(petals * (a - turn))) }
 }
 
 /// Un cuerpo que respira: cuadrado blando con el borde apenas vivo. `ball` de 0 a 1 lo vuelve una gota redonda.
 fn paint_body(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, a: f32, b: f32, ball: f32, live: f32, time: f32, ink: ui.Color, rim: ui.Color) {
-    fill_round(mut c, at, 50, ink, rim) { t => mix(soft_reach(t, a, b), (a + b) * 0.5, ball) + live * (std.f32.sin(3.0 * t + time * 1.3) + 0.6 * std.f32.sin(2.0 * t - time * 0.9)) }
+    fill_round(mut c, at, 50, ink, rim, .Some((a, b))) { t => mix(soft_reach(t, a, b), (a + b) * 0.5, ball) + live * (std.f32.sin(3.0 * t + time * 1.3) + 0.6 * std.f32.sin(2.0 * t - time * 0.9)) }
 }
 
 /// La ola a `x` del centro, de -1 a 1 sobre el ancho.

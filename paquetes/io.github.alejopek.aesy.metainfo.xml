@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.alejopek.aesy</id>
+  <name>Aesy</name>
+  <summary>Your phone and your PC, connected</summary>
+  <summary xml:lang="es">Tu teléfono y tu PC conectados</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.alejopek">
+    <name>Alejopek</name>
+  </developer>
+  <description>
+    <p>Aesy links your Linux PC and your Android phone directly, over your own network: notifications, files, clipboard, music, volume, a touchpad and the phone's screen. No accounts, no servers and no statistics.</p>
+    <p>It speaks KDE Connect's protocol, so it also works with its official apps.</p>
+    <p>It is experimental, nobody has audited it and it depends on a compiler still in development.</p>
+    <p xml:lang="es">Aesy une tu PC con Linux y tu teléfono Android directo, por tu propia red: avisos, archivos, portapapeles, música, volumen, un touchpad y la pantalla del teléfono. Sin cuentas, sin servidores y sin estadísticas.</p>
+    <p xml:lang="es">Habla el protocolo de KDE Connect, así que también anda con sus aplicaciones oficiales.</p>
+    <p xml:lang="es">Es experimental, nadie la auditó y depende de un compilador en desarrollo.</p>
+  </description>
+  <launchable type="desktop-id">aesy.desktop</launchable>
+  <url type="homepage">https://github.com/Alejopek/Aesy</url>
+  <url type="bugtracker">https://github.com/Alejopek/Aesy/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/Alejopek/Aesy/main/docs/img/ventana.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-30"/>
+  </releases>
+</component>

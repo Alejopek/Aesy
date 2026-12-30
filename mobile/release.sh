@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 # release.sh [OPCIONES DE GRADLE]
+# Con AESY_FIRMA, la ruta de un PKCS#12 con la clave `aesy` y su contraseña al lado en un `.clave`, queda firmado para
+# publicar. Sin eso va con la clave de pruebas, y Android no deja actualizar de una a la otra.
 export PATH="$HOME/.blood/toolchains/v0.0.26:$PATH"
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME="$HOME/Android/Sdk"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
@@ -27,3 +29,10 @@ cd android
 cd ../.blood-native
 hash=$(rg -o '[0-9a-f]{16}' app.release.js)
 rg -qa "$hash" android/arm64-v8a/libbloodapp.so || { echo "El JavaScript y la biblioteca nativa no son del mismo código" >&2; exit 1; }
+
+if [[ -n ${AESY_FIRMA:-} ]]; then
+    apk=../android/app/build/outputs/apk/release/app-release.apk
+    herramientas=("$ANDROID_HOME"/build-tools/*)
+    "${herramientas[-1]}/apksigner" sign --ks "$AESY_FIRMA" --ks-key-alias aesy --ks-pass "file:${AESY_FIRMA%.p12}.clave" "$apk"
+    "${herramientas[-1]}/apksigner" verify --print-certs "$apk" | head -n 2
+fi

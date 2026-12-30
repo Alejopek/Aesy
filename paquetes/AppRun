@@ -1,0 +1,18 @@
+#!/bin/sh
+# Abre la ventana. Con una orden (`devices`, `ping`…) hace de `aesy`.
+aca=$(dirname -- "$(readlink -f -- "$0")")
+[ $# -eq 0 ] || exec "$aca/usr/bin/aesy" "$@"
+# El servicio va con el mismo encierro que instalado, en una unidad que dura hasta cerrar la sesión. Se copia afuera porque
+# esta imagen se desmonta. Si ya hay un Aesy instalado, se usa ese.
+unidad=$XDG_RUNTIME_DIR/systemd/user/aesy.service casa=$HOME/.local/share/aesy-appimage
+if [ -e "$unidad" ] || ! systemctl --user cat aesy.service >/dev/null 2>&1; then
+    que=start
+    if ! cmp -s "$aca/usr/bin/aesyd" "$casa/aesyd"; then
+        mkdir -p "$casa" && cp "$aca/usr/bin/aesyd" "$casa/aesyd.nuevo" && mv -f "$casa/aesyd.nuevo" "$casa/aesyd"
+        que=restart
+    fi
+    mkdir -p "${unidad%/*}"
+    sed 's|/usr/bin/aesyd|%h/.local/share/aesy-appimage/aesyd|' "$aca/usr/lib/systemd/user/aesy.service" >"$unidad"
+    systemctl --user daemon-reload && systemctl --user "$que" aesy.service
+fi
+exec "$aca/usr/bin/aesy-ventana"

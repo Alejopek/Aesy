@@ -65,6 +65,27 @@ def with_pictures():
                    aesyBadge=badge, aesyPhoto=face, aesyPicture=shot)]
 
 
+def showcase():
+    """La de las capturas del README: gente, temas y mensajes inventados."""
+    def note(key, app, title, text, tile, face=None, **more):
+        extra = {"aesyPhoto": face} if face else {}
+        return packet("notification", id=key, appName=app, title=title, text=text, time="1798640400000", isClearable=True, silent=False,
+                      aesyBadge=picture("notice", "-size", "96x96", f"xc:{tile[0]}", "-fill", "white", "-draw", tile[1]), **extra, **more)
+    cover = picture("player", "-size", "320x320", "gradient:#f7a072-#3d2c8d", "-fill", "#ffe9b8", "-draw", "circle 214,128 214,78",
+                    "-fill", "#5b3fa0", "-draw", "polygon 0,230 90,140 170,215 250,160 320,220 320,320 0,320",
+                    "-fill", "#1d1447", "-draw", "polygon 0,280 120,215 220,275 320,235 320,320 0,320")
+    face = picture("notice", "-size", "128x128", "gradient:#ffcf9f-#e2725b", "-fill", "#4a2545", "-draw", "circle 64,52 64,28", "-draw", "ellipse 64,128 44,46 0,360")
+    return [devices({**PHONE, "name": "Pixel 9"}, {**LAPTOP, "name": "Laptop", "online": True}), BATTERY,
+            packet("mpris", playerList=["Music"]),
+            packet("mpris", player="Music", title="Harbour Lights", artist="Paper Boats", album="", isPlaying=True, canPause=True, canPlay=True, canGoNext=True,
+                   canGoPrevious=True, canSeek=True, pos=74000, length=212000, volume=60, aesyArt=cover),
+            packet("systemvolume", sinkList=[{"name": "s", "description": "Phone", "volume": 60, "maxVolume": 100, "muted": False}]),
+            note("n1", "Calendar", "Design review", "Today, 15:00 – 15:45", ("#3b6fe0", "roundrectangle 26,30 70,68 6,6")),
+            note("n2", "Mail", "Your parcel is on its way", "It arrives tomorrow between 9 and 13.", ("#d9553f", "polygon 22,32 74,32 48,54")),
+            note("n3", "Messages", "Sam", "Are you still coming at eight, or shall we save you a plate? 🍝", ("#1f9d62", "circle 48,46 48,24"), face, requestReplyId="r1"),
+            transfer(3, "Patagonia trip.mp4", 100 << 20, 700 << 20, "active", True), transfer(3, "Patagonia trip.mp4", 420 << 20, 700 << 20, "active", True)]
+
+
 SCENES = {
     "nadie": [devices()],
     "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, TAILNET, BATTERY, *NOTICES, *MEDIA],
@@ -86,8 +107,8 @@ SCENES = {
 
 def main():
     path, scene = sys.argv[1], sys.argv[2]
-    if scene == "imagenes":
-        SCENES[scene] = with_pictures()
+    if scene in ("imagenes", "muestra"):
+        SCENES[scene] = with_pictures() if scene == "imagenes" else showcase()
     log = open(sys.argv[3], "a") if len(sys.argv) > 3 else None
     server = socket.socket(socket.AF_UNIX)
     server.bind(path)
