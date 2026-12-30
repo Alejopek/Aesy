@@ -48,12 +48,12 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb(Feed), Mirror { show: Feed, phone: Plugged }, Unmirror }
+enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror }
 
 
 /// Un botón que se está manteniendo apretado.
 @derive(Eq, Show)
-struct Hold { id: str, at: u64 }
+struct Hold { id: str, at: u64 = 0 }
 
 @derive(Eq)
 enum Msg {
@@ -134,12 +134,20 @@ struct State {
     all_apps: bool = false
     folded: bool = false
     hold: Option<Hold> = .None
-    armed: bool = false
+    /// El equipo que espera el segundo Enter para descartar todas.
+    armed: str = ""
     /// Cuándo se descartaron todas.
     swept: u64 = 0
     spilled: bool = false
     mirroring: bool = false
     mirror: Mirror = .Idle
+    /// De qué equipo es.
+    mirror_of: str = ""
+    tilt: Tilt = Tilt {}
+    /// Este scrcpy es anterior a la 4.0.
+    old_scrcpy: bool = false
+    /// El socket de Hyprland, para girar la imagen de la cámara. Vacío en otro escritorio.
+    hypr: str = ""
     /// Es hora de mirar cómo le va a `scrcpy`.
     mirror_due: bool = false
     pictures: Vec<Picture> = []
@@ -246,6 +254,7 @@ fn State.take(mut s: State, news: aesy.model.News) {
                 s.picked = id.clone()
                 s.page = .Device
                 s.app = .Some(n.app.clone())
+                s.folded = false
                 s.write_in(.Reply { device: id.clone(), notice: notice.clone(), to: to.clone() })
             } else { s.say(s.t("Ese aviso ya no acepta respuestas.", "That notification no longer takes replies.")) }
             return
@@ -300,20 +309,23 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .App(app) => s.app = if s.app == .Some(app.clone()) { .None } else { .Some(app) }
         .Apps => s.all_apps = !s.all_apps
         .Sweep { id, app } => s.sweep(id, app)
-        .Fold => { s.folded = !s.folded; s.app = .None; s.armed = false }
-        .Hold(id) => { s.hold = .Some(Hold { id: move id, at: s.now }); s.armed = false }
+        .Fold => { s.folded = !s.folded; if !(s.typing is .Reply { .. }) { s.app = .None }; s.armed = "" }
+        .Hold(id) => { s.hold = .Some(Hold { id: move id }); s.armed = "" }
         .LetGo => s.hold = .None
-        .Arm(id) => if s.armed { s.armed = false; s.sweep(id, .None) } else { s.armed = true }
+        .Arm(id) => if s.armed == id { s.armed = ""; s.sweep(id, .None) } else { s.armed = id }
         .Hint => if s.now > s.swept + 1500000000 { s.say(s.t("Mantené apretado para descartar todas.", "Press and hold to dismiss all.")) }
         .Spill => s.spilled = !s.spilled
         .Player { id, name } => if s.model.at(id) is .Some(i) { s.model.devices[i].player = move name }
         .Mirroring => s.mirroring = !s.mirroring
         .Screens { id, on } => {
             s.prefs.screens.retain { x => x != id }
-            if on { s.prefs.screens.push(id) } else { s.wishes.push(.Unmirror) }
+            if on { s.prefs.screens.push(id) } else if s.mirror_of == id { s.wishes.push(.Unmirror) }
             s.wishes.push(.Prefs)
         }
-        .Watch(show) => if s.device() is .Some(d) && s.prefs.screens.contains(d.id) { s.wishes.push(.Adb(show)) }
+        .Watch(show) => if s.device() is .Some(d) && s.prefs.screens.contains(d.id) {
+            s.wishes.push(.Unmirror)
+            s.wishes.push(.Adb { show, id: d.id })
+        }
         .Unmirror => s.wishes.push(.Unmirror)
         .Tend => s.mirror_due = true
         .Forget(host) => s.orders.push(order("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) }))
@@ -325,7 +337,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Source(source) => { s.source = source; s.wishes.push(.Source) }
         .Toast(text) => s.say(text)
         .Hush(no) => if no == s.toast_no { s.toast = "" }
-        .Escape => if !(s.typing is .None) { s.typing = .None } else if !(s.page is .Device) { s.page = .Device } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = false }
+        .Escape => if !(s.typing is .None) { s.typing = .None } else if !(s.page is .Device) { s.page = .Device } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = "" }
         .Quit => cmds.quit()
     }
 }
@@ -345,6 +357,8 @@ fn State.sweep(mut s: State, id: str, app: Option<str>) {
 /// Un botón apretado el tiempo suficiente hace lo suyo sin esperar a que lo suelten.
 fn State.squeeze(mut s: State) {
     let hold = s.hold.clone() ?? return
+    // Quieta, la ventana puede llevar rato sin mirar la hora: se cuenta desde que la mira.
+    if hold.at == 0 { s.hold = .Some(Hold { at: s.now, ..hold }); return }
     if s.now < hold.at + HOLD { return }
     s.hold = .None
     s.sweep(hold.id, .None)

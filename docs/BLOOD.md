@@ -74,14 +74,14 @@ Líneas con contenido, sin pruebas, sin lo generado y sin los programas de prueb
 
 | Parte | Blood | Otro |
 |---|---:|---:|
-| `core/`, `model/`, `theme/`, `sound/` | 3267 | 0 |
-| `daemon/`, `cli/` | 2407 | 0 |
-| `linux/` | 4095 | 0 |
-| `desktop/` | 2994 | 0 |
-| `native/` | 259 | 1770 C |
-| `mobile/src`, `mobile/bridge` | 2145 | 33 Java |
-| `mobile/modules` | 0 | 5613 Kotlin |
-| **Total** | **15167 (67 %)** | **7416** |
+| `core/`, `model/`, `theme/`, `sound/` | 3315 | 0 |
+| `daemon/`, `cli/` | 2445 | 0 |
+| `linux/` | 4167 | 0 |
+| `desktop/` | 3128 | 0 |
+| `native/` | 314 | 1770 C |
+| `mobile/src`, `mobile/bridge` | 2251 | 33 Java |
+| `mobile/modules` | 0 | 6260 Kotlin |
+| **Total** | **15620 (66 %)** | **8063** |
 
 Casi todo lo que no es Blood está en Android: servicio, TLS, avisos, archivos y sesiones multimedia.
 
@@ -96,13 +96,19 @@ con la PC en 2,4 GHz.
 | Memoria del daemon < 40 MB | 11,8 MB; 12,5 MB después de 120 archivos | Sí |
 | Ventana oculta: 0 cuadros | 0 | Sí |
 | Ventana visible sin perder cuadros | 60 por segundo enviando. Con todo en movimiento, 4,5 % de un núcleo; en «Ahorro», 0,1 % | Sí |
-| Entrada remota p95 < 20 ms | 0,21 ms, sin Wi-Fi ni pantalla en el medio | Falta el teléfono |
+| Entrada remota p95 < 20 ms | 0,21 ms, sin Wi-Fi ni pantalla en el medio. Desde el touchpad del Redmi, 12 ms | Sí |
 | Transferencia >= 80 % de iperf3 | 99, 98 y 97 % en enlaces virtuales de 100, 400 y 800 Mbit/s con 4 ms de ida y vuelta. Redmi: 84 a 104 Mbit/s de ida y 83 a 95 de vuelta, contra 92 a 102 de TCP pelado | Sí |
 | Reconexión < 3 s | 40 ms si el otro reinicia, 680 ms si se corta la red. Redmi: 74 a 321 ms al reiniciar la PC, 20 de 20 | Falta cortar el Wi-Fi del teléfono |
 | Resistencia, 8 h | RESISTENCIA | |
 
-La ventana usa 48 a 69 MB (PSS), contra 161 de la prueba B, y abre en 142 ms. El daemon, 3 a 7 MB; `kdeconnectd` en la
+La ventana usa 48 a 79 MB (PSS), contra 161 de la prueba B, y abre en 142 ms. Aparte, en una placa integrada la memoria de
+video sale de la RAM: 45 a 80 MB, contra 221 a 247 con la `wgpu-native` publicada. Con todo en movimiento a 1808x1018 usa 5 %
+de un núcleo y 10 a 14 % de la placa; oculta o sin foco, cero. El daemon, 3 a 7 MB; `kdeconnectd` en la
 misma PC, 21 MB.
+
+La app en el Redmi, abierta y en movimiento: 49 % de un núcleo y 163 MB; en segundo plano, 0,14 %. Con el SVG de Blood
+Native gastaba 90 a 99 % y la memoria subía sola hasta 546 MB, porque arma una imagen entera en cada cuadro. De lo que
+queda, el código en Blood es cerca del 7 %: el resto es lo que cuesta presentar un cuadro.
 
 Una noche con el Redmi por Wi-Fi: 2 h 50 min sin perderlo, 10 a 12 MB y 0,02 % de CPU.
 
@@ -127,7 +133,7 @@ Una noche con el Redmi por Wi-Fi: 2 h 50 min sin perderlo, 10 a 12 MB y 0,02 % d
 - **Versiones que no se alinean.** Blood Native 0.2.2 pide Blood 0.0.23 y la API de layer-shell existe
   desde 0.0.26, con tres días de diferencia. Hubo que forzar la versión.
 - **La receta de wgpu de `pkg/ui` no sirve si `ui` es una dependencia externa.** Blood rechaza headers
-  fuera del paquete. Se resolvió con un compilador envuelto (`spikes/b-ui/wgpu-clang`).
+  fuera del paquete. Se resolvió con un compilador envuelto (`native/wgpu/wgpu-clang`).
 - **`ui.app.Runner` no expone las opciones de layer-shell.** Se llama al símbolo interno
   `blood_linux_stage_layer`, que puede cambiar sin aviso.
 - **Clang 23.1.4, el de Arch, compila mal algunos bucles con `-O2`.** Blood lo avisa. Se compila con Clang 22.

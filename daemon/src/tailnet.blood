@@ -24,18 +24,19 @@ fn tailnet_answer(b: [u8]) -> Option<Vec<Peer>> {
     let out: Vec<Peer> = []
     // Los pares vienen en un objeto, con su clave pública de nombre.
     if root.get_view("Peer") is .Some(peers) && peers is .Object { values, .. } {
-        for i in 0..values.len() {
+        // Primero los que están en línea: son los que tienen que entrar.
+        for online in [true, false] { for i in 0..values.len() {
             if out.len() == MAX_PEERS { break }
             let p = values.get(i)
-            if aesy.core.count(p, "UserID") != .Some(me) { continue }
+            if aesy.core.count(p, "UserID") != .Some(me) || aesy.core.yes(p, "Online") != online { continue }
             for text in aesy.core.strings(p, "TailscaleIPs") {
                 if (try std.sys.Ipv4Addr.parse(text)) is .Ok(ip) {
                     let kind = match aesy.core.text(p, "OS") ?? "" { "android" | "iOS" => "phone", _ => "desktop" }
-                    out.push(Peer { name: aesy.core.clean_line(aesy.core.text(p, "HostName") ?? "", 32), kind, ip, online: aesy.core.yes(p, "Online") })
+                    out.push(Peer { name: aesy.core.clean_line(aesy.core.text(p, "HostName") ?? "", 32), kind, ip, online })
                     break
                 }
             }
-        }
+        } }
     }
     .Some(out)
 }

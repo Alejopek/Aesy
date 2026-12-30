@@ -213,7 +213,10 @@ fn Daemon.send_raw(mut d: Daemon, at: aesy.core.Now, id: str, root: std.json.Val
 fn Daemon.send(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message, mut queue: Vec<aesy.core.Action>) -> Option<str> {
     // KDE Connect no sabe de apagar: a ese solo se lo puede hacer sonar.
     if message is .Ring(true) && !d.core.accepts(id, "aesy.ring") { return .Some(d.core.send(at, id, .Find, mut queue).err()?.name()) }
-    .Some(d.core.send(at, id, message, mut queue).err()?.name())
+    let sent = d.core.send(at, id, message, mut queue)
+    // Con un teléfono que no sabe contarlo la cámara se ve igual: no es un error para mostrar.
+    if message is .TurnAsk(_) { return .None }
+    .Some(sent.err()?.name())
 }
 
 fn Daemon.set_host(mut d: Daemon, host: str, on: bool) -> Option<str> needs { World } {

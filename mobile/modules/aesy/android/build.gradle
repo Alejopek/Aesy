@@ -14,3 +14,8 @@ android {
         targetSdk 36
     }
 }
+
+dependencies {
+    // La misma que ya trae React Native.
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}

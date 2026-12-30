@@ -15,8 +15,8 @@ test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
     let key = Input { gesture: .Text("ñ"), shift: true, ctrl: true, alt: true, meta: true, ack: true }
     let sum = std.text.repeat("0a", 16)
     let all: Vec<Message> = [
-        .Ring(true), .Ring(false), .Ringing(true), .PictureAsk { of: .Player, key: sum.clone() }, .Picture(Picture { of: .Notice, key: sum.clone(), data: "AAAA" }),
-        .Notice(Notice { id: "a", app: "b", title: "c", text: "d", badge: sum.clone(), photo: sum.clone(), picture: sum.clone() }), .Player(Player { name: "x", art: .Some(sum.clone()) }), .Player(Player { name: "x", art: .Some("") }),
+        .Ring(true), .Ring(false), .Ringing(true), .TurnAsk(true), .TurnAsk(false), .Turn(0), .Turn(270), .PictureAsk { of: .Player, key: sum.clone() }, .Picture(Picture { of: .Notice, key: sum.clone(), data: "AAAA" }),
+        .Notice(Notice { id: "a", app: "b", title: "c", text: "d", badge: sum.clone(), photo: sum.clone(), picture: sum.clone() }), .Player(Player { name: "x", art: .Some(sum.clone()) }), .Player(Player { name: "x", art: .Some(""), art_url: .Some("https://a.b/c?d=e") }),
         .Ping { text: "" }, .Ping { text: "hola" },
         .Battery(Battery { percent: .Some(100), charging: true }), .Battery(Battery { percent: .None, charging: false, low: true }),
         .Find, .Theme(Theme { dark: true, colours: Vec.filled<u32>(16, 0xffffff) }), .Text("a\nb"), .Link("https://a.b/c?d=e"),
@@ -40,6 +40,11 @@ test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
     for c in [Control.Play, .Pause, .Toggle, .Stop, .Next, .Previous, .Seek(-5), .Position(9), .Volume(100), .Shuffle(true), .Repeat(.None), .Repeat(.Playlist)] {
         assert back(.PlayerDo { player: "mpv", control: c })
     }
+}
+
+test "LI-1: lo que no es un cuarto de vuelta o una dirección razonable no entra" {
+    for bad in ["45", "360", "-90", "\"90\"", "null"] { assert read("{\"type\":\"aesy.turn\",\"body\":{\"turn\":$bad}}") is .None }
+    assert body("mpris", "{\"player\":\"x\",\"albumArtUrl\":\"https://a/${"x".repeat(1024)}\"}") is .Some(.Player(p)) && p.art_url is .None
 }
 
 test "AR-1: un nombre de archivo nunca es una ruta" {

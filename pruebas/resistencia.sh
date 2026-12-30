@@ -27,6 +27,8 @@ while ((SECONDS < fin)); do
     vueltas=$((vueltas + 1))
     # Recién con todo usado una vez se sabe cuánto ocupa.
     if ((vueltas == 10)); then m0=$(memoria "$pa") f0=$(abiertos "$pa"); fi
+    # Si se corta antes, queda lo medido hasta ahí.
+    ((vueltas % 500 == 0)) && echo "      a los $SECONDS s: $vueltas vueltas, $rotas fallidas, peor vuelta $peor ms, $(memoria "$pa") KiB, $(abiertos "$pa") archivos"
     ((dura > 600)) && sleep 5
 done
 m1=$(memoria "$pa") f1=$(abiertos "$pa")

@@ -40,8 +40,8 @@ class SnapshotState {
 
     /** Este teléfono suena porque se lo pidieron. Lo de los otros equipos llega como `aesy.ringing`. */
     @Synchronized
-    fun ringing(on: Boolean): JsonObj {
-        ringing = JsonObj().put("event", "ringing").put("on", on)
+    fun ringing(on: Boolean, by: String): JsonObj {
+        ringing = JsonObj().put("event", "ringing").put("on", on).put("by", by)
         return ringing
     }
 

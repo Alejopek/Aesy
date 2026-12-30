@@ -33,7 +33,9 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
     private var coverKey: String? = null
     private var volume: VolumeProvider? = null
     private var volumeOf: RemotePlayerId? = null
-    private var pendingVolume: Int? = null
+    private val pending = PendingVolume({ main.postDelayed(it, VOLUME_WINDOW_MS) }) { id, level ->
+        ask(id.deviceId) { put("player", id.player).put("setVolume", level) }
+    }
 
     init {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.aesy_channel_remote_media), NotificationManager.IMPORTANCE_LOW).apply {
@@ -105,6 +107,11 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
         ask(id.deviceId) { put("player", id.player).put("action", action) }
     }
 
+    /** Cambió si se bajan o no: la que se muestra se vuelve a pedir. */
+    fun recover() {
+        main.post { coverKey = null; shown = null; render() }
+    }
+
     fun pictureReady(key: String, bytes: ByteArray) {
         main.post {
             if (key != coverKey) return@post
@@ -133,7 +140,12 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
             return
         }
         // El elegido todavía no contó qué suena: queda lo de antes hasta que conteste.
-        val state = players.selected() ?: return
+        val state = players.selected()
+        if (state == null) {
+            // Salvo que lo de antes ya no exista: los botones no serían de lo que se ve.
+            if (shown?.let { players.has(it.id) } == false) hide()
+            return
+        }
         // Lo que ya estaba en pausa al conectarse no aparece solo.
         if (!session.isActive && !state.isPlaying) return
         if (coverKey != state.artKey) {
@@ -182,7 +194,7 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
         val provider = volume
         if (provider != null && volumeOf == state.id) {
             // Mientras se está moviendo desde acá, lo que contesta la PC ya es viejo.
-            if (pendingVolume == null && provider.currentVolume != level) provider.currentVolume = level
+            if (!pending.moving && provider.currentVolume != level) provider.currentVolume = level
             return
         }
         volumeOf = state.id
@@ -194,7 +206,7 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
 
             private fun move(to: Int) {
                 currentVolume = to
-                sendVolume(state.id, to)
+                pending.move(state.id, to)
             }
         }.also(session::setPlaybackToRemote)
     }
@@ -203,17 +215,6 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
         volume = null
         volumeOf = null
         session.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-    }
-
-    /** A lo sumo un paquete por ventana, y siempre el último. */
-    private fun sendVolume(id: RemotePlayerId, level: Int) {
-        val waiting = pendingVolume != null
-        pendingVolume = level
-        if (waiting) return
-        main.postDelayed({
-            pendingVolume?.let { last -> ask(id.deviceId) { put("player", id.player).put("setVolume", last) } }
-            pendingVolume = null
-        }, VOLUME_WINDOW_MS)
     }
 
     private fun askList(deviceId: String) = ask(deviceId) { put("requestPlayerList", true) }

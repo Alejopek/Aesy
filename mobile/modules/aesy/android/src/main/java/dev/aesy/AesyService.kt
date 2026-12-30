@@ -18,7 +18,6 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.Build
-import android.provider.Settings
 import android.util.AtomicFile
 import android.util.Log
 import dev.aesy.module.R
@@ -45,6 +44,9 @@ class AesyService : Service() {
         private const val KEY_HOSTS = "manual_hosts"
         private const val PREFS_REMOTE_MEDIA = "aesy_remote_media"
         private const val KEY_REMOTE_MEDIA = "on"
+        private const val KEY_WEB_COVERS = "covers"
+        /** Lo que Android puede tardar por su cuenta en conectar el lector de avisos. */
+        private const val LISTENER_GRACE_MS = 10_000L
 
         val ACCEPTS = PluginContracts.ACCEPTS
         val SENDS = PluginContracts.SENDS
@@ -152,6 +154,7 @@ class AesyService : Service() {
         notificationsPlugin = NotificationPlugin(this)
         mediaPlugin = MediaPlugin(this)
         picturePlugin = PicturePlugin { line -> eventSink?.invoke(line) }
+        picturePlugin.webCovers = getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).getBoolean(KEY_WEB_COVERS, true)
         remoteMediaPlugin = RemoteMediaPlugin(this).also {
             it.setEnabled(getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).getBoolean(KEY_REMOTE_MEDIA, true))
         }
@@ -166,6 +169,7 @@ class AesyService : Service() {
         plugins.add(picturePlugin)
         plugins.add(remoteMediaPlugin)
         plugins.add(clipboardPlugin)
+        plugins.add(TurnPlugin(this))
 
         handlerThread = HandlerThread("aesy-engine").apply { start() }
         handler = Handler(handlerThread.looper)
@@ -234,6 +238,7 @@ class AesyService : Service() {
                                 val packet = event.obj("packet")
                                 if (id != null && packet != null && packet.str("type") != "aesy.picture") snapshotState.packet(id, packet)
                                 if (packet?.str("type") == "aesy.picture") return
+                                packet?.let(picturePlugin::noteLink)
                             }
                             if (event.str("event") == "transfer") snapshotState.transfer(line)
                         }
@@ -281,6 +286,7 @@ class AesyService : Service() {
                 broadcastAnnouncement()
             }
         }
+        handler.postDelayed({ if (!shuttingDown) AesyNotificationListener.revive(this) }, LISTENER_GRACE_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -343,6 +349,13 @@ class AesyService : Service() {
             val on = parsed.bool("on") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
             getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).edit().putBoolean(KEY_REMOTE_MEDIA, on).apply()
             remoteMediaPlugin.setEnabled(on)
+            return JsonObj().put("ok", true).toJson()
+        }
+        if (parsed.str("do") == "web_covers") {
+            val on = parsed.bool("on") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).edit().putBoolean(KEY_WEB_COVERS, on).apply()
+            picturePlugin.webCovers = on
+            remoteMediaPlugin.recover()
             return JsonObj().put("ok", true).toJson()
         }
         if (parsed.str("do") == "open") {
@@ -417,21 +430,17 @@ class AesyService : Service() {
 
     fun storePicture(of: String, key: String, bytes: ByteArray, current: Set<String>): Boolean = picturePlugin.keepOwn(of, key, bytes, current)
 
-    fun hasOwnPicture(key: String): Boolean = picturePlugin.ownCached(key)
+    fun hasBadge(key: String): Boolean = picturePlugin.ownBadge(key)
 
     fun markPictureSent(deviceId: String, of: String, key: String) = picturePlugin.markSent(deviceId, of, key)
 
-    fun ringing(on: Boolean) {
-        val event = snapshotState.ringing(on).toJson()
+    fun ringing(on: Boolean, by: String) {
+        val event = snapshotState.ringing(on, by).toJson()
         eventSink?.invoke(event)
     }
 
     private fun statusJson(): String {
-        val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
-        val notificationAccess = enabled.split(':').any { flat ->
-            val component = android.content.ComponentName.unflattenFromString(flat)
-            component?.packageName == packageName && component.className == AesyNotificationListener::class.java.name
-        }
+        val notificationAccess = AesyNotificationListener.allowed(this)
         val post = Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         val locale = if (Build.VERSION.SDK_INT >= 24) resources.configuration.locales[0] else {
@@ -447,6 +456,7 @@ class AesyService : Service() {
             .put("language", locale?.language ?: "")
             .put("sdk", Build.VERSION.SDK_INT)
             .put("remote_media", getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).getBoolean(KEY_REMOTE_MEDIA, true))
+            .put("web_covers", picturePlugin.webCovers)
         out.put("accent", accent?.let { JsonNum(it.toString()) } ?: JsonNull)
         return out.toJson()
     }

@@ -10,7 +10,8 @@ struct Cover { from: str, key: str, data: str }
 
 priv const MAX_GOT: u64 = 128
 priv const MAX_GOT_BYTES: u64 = 6 << 20
-priv const MAX_WANTED: u64 = 64
+/// Más que las que pide la ventana de una vez (`MAX_PICTURES`): la que no entra no se vuelve a pedir.
+priv const MAX_WANTED: u64 = 256
 priv const MAX_COVERS: u64 = 8
 priv const MAX_COVER_FILE: u64 = 8 << 20
 priv const MAX_PIXELS: u64 = 4096 * 4096
@@ -43,17 +44,19 @@ priv fn crop(p: image.Image) -> image.Image {
     image.Image { w: side, h: side, pixels }
 }
 
-/// La clave de la carátula de un reproductor de acá, o vacía. Solo archivos de esta PC: no se baja nada de internet.
-fn Daemon.cover(mut d: Daemon, name: str, title: str) -> str needs { World } {
+/// La clave de la carátula de un reproductor de acá, o vacía, y su dirección si está en internet. IM-2: el daemon no la
+/// baja. La baja el teléfono que la muestra.
+fn Daemon.cover(mut d: Daemon, name: str, title: str) -> (str, str) needs { World } {
     let url = d.desk.players.art_url(name)
-    if !url.starts_with("file://") { return "" }
+    if url.starts_with("https://") { return (key_of(std.bytes.of_str(url)) ?? "", url) }
+    if !url.starts_with("file://") { return ("", "") }
     let from = "$url\n$title"
-    for c in d.covers { if c.from == from { return c.key.clone() } }
+    for c in d.covers { if c.from == from { return (c.key.clone(), "") } }
     let made = read_cover(url)
     let (key, data) = made ?? ("", "")
-    if d.covers.len() >= MAX_COVERS { let _ = d.covers.remove(0) ?? return "" }
+    if d.covers.len() >= MAX_COVERS { let _ = d.covers.remove(0) ?? return ("", "") }
     d.covers.push(Cover { from, key: key.clone(), data })
-    key
+    (key, "")
 }
 
 /// shortcut: decodifica en el hilo único: ~5 ms una carátula común, ~55 ms una de 3000 por 3000. Mover a otro hilo si

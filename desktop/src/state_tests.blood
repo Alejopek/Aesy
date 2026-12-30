@@ -78,8 +78,10 @@ test "PE-2: responder en un equipo no se lleva lo que se escribía para otro" {
         s.take(.Reply { id: id.clone(), notice: notice.clone() })
         assert s.typing == .Text { device: B } && s.draft == "para B" && !s.toast.is_empty()
     }
+    // Aunque los avisos estuvieran plegados, el campo queda a la vista.
+    s.folded = true
     s.take(.Reply { id: A, notice: "aviso-1" })
-    assert s.picked == A && s.draft.is_empty()
+    assert s.picked == A && s.draft.is_empty() && !s.folded && s.app == .Some("x")
     press(mut s, .Draft("para Ana"))
     press(mut s, .Submit)
     assert s.orders.len() == 1
@@ -229,6 +231,9 @@ test "descartar todas pide mantener apretado, o Enter dos veces" {
     for i in 0..3 { let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"n$i\",\"appName\":\"x\",\"title\":\"t\",\"isClearable\":true}}}", 0) }
     s.now = 5_000_000_000
     press(mut s, .Hold(A))
+    // La ventana estaba quieta: lo que pasó antes de apretar no cuenta.
+    s.now += 4 * HOLD
+    s.squeeze()
     s.now += HOLD - 1
     s.squeeze()
     press(mut s, .LetGo)
@@ -237,6 +242,7 @@ test "descartar todas pide mantener apretado, o Enter dos veces" {
     // Soltar y volver a apretar empieza de nuevo.
     press(mut s, .Hold(A))
     s.squeeze()
+    s.squeeze()
     assert s.orders.is_empty()
     s.now += HOLD
     s.squeeze()
@@ -244,12 +250,15 @@ test "descartar todas pide mantener apretado, o Enter dos veces" {
 
     let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"z\",\"appName\":\"x\",\"title\":\"t\",\"isClearable\":true}}}", 0)
     press(mut s, .Arm(A))
-    assert s.orders.len() == 3 && s.armed
+    assert s.orders.len() == 3 && s.armed == A
+    // El segundo Enter vale para el mismo equipo y para ningún otro.
+    press(mut s, .Arm(B))
+    assert s.orders.len() == 3 && s.armed == B
     press(mut s, .Escape)
     press(mut s, .Arm(A))
     assert s.orders.len() == 3
     press(mut s, .Arm(A))
-    assert s.orders.len() == 4 && !s.armed
+    assert s.orders.len() == 4 && s.armed.is_empty()
 }
 
 test "lo que cruza llega, deja su onda y se olvida; quieta no vuela nada" {
@@ -326,7 +335,7 @@ test "SC-1: la pantalla del teléfono empieza apagada y solo abre lo que adb ve"
     assert s.wishes.is_empty()
     press(mut s, .Screens { id: A, on: true })
     press(mut s, .Watch(.Back))
-    assert s.wishes == [Wish.Prefs, .Adb(.Back)] && Prefs.parse(s.prefs.encode(), false).screens == [A]
+    assert s.wishes == [Wish.Prefs, .Unmirror, .Adb { show: .Back, id: A }] && Prefs.parse(s.prefs.encode(), false).screens == [A]
     s.wishes = []
     let listed = "* daemon started successfully\nList of devices attached\na1b2c3d4               device usb:1-2 product:x model:Redmi_Note_12 device:y transport_id:1\n"
     s.found(.Screen, plugged(listed))
@@ -342,10 +351,42 @@ test "SC-1: la pantalla del teléfono empieza apagada y solo abre lo que adb ve"
     // Lo que se le pasa a otro programa no puede ser una opción.
     for bad in ["", "-e", "a b", "a;b", "a/b", "ñ"] { assert !valid_serial(bad) }
     assert plugged("--help device\n").is_empty()
-    let args = mirror_args(.Front, "a1b2c3d4", "x\ny")
+    let args = mirror_args(.Front, "a1b2c3d4", "x\ny", 270)
     assert args[0] == "--serial=a1b2c3d4" && args.contains("--no-clipboard-autosync") && args.contains("--no-audio") && args.contains("--max-size=1920") && args.contains("--window-title=xy")
-    // Al apagarlo se cierra lo que estaba abierto.
+    // Al apagarlo se cierra lo que estaba abierto, si era de ese equipo.
+    s.mirror_of = B
+    press(mut s, .Screens { id: A, on: false })
+    assert !s.wishes.contains(.Unmirror)
+    press(mut s, .Screens { id: A, on: true })
+    s.mirror_of = A
     press(mut s, .Screens { id: A, on: false })
     assert s.wishes.contains(.Unmirror) && s.prefs.screens.is_empty()
     assert complaint("INFO: x\nERROR: Camera mirroring is not supported\nWARN: y\nERROR: Demuxer error") == "Camera mirroring is not supported"
+}
+
+priv fn turned(id: str, n: str) -> std.json.Value {
+    aesy.core.parse_json(std.bytes.of_str("{\"event\":\"packet\",\"id\":\"$id\",\"packet\":{\"type\":\"aesy.turn\",\"body\":{\"turn\":$n}}}"), 4096) ?? .Null
+}
+
+test "la cámara se ve derecha según cómo está parado el teléfono" {
+    // Atrás el sensor va acostado para un lado y adelante para el otro.
+    assert [upright(.Back, p) for p in [0u32, 90, 180, 270]] == [90, 180, 270, 0]
+    assert [upright(.Front, p) for p in [0u32, 90, 180, 270]] == [270, 180, 90, 0]
+    assert upright(.Screen, 90) == 0 && mirror_args(.Back, "x", "x", 90).contains("--display-orientation=90")
+    assert !mirror_args(.Screen, "x", "x", 0).any({ a => a.contains("orientation") })
+
+    let s = fresh()
+    s.fds.daemon = 3
+    s.hypr = "x"
+    s.mirror_of = A
+    s.mirror = .On { show: .Back, model: "x" }
+    s.tilt.shown = 90
+    assert !s.crooked()
+    // Lo que diga otro teléfono, o algo que no es un cuarto de vuelta, no la mueve.
+    for (id, n) in [(B, "90"), (A, "45"), (A, "360"), (A, "-90")] { assert s.hear_tilt(turned(id, n)) && !s.crooked() }
+    assert s.hear_tilt(turned(A, "90")) && s.crooked() && s.tilt.phone == 90
+    s.tilt.shown = 180
+    assert !s.crooked()
+    s.ask_tilt(true)
+    assert s.orders.len() == 1 && std.text.from_utf8_lossy(s.orders[0].line).contains("aesy.turn.request")
 }

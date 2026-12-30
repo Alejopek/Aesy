@@ -33,6 +33,8 @@ class AesyInk(context: Context, appContext: AppContext) : ExpoView(context, appC
         var text = ""
         var drawn = 0
         var thick = 0f
+        /** A qué escala se calculó el borde de un píxel. */
+        var zoom = 0f
         var points = FloatArray(0)
         var colors = IntArray(0)
         var corners = ShortArray(0)
@@ -297,10 +299,12 @@ class AesyInk(context: Context, appContext: AppContext) : ExpoView(context, appC
         val from = at
         while (at < art.length && art[at] !in "FSEOR") at++
         val end = at
-        if (s.drawn == color && s.thick == wide && s.text.length == end - from && art.startsWith(s.text, from)) return
+        // Entre un 90 y un 110 % de la escala el borde sigue siendo de un píxel a la vista.
+        if (s.drawn == color && s.thick == wide && s.spot[2] in s.zoom * 0.9f..s.zoom * 1.1f && s.text.length == end - from && art.startsWith(s.text, from)) return
         s.text = art.substring(from, end)
         s.drawn = color
         s.thick = wide
+        s.zoom = s.spot[2]
         s.pointCount = 0
         s.cornerCount = 0
         at = from

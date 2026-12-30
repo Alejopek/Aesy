@@ -27,7 +27,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Archivos del teléfono | `sftp.*` | 2 | Pendiente | |
 | Presentaciones | `presenter` | 2 | Pendiente | |
 | Comandos | `runcommand.*` | 2 | Pendiente | |
-| Pantalla y cámaras del teléfono | scrcpy | 2 | Falta usarla desde la ventana | Con un `adb` de mentira. Redmi: scrcpy entrega las dos cámaras a 1920x1440; sin tope de tamaño falla |
+| Pantalla y cámaras del teléfono | scrcpy | 2 | Usado en el Redmi | Redmi: las dos cámaras desde la ventana, abiertas ya derechas. Girando el teléfono con la de atrás abierta, con y sin bloqueo de giro: avisó las cuatro posiciones y el sensor se apagó al cerrarla. La de adelante, solo con giros simulados en las cuentas |
 | SMS | `sms.*` | 2 | Pendiente | |
 | Llamadas | `telephony.*` | 2 | Pendiente | |
 | Señal | `connectivity_report` | 2 | Pendiente | |
@@ -41,7 +41,8 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Función | Paquete | Para qué |
 |---|---|---|
 | Hacerlo sonar y callarlo | `aesy.ring`, `aesy.ringing` | Los dos lados saben si está sonando, y cualquiera lo apaga |
-| Imágenes | `aesy.picture` | Fotos e íconos de los avisos, y carátulas |
+| Imágenes | `aesy.picture` | Fotos e íconos de los avisos, y carátulas. Las que el reproductor da como dirección las baja el teléfono |
+| Cámara derecha | `aesy.turn` | La imagen se endereza según cómo se sostiene el teléfono |
 | Tailscale | ninguno | Encuentra a los equipos propios fuera de casa |
 | Carpetas enteras y confirmación | `aesy.files` | Se conserva la estructura y el que manda sabe que llegó completo |
 | Colores compartidos | `aesy.theme` | El teléfono usa la paleta de la PC y cambia con ella |

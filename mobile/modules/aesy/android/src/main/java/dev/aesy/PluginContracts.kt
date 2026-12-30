@@ -7,7 +7,7 @@ object PluginContracts {
         "kdeconnect.mpris", "kdeconnect.clipboard",
         "kdeconnect.mpris.request", "kdeconnect.systemvolume.request", "kdeconnect.ping",
         "kdeconnect.mousepad.request", "kdeconnect.findmyphone.request", "aesy.beat", "aesy.files",
-        "aesy.ringing", "aesy.picture", "aesy.picture.request",
+        "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn",
     )
     val ACCEPTS = listOf(
         "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request",
@@ -15,6 +15,6 @@ object PluginContracts {
         "kdeconnect.notification.reply", "kdeconnect.notification.action", "kdeconnect.mpris.request",
         "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.mpris",
         "kdeconnect.systemvolume", "kdeconnect.mousepad.keyboardstate", "aesy.theme", "aesy.beat", "aesy.files",
-        "aesy.ring", "aesy.ringing", "aesy.picture", "aesy.picture.request",
+        "aesy.ring", "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn.request",
     )
 }

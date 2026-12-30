@@ -124,7 +124,13 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **IM-1.** Una imagen ajena (cara, ícono, carátula) pesa a lo sumo 128 KiB y un millón de puntos. Se pide por su
   suma, y se descarta si no coincide. Se decodifica con ese tope, en la ventana y, si
   va en un aviso del escritorio, en el daemon.
-- **IM-2.** La PC no baja nada de internet para mostrar una carátula: solo lee archivos locales.
+- **IM-2.** La PC no baja nada de internet para mostrar una carátula: solo lee archivos locales. Si el reproductor da una
+  dirección `https`, le pasa la dirección al teléfono y nada más.
+- **IM-3.** El teléfono baja esa carátula, con un interruptor en Ajustes. La dirección la elige un programa de la PC, así
+  que se trata como ajena: solo `https` en el puerto 443, con nombre y sin usuario ni IP escrita; el nombre no puede
+  resolver a una red privada, local ni de Tailscale; sin proxy, sin seguir redirecciones, sin cookies; 2 MiB, 15 segundos y
+  32 MiB por hora. Quien sirve la imagen ve la IP del teléfono y qué carátula pidió. **Límite:** un equipo de la propia
+  red con IPv6 global no se distingue de uno de afuera; igual haría falta que tenga un certificado válido.
 
 ### Pantalla del teléfono
 
@@ -133,6 +139,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
   equipo solo llega al título de la ventana, limpio. Nada que mande un teléfono puede abrirla.
 - **SC-2.** Se lanza con `--no-clipboard-autosync`: si no, scrcpy pasaría el portapapeles aunque en Aesy esté apagado.
   Con la cámara, sin sonido: sería el micrófono.
+- **SC-3.** Mientras se ve una cámara, el teléfono cuenta si está parado o acostado (0, 90, 180 o 270 grados, nada más), y
+  solo a quien tiene el permiso de batería. Hay que pedírselo cada minuto: si la PC desaparece, el sensor se apaga.
 
 ### Tailscale
 

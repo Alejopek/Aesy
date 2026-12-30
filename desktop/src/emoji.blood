@@ -229,6 +229,8 @@ fn rich(s: State, mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8,
     }
     let .Some(emoji) = s.emoji else { return }
     let side = std.f32.ceil(size * 1.3)
+    // Con lugar para el «…»: si no entra, `pkg/ui` agrega otro.
+    let w = if lines == 1 { w - v.measure_text("…", font) - 2.0 } else { w }
     let rows: Vec<Vec<Piece>> = [[]]
     let x: f32 = 0.0
     let cut = false

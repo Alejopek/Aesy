@@ -131,6 +131,8 @@ pub struct Player {
     pub repeat: Option<Repeat> = .None
     /// La clave de la carátula (`PICTURES`). Vacía es que no tiene.
     pub art: Option<str> = .None
+    /// Si la carátula está en internet, dónde. La baja quien la muestra, y su clave es la suma de esta dirección.
+    pub art_url: Option<str> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -210,9 +212,18 @@ pub enum Message {
     Theme(Theme)
     PictureAsk { of: PictureOf, key: str }
     Picture(Picture)
+    /// Propio de Aesy: mientras se mira su cámara, cómo está parado el teléfono. Hay que renovarlo.
+    TurnAsk(bool)
+    /// En grados, en el sentido del reloj: 0, 90, 180 o 270.
+    Turn(u64)
 }
 
+/// Lo que dura una pregunta por cómo está parado, y cada cuánto la repite quien mira.
+pub const TURN_MS: u64 = 60000
+pub const TURN_AGAIN_MS: u64 = 20000
+
 priv const MAX_ID: u64 = 1024
+priv const MAX_URL: u64 = 1024
 priv const MAX_LINE: u64 = 512
 priv const MAX_ITEMS: u64 = 64
 
@@ -242,13 +253,16 @@ pub fn Message.kind(m: Message) -> str {
         .Ringing(_) => "aesy.ringing",
         .PictureAsk { .. } => "aesy.picture.request",
         .Picture(_) => PICTURES,
+        .TurnAsk(_) => "aesy.turn.request",
+        .Turn(_) => "aesy.turn",
     }
 }
 
 pub fn Message.feature(m: Message) -> Feature {
     match m {
         .Ping(_) => .Ping,
-        .Battery(_) => .Battery,
+        // Los dos cuentan en qué estado está el equipo.
+        .Battery(_) | .TurnAsk(_) | .Turn(_) => .Battery,
         .Find | .Ring(_) | .Ringing(_) => .Find,
         .Text(_) | .Link(_) => .Text,
         .File(_) | .Batch { .. } => .Files,

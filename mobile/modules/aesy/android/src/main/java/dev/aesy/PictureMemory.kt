@@ -3,7 +3,8 @@ package dev.aesy
 import java.security.MessageDigest
 import java.util.Base64
 
-class PictureMemory(private val maxCount: Int, private val maxBytes: Int) {
+/** `byContent`: la clave es la suma de los bytes. Si no, la de la dirección de donde salieron. */
+class PictureMemory(private val maxCount: Int, private val maxBytes: Int, private val byContent: Boolean = true) {
     private data class Entry(val bytes: ByteArray, var used: Long)
     private val entries = LinkedHashMap<String, Entry>()
     private var clock = 0L
@@ -25,7 +26,7 @@ class PictureMemory(private val maxCount: Int, private val maxBytes: Int) {
 
     @Synchronized
     fun put(key: String, bytes: ByteArray, current: Set<String> = emptySet()): Boolean {
-        if (!validKey(key) || bytes.isEmpty() || bytes.size > maxBytes || keyOf(bytes) != key) return false
+        if (!validKey(key) || bytes.isEmpty() || bytes.size > maxBytes || byContent && keyOf(bytes) != key) return false
         entries.remove(key)?.let { total -= it.bytes.size }
         while (entries.size >= maxCount || total + bytes.size > maxBytes) {
             val oldest = entries.entries.filter { it.key !in current }.minByOrNull { it.value.used } ?: return false

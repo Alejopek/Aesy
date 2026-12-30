@@ -241,6 +241,7 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
         card(mut v, "sound", s.t("Sonido y música", "Sound and music"), k) { v =>
             draw_toggle(mut v, s, "cues", s.t("Sonidos de Aesy", "Aesy's sounds"), s.t("Uno distinto para cada cosa. Con el teléfono en silencio no suenan.", "A different one for each thing. They stay quiet when the phone is muted."), s.prefs.sound, k, .Sound(!s.prefs.sound))
             draw_toggle(mut v, s, "remote", s.t("La música de la PC en este teléfono", "The PC's music on this phone"), s.t("Lo que suena allá se ve y se maneja desde los avisos y la pantalla bloqueada.", "What plays there shows up, with controls, in the notifications and on the lock screen."), s.status.remote_media, k, .RemoteMedia(!s.status.remote_media))
+            draw_toggle(mut v, s, "covers", s.t("Portadas de internet", "Covers from the internet"), s.t("Algunos reproductores de la PC solo dicen en qué página está la portada. Este teléfono la baja de ahí, y esa página ve tu dirección de internet.", "Some players on the PC only say which site has the cover. This phone downloads it from there, and that site sees your internet address."), s.status.web_covers, k, .WebCovers(!s.status.web_covers))
         }
         card(mut v, "speed", s.t("Velocidad del mouse", "Mouse speed"), k) { v =>
             v.row("m", WRAP) { v =>

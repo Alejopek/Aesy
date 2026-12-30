@@ -548,6 +548,7 @@ object LoopbackTest {
         check(players.playerList("pc", listOf("Radio", "Video")).isEmpty() && players.currentId() == RemotePlayerId("pc", "Video"), "unchanged playerList head does not override the paused selection")
         check(players.playerList("pc", listOf("New", "Radio", "Video")) == listOf("New") && players.currentId() == RemotePlayerId("pc", "New"), "the one put first on the PC takes priority")
         check(players.selected() == null, "the chosen one has not told what it plays yet")
+        check(players.playerList("pc", listOf("New", "Radio", "Video")) == listOf("New"), "one that never answered is asked again")
         players.playerList("pc", listOf("Radio", "Video"))
         check(players.currentId() == RemotePlayerId("pc", "Radio"), "closing the chosen one falls back to one that is playing")
         now("Radio", false)
@@ -575,6 +576,22 @@ object LoopbackTest {
         now("Radio", false, 1100)
         check(players.selected()!!.positionAt(9000) == 2000L, "pausing without a position keeps the place")
         check(listOf(43 to 1, 43 to -1, 45 to 1, 45 to -1, 100 to 1, 2 to -1, 30 to 0).map { RemotePlayers.stepVolume(it.first, it.second) } == listOf(45, 40, 50, 40, 100, 0, 30), "volume keys land on multiples of five")
+        val two = RemotePlayers()
+        two.playerList("a", listOf("music"))
+        two.update("a", "music", mapOf("isPlaying" to true), 0)
+        val gone = two.selected()!!.id
+        two.playerList("b", listOf("video"))
+        two.disconnected("a")
+        check(two.currentId() == RemotePlayerId("b", "video") && two.selected() == null && !two.has(gone), "what was shown no longer exists")
+
+        val queue = mutableListOf<() -> Unit>()
+        val sent = mutableListOf<Pair<String, Int>>()
+        val volume = PendingVolume({ queue.add(it) }) { id, level -> sent.add(id.player to level) }
+        val (one, other) = RemotePlayerId("pc", "a") to RemotePlayerId("pc", "b")
+        volume.move(one, 5); volume.move(one, 10); volume.move(other, 40); volume.move(other, 80)
+        check(sent == listOf("a" to 10), "changing player sends the volume of the previous one to it")
+        queue.toList().forEach { it() }
+        check(sent == listOf("a" to 10, "b" to 80) && !volume.moving, "each volume goes to its own player")
         println("OK MPRIS (cuál se muestra, posición, pausa, volumen y desconexión)")
     }
 
@@ -756,9 +773,9 @@ object LoopbackTest {
         check((events[5] as JsonObj).long("no") == 6L && (events.last() as JsonObj).long("no") == 45L, "snapshot keeps latest 40 transfers")
         state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":false}]}""")
         check(!state.snapshotJson().contains("kdeconnect.battery") && !state.snapshotJson().contains("aesy.theme"), "disconnect forgets battery and theme")
-        state.ringing(true)
+        state.ringing(true, "pc")
         state.packet("phone", JsonObj().put("type", "aesy.ringing").put("body", JsonObj().put("on", false)))
-        check(state.snapshotJson().contains("""{"event":"ringing","on":true}"""), "what this phone does is not mixed with what the PC tells")
+        check(state.snapshotJson().contains("""{"event":"ringing","on":true,"by":"pc"}"""), "what this phone does is not mixed with what the PC tells")
         for (link in 1..2) state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":true,"link":$link}]}""").also {
             check(!state.snapshotJson().contains("kdeconnect.battery"), "another connection starts from nothing")
             state.packet("phone", JsonObj().put("type", "kdeconnect.battery").put("body", JsonObj().put("level", 72)))
@@ -784,9 +801,9 @@ object LoopbackTest {
         for (type in listOf(
             "kdeconnect.mpris.request", "kdeconnect.systemvolume.request", "kdeconnect.ping",
             "kdeconnect.findmyphone.request", "kdeconnect.share.request", "kdeconnect.mousepad.request",
-            "aesy.ringing", "aesy.picture", "aesy.picture.request",
+            "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn",
         )) check(type in sends, "plugin sends $type")
-        for (type in listOf("kdeconnect.mpris", "kdeconnect.systemvolume", "aesy.theme", "aesy.ring", "aesy.ringing", "aesy.picture", "aesy.picture.request")) {
+        for (type in listOf("kdeconnect.mpris", "kdeconnect.systemvolume", "aesy.theme", "aesy.ring", "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn.request")) {
             check(type in accepts, "plugin accepts $type")
         }
         check("kdeconnect.share.request" in sends && "kdeconnect.clipboard" in sends, "share text/link and clipboard can be sent")
@@ -1076,6 +1093,70 @@ object LoopbackTest {
         println("OK AR-3 (cancelación despierta lectura TLS)")
     }
 
+    private fun testWebCovers() {
+        fun ok(url: String) = WebCovers.accepted(url) != null
+        check(ok("https://yt3.googleusercontent.com/a=w544-h544") && ok("https://i.scdn.co:443/image/x?y=1#z"), "IM-3: public https cover accepted")
+        for (bad in listOf(
+            "http://a.example/x", "file:///etc/passwd", "ftp://a.example/x", "javascript:1", "", "https://", "https://a.example:8443/x",
+            "https://u:p@a.example/x", "https://192.168.1.1/x", "https://127.1/", "https://127.0.0.1./", "https://2130706433/", "https://[::1]/", "https://a.example/" + "x".repeat(1024),
+        )) check(!ok(bad), "IM-3: cover address refused: ${bad.take(40)}")
+        fun public(ip: String) = WebCovers.isPublic(java.net.InetAddress.getByName(ip))
+        for (ip in listOf("8.8.8.8", "142.250.79.1", "100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1", "2800:3f0:4002::1", "64:ff9b::808:808")) check(public(ip), "IM-3: $ip is public")
+        for (ip in listOf(
+            "0.0.0.0", "10.0.0.1", "127.0.0.1", "100.64.0.1", "100.127.255.254", "169.254.1.1", "172.16.0.1", "172.31.255.255", "192.168.1.55", "192.0.0.1", "198.18.0.1",
+            "224.0.0.251", "255.255.255.255", "::1", "::", "fe80::1", "fd7a:115c:a1e0::1", "ff02::1", "::ffff:192.168.1.1", "64:ff9b::c0a8:101", "2002:c0a8:101::1", "2001::1", "2001:db8::1",
+        )) check(!public(ip), "IM-3: $ip is not public")
+
+        // Lo que contesta un servidor. `localhost` no pasaría `accepted`: acá se prueba solo la bajada.
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())
+        val piece = ByteArray(65536) { 7 }
+        Thread {
+            while (true) {
+                val s = try { server.accept() } catch (_: Exception) { return@Thread }
+                Thread {
+                    try {
+                        s.use {
+                            val path = it.getInputStream().bufferedReader().readLine().split(' ')[1]
+                            seen.add(path)
+                            val out = it.getOutputStream()
+                            fun head(status: String, vararg more: String) = out.write(("HTTP/1.1 $status\r\nConnection: close\r\n" + more.joinToString("") { h -> "$h\r\n" } + "\r\n").toByteArray())
+                            when (path) {
+                                "/ok" -> { head("200 OK", "Content-Length: 3"); out.write(byteArrayOf(1, 2, 3)) }
+                                "/away" -> head("302 Found", "Location: /ok", "Content-Length: 0")
+                                "/gone" -> { head("404 Not Found", "Content-Length: 3"); out.write(byteArrayOf(1, 2, 3)) }
+                                "/endless" -> { head("200 OK"); while (true) out.write(piece) }
+                                "/slow" -> { head("200 OK", "Content-Length: 100"); while (true) { out.write(1); out.flush(); Thread.sleep(100) } }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+        val quick = WebCovers.client.newBuilder().callTimeout(700, TimeUnit.MILLISECONDS).build()
+        fun fetch(path: String, client: okhttp3.OkHttpClient = quick) = WebCovers.fetch(okhttp3.HttpUrl.Builder().scheme("http").host("127.0.0.1").port(server.localPort).addPathSegment(path).build(), client)
+        check(fetch("ok")?.toList() == listOf<Byte>(1, 2, 3), "IM-3: cover downloaded")
+        check(fetch("away") == null && seen.count { it == "/ok" } == 1, "IM-3: redirects are not followed")
+        check(fetch("gone") == null, "IM-3: an error page is not a cover")
+        check(fetch("endless", WebCovers.client) == null, "IM-3: endless body is cut")
+        val began = System.nanoTime()
+        check(fetch("slow") == null && System.nanoTime() - began < 3_000_000_000, "IM-3: a dripping server is cut by the total time")
+        server.close()
+
+        val covers = PictureMemory(1, 10, byContent = false)
+        val key = PictureMemory.keyOf("https://a.example/x".toByteArray())
+        check(covers.put(key, byteArrayOf(1)) && covers.get(key)?.size == 1 && !covers.put("x", byteArrayOf(1)), "cover kept by its address")
+        println("OK IM-3 (carátulas de internet: dirección, red pública, redirección, tamaño y tiempo)")
+    }
+
+    private fun testQuarterTurn() {
+        check(quarterTurn(-1, null) == null && quarterTurn(-1, 90) == 90, "flat phone keeps the last turn")
+        check(listOf(0, 44, 46, 90, 180, 271, 315, 359).map { quarterTurn(it, null) } == listOf(0, 0, 90, 90, 180, 270, 0, 0), "first reading goes to the nearest quarter")
+        check(quarterTurn(50, 0) == 0 && quarterTurn(61, 0) == 90 && quarterTurn(40, 90) == 90 && quarterTurn(29, 90) == 0, "diagonal does not flicker")
+        check(quarterTurn(305, 0) == 0 && quarterTurn(299, 0) == 270 && quarterTurn(329, 270) == 270 && quarterTurn(331, 270) == 0 && quarterTurn(180, 0) == 180, "wraps around zero")
+        println("OK giro del teléfono")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         check(args.isNotEmpty(), "usage: LoopbackTest <path-to-libaesy.so>")
@@ -1096,6 +1177,8 @@ object LoopbackTest {
         testRingVolumePolicy()
         testRemotePlayers()
         testPictureMemory()
+        testWebCovers()
+        testQuarterTurn()
         testFileTlsCommitAndCancel()
         testMutualTlsAndPinning()
         println("OK TODAS LAS PRUEBAS PASARON")

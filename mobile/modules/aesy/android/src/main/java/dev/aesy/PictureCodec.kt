@@ -73,6 +73,11 @@ object PictureCodec {
                 output.toByteArray()
             }
         } catch (_: Exception) { null } ?: return null
+        return decode(raw, maxSide)
+    }
+
+    /** Nunca arma en memoria mucho más que `maxSide`, diga lo que diga la imagen. */
+    fun decode(raw: ByteArray, maxSide: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeStream(ByteArrayInputStream(raw), null, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

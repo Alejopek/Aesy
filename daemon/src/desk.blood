@@ -180,7 +180,9 @@ fn Daemon.tell_players(mut d: Daemon, at: aesy.core.Now, changes: Vec<aesy.mpris
 
 fn Daemon.whole_player(mut d: Daemon, at: aesy.core.Now, name: str) -> Option<aesy.core.Player> needs { World } {
     let p = d.desk.players.player(name, at.mono)?
-    p.art = .Some(d.cover(name, p.title ?? ""))
+    let (art, url) = d.cover(name, p.title ?? "")
+    p.art = .Some(art)
+    p.art_url = .Some(url)
     .Some(p)
 }
 

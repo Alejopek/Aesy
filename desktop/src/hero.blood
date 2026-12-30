@@ -57,13 +57,18 @@ struct Scene {
     pulls: [f32; 6]
 }
 
+/// Si los nombres van arriba: abajo tienen que entrar los dos y, entre ellos, todas las cuentas.
+fn slim(w: f32, beads: u64) -> bool { w < std.num.max<f32>(640.0, 2.0 * TAG + 28.0 + (BEAD * 2.0 + 14.0) * beads.to_f32()) }
+
 /// Con cuentas y sin ellas.
 fn hero_tall(narrow: bool, beads: u64) -> f32 { if beads == 0 { if narrow { 160.0 } else { 186.0 } } else if narrow { 254.0 } else { 242.0 } }
 const BEAD: f32 = 27.0
+/// Lo que ocupa un nombre debajo de su dibujo.
+const TAG: f32 = 186.0
 
 /// `phone`: el otro es un teléfono, alto y angosto.
 fn Scene.new(w: f32, phone: bool, beads: u64, join: f32, fuse: f32, time: f32) -> Scene {
-    let narrow = w < 640.0
+    let narrow = slim(w, beads)
     let edge: f32 = if narrow { 58.0 } else { 100.0 }
     // En angosto los nombres van arriba: abajo pasan las hebras.
     let y: f32 = if narrow { 100.0 } else { 88.0 }
@@ -80,7 +85,7 @@ fn Scene.new(w: f32, phone: bool, beads: u64, join: f32, fuse: f32, time: f32) -
 }
 
 /// Cuánto hay de una cuenta a la otra.
-priv fn Scene.step(n: Scene) -> f32 { (if n.narrow { n.w } else { std.num.min<f32>(n.w - 330.0, 96.0 * n.beads.to_f32()) }) / n.beads.to_f32() }
+priv fn Scene.step(n: Scene) -> f32 { std.num.min<f32>(if n.narrow { n.w } else { n.w - 2.0 * TAG - 28.0 }, 96.0 * n.beads.to_f32()) / n.beads.to_f32() }
 
 /// En qué parte del hilo cuelga cada cuenta: casi encima de ella, un poco más al medio.
 fn Scene.knot(n: Scene, i: u64) -> f32 {
@@ -237,7 +242,7 @@ fn hero(s: State, d: aesy.model.Device, acts: Vec<Act>, k: Look, w: f32, mut v: 
     let asking = d.asking is .Some(_)
     let flowing = s.model.flowing(d.id)
     let mobile = d.kind == "phone" || d.kind == "tablet"
-    let tall = hero_tall(w < 640.0, acts.len())
+    let tall = hero_tall(slim(w, acts.len()), acts.len())
     v.stack("hero", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { v =>
         let n = Scene.new(w, mobile, acts.len(), v.spring("join", if linked || (d.online && asking) { 1.0 } else { 0.0 }, HONEY), ui.clamp01(v.spring("fuse", if asking { 1.0 } else { 0.0 }, motion.CAMERA)), k.time)
         for i in 0..acts.len() {
@@ -269,7 +274,7 @@ fn hero(s: State, d: aesy.model.Device, acts: Vec<Act>, k: Look, w: f32, mut v: 
         }
         v.decorative()
         if !asking {
-            let wide = if n.narrow { w * 0.5 - 6.0 } else { 186.0 }
+            let wide = if n.narrow { w * 0.5 - 6.0 } else { TAG }
             let under: f32 = if n.narrow { 0.0 } else { 96.0 + std.num.max<f32>(n.phone_b, n.pc_b) }
             tag(mut v, "pc", n, wide, under, s.t("Esta PC", "This PC"), "", k, false)
             tag(mut v, "theirs", n, wide, under, d.name, device_state(s, d), k, true)

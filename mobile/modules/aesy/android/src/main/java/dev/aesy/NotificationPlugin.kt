@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.session.MediaController
@@ -16,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import java.util.concurrent.ConcurrentHashMap
@@ -27,7 +29,8 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
     private val listener get() = AesyNotificationListener.active
     private val policy = NotificationPolicy(context.packageName, PreferencesStore(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)))
     /** Lo justo para responder. El aviso entero trae sus fotos, y con cien eran decenas de MB todo el día. */
-    private class Live(val time: Long, val actions: List<Notification.Action>)
+    /** `who`: de quién es. Mientras no cambie, la cara que ya se calculó sirve. */
+    private class Live(val time: Long, val actions: List<Notification.Action>, val who: Any)
     private val active = ConcurrentHashMap<String, Live>()
     private val main = Handler(Looper.getMainLooper())
     private val pictureWorker = ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(NotificationPolicy.MAX_NOTIFICATIONS), { r -> Thread(r, "aesy-notice-picture").apply { isDaemon = true } }, ThreadPoolExecutor.DiscardPolicy())
@@ -49,6 +52,13 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
         val text = n.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val ticker = n.tickerText?.toString().orEmpty()
         val media = n.category == Notification.CATEGORY_TRANSPORT || n.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
+        val conversation = conversation(n, title)
+        val who = listOf(conversation, title, lastMessage(n)?.senderPerson?.let { it.key ?: it.name?.toString() })
+        // La foto es de la versión anterior, y la cara puede ser de otra persona: las nuevas salen apenas se calculen.
+        if (processedPostTimes[sbn.key] != sbn.postTime) {
+            val kept = if (active[sbn.key]?.who == who) setOf("badge", "photo") else setOf("badge")
+            imageKeys.computeIfPresent(sbn.key) { _, keys -> keys.filterKeys(kept::contains) }
+        }
         // Juntas: quien responde no puede encontrar el número nuevo con el aviso viejo, ni al revés.
         val result = synchronized(active) {
             policy.posted(
@@ -69,12 +79,12 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
                     // La que pide texto ya va como respuesta: sin texto no haría nada.
                     actions = actions.filter(::plain).mapNotNull { it.title?.toString() },
                     canReply = actions.any { action -> action.remoteInputs?.any { it.allowFreeFormInput } == true },
-                    conversation = conversation(n, title),
+                    conversation = conversation,
                     badgeKey = imageKeys[sbn.key]?.get("badge"),
                     photoKey = imageKeys[sbn.key]?.get("photo"),
                     pictureKey = imageKeys[sbn.key]?.get("picture"),
                 ),
-            ).also { active[sbn.key] = Live(sbn.postTime, actions.asList()) }
+            ).also { active[sbn.key] = Live(sbn.postTime, actions.asList(), who) }
         }
         sendCancellations(result.cancellations)
         pruneActive()
@@ -152,10 +162,9 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
     private fun schedulePictures(sbn: StatusBarNotification) {
         // De lo que no se manda tampoco se guarda la imagen.
         if (!active.containsKey(sbn.key) || processedPostTimes.put(sbn.key, sbn.postTime) == sbn.postTime) return
-        imageKeys.remove(sbn.key)
         pictureWorker.execute {
             val keys = LinkedHashMap<String, String>()
-            appBadgeKeys[badgeCacheKey(sbn.packageName)]?.takeIf { AesyService.active?.hasOwnPicture(it) == true }?.let { keys["badge"] = it }
+            appBadgeKeys[badgeCacheKey(sbn.packageName)]?.takeIf { AesyService.active?.hasBadge(it) == true }?.let { keys["badge"] = it }
             if ("badge" !in keys) encodeBadge(sbn)?.let { encoded ->
                 val kept = AesyService.active?.storePicture("notice", encoded.key, encoded.bytes, imageKeys.values.flatMap { it.values }.toSet() + encoded.key) == true
                 if (kept) {
@@ -166,15 +175,15 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
             }
 
             val notification = sbn.notification
-            val (lastPersonIcon, lastImageUri, lastMime) = lastMessage(notification)
-            val photo = lastPersonIcon?.let(::loadIcon) ?: notification.getLargeIcon()?.let(::loadIcon)
+            val last = lastMessage(notification)
+            val photo = last?.senderPerson?.icon?.let(::loadIcon) ?: notification.getLargeIcon()?.let(::loadIcon)
             photo?.let { PictureCodec.encode(it, MAX_PHOTO_SIDE) }?.let { encoded ->
                 if (AesyService.active?.storePicture("notice", encoded.key, encoded.bytes, imageKeys.values.flatMap { it.values }.toSet() + encoded.key) == true) keys["photo"] = encoded.key
             }
 
             val direct = pictureBitmap(notification) ?: pictureIcon(notification)?.let { loadIcon(it, MAX_PICTURE_SIDE) }
-            val image = direct ?: if (lastMime?.startsWith("image/") == true) {
-                lastImageUri?.let { PictureCodec.readContentBitmap(context.contentResolver, it, MAX_PICTURE_SIDE) }
+            val image = direct ?: if (last?.dataMimeType?.startsWith("image/") == true) {
+                last.dataUri?.let { PictureCodec.readContentBitmap(context.contentResolver, it, MAX_PICTURE_SIDE) }
             } else null
             image?.let { PictureCodec.encode(it, MAX_PICTURE_SIDE) }?.let { encoded ->
                 if (AesyService.active?.storePicture("notice", encoded.key, encoded.bytes, imageKeys.values.flatMap { it.values }.toSet() + encoded.key) == true) keys["picture"] = encoded.key
@@ -236,12 +245,9 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
         }
     } catch (_: Exception) { null }
 
-    private fun lastMessage(notification: Notification): Triple<Icon?, android.net.Uri?, String?> {
-        if (android.os.Build.VERSION.SDK_INT < 24) return Triple(null, null, null)
-        val bundles = notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return Triple(null, null, null)
-        val last = Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles).lastOrNull() ?: return Triple(null, null, null)
-        return Triple(last.senderPerson?.icon, last.dataUri, last.dataMimeType)
-    }
+    @Suppress("DEPRECATION")
+    private fun lastMessage(notification: Notification): Notification.MessagingStyle.Message? =
+        notification.extras?.getParcelableArray(Notification.EXTRA_MESSAGES)?.let(Notification.MessagingStyle.Message::getMessagesFromBundleArray)?.lastOrNull()
 
     private fun badgeCacheKey(packageName: String): String {
         val version = try {
@@ -375,6 +381,22 @@ class AesyNotificationListener : NotificationListenerService() {
 
     companion object {
         @Volatile var active: AesyNotificationListener? = null
+
+        fun allowed(context: Context): Boolean =
+            Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty().split(':')
+                .any { ComponentName.unflattenFromString(it) == ComponentName(context, AesyNotificationListener::class.java) }
+
+        /**
+         * Después de actualizar la app, HyperOS a veces no vuelve a conectar el lector aunque el permiso siga dado, y `requestRebind`
+         * solo sirve si antes se pidió desconectar. Apagar y prender el componente hace que Android lo revise de nuevo.
+         */
+        fun revive(context: Context) {
+            if (active != null || !allowed(context)) return
+            val me = ComponentName(context, AesyNotificationListener::class.java)
+            for (state in listOf(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.COMPONENT_ENABLED_STATE_ENABLED)) {
+                context.packageManager.setComponentEnabledSetting(me, state, PackageManager.DONT_KILL_APP)
+            }
+        }
     }
 
     fun activeSessions(): List<MediaController> = try {

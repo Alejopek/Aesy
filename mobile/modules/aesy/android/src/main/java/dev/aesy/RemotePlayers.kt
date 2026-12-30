@@ -27,6 +27,25 @@ data class RemotePlayerState(
     }
 }
 
+/** El volumen que se está moviendo: a lo sumo un paquete por ventana, siempre el último, y cada uno a su reproductor. */
+class PendingVolume(private val later: (() -> Unit) -> Unit, private val send: (RemotePlayerId, Int) -> Unit) {
+    private var last: Pair<RemotePlayerId, Int>? = null
+    val moving get() = last != null
+
+    fun move(id: RemotePlayerId, level: Int) {
+        if (last?.first != id) flush()
+        val first = last == null
+        last = id to level
+        if (first) later(::flush)
+    }
+
+    private fun flush() {
+        val (id, level) = last ?: return
+        last = null
+        send(id, level)
+    }
+}
+
 /** Qué suena en la PC y cuál se muestra. Sin nada de Android. */
 class RemotePlayers {
     private val lists = LinkedHashMap<String, List<String>>()
@@ -34,7 +53,7 @@ class RemotePlayers {
     private var selected: RemotePlayerId? = null
     private var dismissed = false
 
-    /** Devuelve los que no se conocían: hay que preguntarles qué suena. */
+    /** Devuelve los que todavía no contaron qué suena: hay que preguntarles. */
     @Synchronized
     fun playerList(deviceId: String, names: List<String>): List<String> {
         val next = names.asSequence().filter { it.isNotBlank() }.map { it.take(MAX_TEXT_CHARS) }.distinct().take(MAX_PLAYERS).toList()
@@ -44,7 +63,7 @@ class RemotePlayers {
         // Que cambie el primero es que lo eligieron en la PC, salvo que el de antes se haya cerrado.
         if (!dismissed && old.isNotEmpty() && next.isNotEmpty() && next[0] != old[0] && old[0] in next) selected = RemotePlayerId(deviceId, next[0])
         if (selected == null && !dismissed) selected = another()
-        return next - old.toSet()
+        return next.filter { RemotePlayerId(deviceId, it) !in states }
     }
 
     /** Lo ausente en `patch` no cambió. */
@@ -97,6 +116,9 @@ class RemotePlayers {
     /** Vacío si hay uno elegido que todavía no contó qué suena. */
     @Synchronized
     fun selected(): RemotePlayerState? = selected?.let(states::get)
+
+    @Synchronized
+    fun has(id: RemotePlayerId): Boolean = id.player in lists[id.deviceId].orEmpty()
 
     @Synchronized
     fun currentId(): RemotePlayerId? = selected

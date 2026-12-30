@@ -13,7 +13,7 @@ mkdir -p "$tmp/estado/caelestia"
 echo Battery > "$tmp/energia/BAT0/type"; echo 80 > "$tmp/energia/BAT0/capacity"; echo Discharging > "$tmp/energia/BAT0/status"
 entorno_a=(LANG=es_AR.UTF-8 LC_ALL= XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" AESY_POWER="$tmp/energia" DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/a/bus" WAYLAND_DISPLAY=wayland-0)
 entorno_b=(LANG=en_US.UTF-8 LC_ALL= AESY_POWER="$tmp/nada" WAYLAND_DISPLAY=wayland-0
-    AESY_ACCEPTS=kdeconnect.mousepad.echo,kdeconnect.systemvolume,kdeconnect.notification.request,kdeconnect.notification.reply,kdeconnect.notification.action,aesy.theme)
+    AESY_ACCEPTS=kdeconnect.mousepad.echo,kdeconnect.systemvolume,kdeconnect.notification.request,kdeconnect.notification.reply,kdeconnect.notification.action,aesy.theme,aesy.turn.request)
 source "$raiz/pruebas/dos.sh"
 python3 "$raiz/pruebas/escritorio/casos.py" "$tmp" || fallas=$((fallas + 1))
 # Como un teléfono que pierde el Wi-Fi y vuelve antes de que la PC lo note: su conexión muere y nadie avisa.

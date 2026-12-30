@@ -43,10 +43,11 @@ priv fn summary(s: State, d: aesy.model.Device, apps: Vec<str>, k: Look, dye: Dy
 
 /// Se mantiene apretado y se va llenando: un clic errado no borra los avisos del teléfono.
 priv fn sweep(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
-    let held: f32 = if s.hold is .Some(hold) { ui.clamp01((s.now - hold.at).to_f32() / HOLD.to_f32()) } else { 0.0 }
+    let held: f32 = if s.hold is .Some(hold) && hold.at > 0 { ui.clamp01((s.now - hold.at).to_f32() / HOLD.to_f32()) } else { 0.0 }
     let fill = v.spring("fill", held, motion.LEAD)
-    let label = if s.armed { s.t("Enter otra vez", "Enter again") } else { s.t("Descartar todas", "Dismiss all") }
-    wet_pill(mut v, "all", .None, label, Skin { wet: ui.Color.mix_srgb(k.high, k.error, 0.36), ..k.skin(k.high, if held > 0.0 || s.armed { k.ink } else { k.soft }) }, std.num.max<f32>(fill, 0.0), .Some(d.id.clone()), .Hint)
+    let armed = s.armed == d.id
+    let label = if armed { s.t("Enter otra vez", "Enter again") } else { s.t("Descartar todas", "Dismiss all") }
+    wet_pill(mut v, "all", .None, label, Skin { wet: ui.Color.mix_srgb(k.high, k.error, 0.36), ..k.skin(k.high, if held > 0.0 || armed { k.ink } else { k.soft }) }, std.num.max<f32>(fill, 0.0), .Some(d.id.clone()), .Hint)
 }
 
 /// Un color fijo por app, para la que no manda su ícono.

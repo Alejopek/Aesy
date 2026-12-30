@@ -18,7 +18,7 @@ fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
         .Type(what) => .Some(if what is .None { .Close } else { .Open }),
         .Spill => .Some(if s.spilled { .Close } else { .Spill }),
         .Forget(_) | .Clear => .Some(.Drop),
-        .Allow { on, .. } | .Filter { on, .. } | .RemoteMedia(on) => .Some(if on { .On } else { .Off }),
+        .Allow { on, .. } | .Filter { on, .. } | .RemoteMedia(on) | .WebCovers(on) => .Some(if on { .On } else { .Off }),
         .Pair(_) | .Confirm { .. } | .AllowThen { .. } | .Paint(_) | .Motion(_) | .Language(_) | .Speed(_) => .Some(.On),
         .Reject(_) | .Cancel(_) => .Some(.Close),
         .HushMe => .Some(.Hush),

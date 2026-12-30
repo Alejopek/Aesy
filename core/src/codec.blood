@@ -282,6 +282,7 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
             shuffle: flag(b, "shuffle")
             repeat: repeat_of(b, "loopStatus")
             art: if b.get_view("aesyArt") is .Some(_) { .Some(picture_key(b, "aesyArt")) } else { .None }
+            art_url: text(b, "albumArtUrl").filter { u => u.len() <= MAX_URL }
         }))
     }
     if kind == "kdeconnect.mpris.request" {
@@ -299,6 +300,8 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
         return .Some(.SinkSet(parse_sink(b)?))
     }
     if kind == "aesy.ring" { return .Some(.Ring(flag(b, "on")?)) }
+    if kind == "aesy.turn.request" { return .Some(.TurnAsk(flag(b, "on")?)) }
+    if kind == "aesy.turn" { return .Some(.Turn(count(b, "turn").filter { n => n < 360 && n % 90 == 0 }?)) }
     if kind == "aesy.ringing" { return .Some(.Ringing(flag(b, "on")?)) }
     if kind == "aesy.picture.request" {
         let key = picture_key(b, "key")
@@ -362,7 +365,8 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_u64("thresholdEvent", if b.low { 1 } else { 0 })
         }
         .Find => {}
-        .Ring(on) | .Ringing(on) => w.field_bool("on", on),
+        .Ring(on) | .Ringing(on) | .TurnAsk(on) => w.field_bool("on", on),
+        .Turn(n) => w.field_u64("turn", n),
         .PictureAsk { of, key } => { w.field_str("of", picture_name(of)); w.field_str("key", key) }
         .Picture(p) => { w.field_str("of", picture_name(p.of)); w.field_str("key", p.key); w.field_str("data", p.data) }
         .Theme(t) => {
@@ -427,6 +431,7 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_opt("shuffle", p.shuffle)
             if p.repeat is .Some(r) { w.field_str("loopStatus", repeat_name(r)) }
             w.field_opt("aesyArt", p.art)
+            w.field_opt("albumArtUrl", p.art_url)
         }
         .PlayersAsk => w.field_bool("requestPlayerList", true),
         .PlayerAsk(name) => { w.field_str("player", name); w.field_bool("requestNowPlaying", true); w.field_bool("requestVolume", true) }

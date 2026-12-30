@@ -152,10 +152,10 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
         when (packet.str("type")) {
             "aesy.ring" -> {
                 val on = packet.obj("body")?.bool("on") ?: return
-                main.post { if (on) startAlarm() else stopAlarm() }
+                main.post { if (on) startAlarm(deviceId) else stopAlarm() }
             }
             "kdeconnect.findmyphone.request" -> main.post {
-                if (volumePolicy.isActive()) stopAlarm() else startAlarm()
+                if (volumePolicy.isActive()) stopAlarm() else startAlarm(deviceId)
             }
         }
     }
@@ -165,7 +165,7 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
     }
 
     @Synchronized
-    fun startAlarm() {
+    private fun startAlarm(by: String) {
         val currentVolume = try { audio.getStreamVolume(AudioManager.STREAM_ALARM) } catch (_: SecurityException) { null }
         val changed = volumePolicy.start(currentVolume)
         try {
@@ -219,7 +219,7 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
 
         main.removeCallbacks(timeoutStop)
         main.postDelayed(timeoutStop, 60_000L)
-        if (changed) publishRing(true)
+        if (changed) publishRing(true, by)
     }
 
     @Synchronized
@@ -236,7 +236,7 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
             try { audio.setStreamVolume(AudioManager.STREAM_ALARM, vol, 0) } catch (_: SecurityException) {}
         }
         nm.cancel(NOTIF_ID)
-        if (stopped.changed) publishRing(false)
+        if (stopped.changed) publishRing(false, "")
     }
 
     override fun stop() {
@@ -258,9 +258,9 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
         }
     }
 
-    private fun publishRing(on: Boolean) {
+    private fun publishRing(on: Boolean, by: String) {
         val service = AesyService.active ?: return
-        service.ringing(on)
+        service.ringing(on, by)
         for ((id, _) in service.onlinePairedDevices()) service.sendPacket(id, ringPacket(on))
     }
 

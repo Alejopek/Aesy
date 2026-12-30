@@ -12,6 +12,10 @@ test "de Tailscale entran solo los equipos de la misma persona" {
     assert peers.len() == 2
     assert peers[0].name == "Redmi" && peers[0].kind == "phone" && peers[0].online && peers[0].ip.text() == "100.64.0.2"
     assert peers[1].name == "casa" && peers[1].kind == "desktop" && !peers[1].online
+    // Uno en línea entra aunque haya muchos apagados antes.
+    let many = std.text.join(["\"nodekey:$i\":$off" for i in 0..40], ",")
+    let .Some(first) = tailnet_answer(status("200 OK", body.replace("\"nodekey:a\"", "$many,\"nodekey:a\""))) else { assert false; return }
+    assert first.len() == 24 && first[0].name == "Redmi"
     // Apagado, sin permiso, cortada a la mitad o sin pares.
     assert tailnet_answer(status("200 OK", body.replace("Running", "Stopped"))) is .None
     assert tailnet_answer(status("403 Forbidden", body)) is .None

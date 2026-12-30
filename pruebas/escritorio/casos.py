@@ -308,6 +308,24 @@ medidas = subprocess.run(["magick", "identify", "-format", "%m %wx%h", "-"], inp
 prueba("achicada y entera", medidas == "JPEG 320x160", medidas)
 prueba("la segunda vez no viaja", tel.pedir("picture", of="player", key=arte).get("key") == arte)
 
+# IM-2: la que está en internet no la baja la PC. Va la dirección, y de clave su suma.
+portada = "https://portadas.ejemplo/a=w544?b=1"
+desde = tel.cinta.marca()
+bus.orden(f"arte {portada}")
+prueba("IM-2: de una portada de internet va la dirección", tel.paquete("mpris", desde, albumArtUrl=portada, aesyArt=clave(portada.encode())) is not None)
+tel.pedir("picture", of="player", key=clave(portada.encode()))
+prueba("IM-2: y la imagen no la da la PC", tel.evento(desde, event="picture", key=clave(portada.encode()), plazo=0.4) is None)
+desde = tel.cinta.marca()
+bus.orden("arte http://portadas.ejemplo/a")
+prueba("IM-2: sin https no va nada", tel.paquete("mpris", desde, albumArtUrl="", aesyArt="") is not None)
+
+# La cámara derecha: la ventana pregunta y el teléfono cuenta cómo está parado.
+desde, desde_t = pc.cinta.marca(), tel.cinta.marca()
+pc.manda("aesy.turn.request", on=True)
+prueba("el teléfono se entera de que le miran la cámara", tel.paquete("aesy.turn.request", desde_t, on=True) is not None)
+tel.manda("aesy.turn", turn=270)
+prueba("la ventana sabe cómo está parado", pc.paquete("aesy.turn", desde, turn=270) is not None)
+
 # El elegido en Caelestia pasa al frente aunque no sea el primero.
 shell = socket.socket(socket.AF_UNIX)
 os.makedirs(f"{tmp}/a/quickshell/by-id/muerto")

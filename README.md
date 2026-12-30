@@ -20,15 +20,19 @@ habla con KDE Connect, de los dos lados.
 
 Mouse, teclado, archivos y portapapeles empiezan apagados para cada equipo nuevo.
 
+No hay servidores de Aesy ni telemetría. Lo único que sale a internet es la carátula de lo que suena, cuando el
+reproductor da una dirección en vez de un archivo: la baja el teléfono, y se apaga en Ajustes.
+
 ## Compilar
 
-Hace falta Blood 0.0.26, OpenSSL 3, Clang 22 y wgpu-native. Para el teléfono, además, el SDK y el NDK de Android y Node.
+Hace falta Blood 0.0.26, OpenSSL 3, Clang 22 y Rust, para compilar wgpu-native. Para el teléfono, además, el SDK y el NDK de Android y Node.
 
 ```sh
 export PATH="$HOME/.blood/toolchains/v0.0.26:$PATH" BLOOD_CC=/usr/lib/llvm22/bin/clang
 blood build daemon -o build/aesyd
 blood build cli -o build/aesy
-BLOOD_CC=wgpu-clang blood build desktop -o build/aesy-ventana   # ver docs/BLOOD.md
+native/wgpu/instalar.sh                                         # una vez: deja wgpu-native en ~/.local
+BLOOD_CC=~/.local/wgpu-native/bin/wgpu-clang blood build desktop -o build/aesy-ventana
 mobile/release.sh                                               # APK para arm64
 ```
 

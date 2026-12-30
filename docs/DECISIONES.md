@@ -141,6 +141,10 @@ que Ale pida el acceso para trabajo de seguridad que ofrece el mensaje de error.
 2026-12-30: pasó también con una revisión de corrección, sin nada ofensivo en el pedido. Tampoco se reformuló. Con
 Antigravity sin cuota hasta el 6 de enero, lo escrito desde `350c82d` queda **sin revisar por otro proveedor**.
 
+2026-12-30, más tarde: Ale pidió probar con otro pedido, y si no, con Claude. Se le dio a Astra uno más corto, que pide buscar
+fallas de funcionamiento en un rango de commits y dice lo mismo que antes sobre qué es Aesy. Lo terminó: 17 fallas, en
+`docs/revisiones/app.md`. No se le escondió nada: si el filtro vuelve a cortar, sigue Claude.
+
 ## 2026-12-29 · El latido lo inicia la PC
 
 HyperOS congeló el proceso de Android 25 s después de sacarlo de recientes, con servicio en primer plano y
@@ -302,3 +306,35 @@ Alternativas: dibujar la escena entera en Kotlin (gasta algo menos, pero lo visi
 
 El servicio, además, guardaba cada aviso entero con sus fotos. Ahora guarda solo las acciones, que es lo que hace falta para
 responder.
+
+## 2026-12-30 · La carátula de internet la baja el teléfono
+
+Muchos reproductores no dan un archivo sino una dirección `https`. Ale eligió que la baje el teléfono: es quien la muestra,
+y el daemon sigue sin salir a internet (IM-2). Se descartó que la baje la PC (el daemon empezaría a hacer pedidos por
+direcciones que elige otro programa) y no mostrarla. Viene encendido, con interruptor en Ajustes, y es lo único de Aesy
+que sale a internet. Usa OkHttp, que ya viene con React Native.
+
+## 2026-12-30 · La cámara se endereza sola
+
+scrcpy muestra lo que da el sensor, que está acostado dentro del teléfono. El teléfono le cuenta a la ventana cómo está
+parado (`aesy.turn`) y ella abre scrcpy ya derecho; si después se gira, le manda a scrcpy su propio atajo de rotar. Lo hace
+por el socket de Hyprland, que lo entrega a esa ventana sin mover el foco ni tocar lo que se está escribiendo. En otros
+escritorios se abre derecha pero no sigue el giro, y la ventana dice con qué teclas se hace. Se descartó decodificar el
+video adentro de Aesy, por lo mismo que antes.
+
+Desde la 4.0 scrcpy traba la proporción de su ventana y en un escritorio de mosaicos queda contra un borde. Se le pide que
+no. Si no conoce la opción, se abre de nuevo sin ella.
+
+## 2026-12-30 · wgpu-native se compila con una línea cambiada
+
+La biblioteca publicada reserva de entrada unos 220 MB de memoria de video, que en una placa integrada salen de la RAM, y
+`wgpu.h` no deja pedir otra cosa. `native/wgpu/instalar.sh` baja esa misma versión, comprueba su huella, cambia
+`memory_hints` y la compila (un minuto). Con la ventana de 1808x1018 pasa de 243 a 66 MB, y de 221 a 45 en 400x500; CPU y
+GPU quedan igual. Alternativas: usar OpenGL, que no es seguro que dé una ventana transparente, o dejarlo. La
+biblioteca publicada también sirve: solo gasta más.
+
+## 2026-12-30 · El lector de avisos se reconecta solo
+
+Al actualizar la app, HyperOS dejó el lector de avisos sin conectar aunque el permiso seguía dado: sin avisos ni música
+en la PC, y sin ninguna señal. `requestRebind` no sirve ahí. A los diez segundos de arrancar, si hay permiso y no hay lector,
+el servicio apaga y prende ese componente y Android lo conecta. Reproducido y comprobado en el Redmi.

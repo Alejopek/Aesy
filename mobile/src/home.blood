@@ -147,7 +147,7 @@ priv fn draw_device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: nati
     let flowing = s.model.flowing(d.id)
     draw_head(mut v, d.name, if flowing is .Some(t) { aesy.model.flow_text(s.spanish(), t) } else { device_state(s, d) }, k)
     draw_hero(s, .Some(d.clone()), k, w, mut v)
-    if s.ringing { draw_ringing(s, d, k, mut v) }
+    if !s.ringing.is_empty() { draw_ringing(s, k, mut v) }
     if d.impostor { draw_impostor(s, d, k, mut v) }
     if d.asking is .Some(ask) { draw_pairing(s, d, ask, k, mut v); return }
     if !d.paired {
@@ -178,11 +178,13 @@ priv fn draw_device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: nati
 }
 
 /// Este teléfono suena porque lo buscan: se apaga de acá o desde la PC.
-priv fn draw_ringing(s: State, d: aesy.model.Device, k: Look, mut v: native.View<Msg>) {
+priv fn draw_ringing(s: State, k: Look, mut v: native.View<Msg>) {
     let dye = k.dye(.Ring)
+    // La que lo pidió, que puede no ser la que se está mirando.
+    let who = if s.model.at(s.ringing) is .Some(i) { s.model.devices[i].name.clone() } else { s.t("Una PC", "A PC") }
     v.row("ringing", arrive(mut v, "ringing", native.Style { padding: 16.0, radius: 28.0, gap: 14.0, align: .Center, background: dye.fill })) { v =>
         v.col("bell", native.Style { rotate: 14.0 * std.f32.sin(s.clock(v) * 14.0) }) { v => draw_icon(mut v, "i", .Bell, 26.0, dye.ink) }
-        v.text("t", s.t("${d.name} está haciendo sonar este teléfono", "${d.name} is ringing this phone"), native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, weight: .Semibold, ..body_type(dye.ink) })
+        v.text("t", s.t("$who está haciendo sonar este teléfono", "$who is ringing this phone"), native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, weight: .Semibold, ..body_type(dye.ink) })
         pill(mut v, "stop", .None, s.t("Parar", "Stop"), Skin { bg: dye.ink, ink: dye.fill }, .HushMe)
     }
 }

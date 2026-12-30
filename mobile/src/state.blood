@@ -41,6 +41,8 @@ struct Status {
     battery: bool = false
     /// Lo que suena en la PC también se maneja desde los avisos y la pantalla bloqueada.
     remote_media: bool = false
+    /// La carátula que está en internet la baja el teléfono.
+    web_covers: bool = false
     maker: str = ""
     language: str = ""
     accent: Option<u32> = .None
@@ -99,7 +101,8 @@ pub struct State {
     arts: Vec<(str, str)> = []
     arts_asked: Vec<str> = []
     /// Este teléfono está sonando porque lo buscan.
-    ringing: bool = false
+    /// Quién lo está haciendo sonar. Vacío: nadie.
+    ringing: str = ""
     /// Quién estaba y qué se movía: lo que cambió, suena.
     present: Vec<str> = []
     moving: Vec<u64> = []
@@ -156,6 +159,7 @@ pub enum Msg {
     Spill
     Sound(bool)
     RemoteMedia(bool)
+    WebCovers(bool)
     /// Que este teléfono deje de sonar.
     HushMe
 }
@@ -303,7 +307,7 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
     let linked = [(d.id.clone(), d.link) for d in s.model.devices if d.paired && d.online]
     let running = [t.no for t in s.model.transfers if t.progress is .Active]
     match aesy.core.text(e, "event") ?? "" {
-        "ringing" => { s.ringing = aesy.core.yes(e, "on"); return }
+        "ringing" => { s.ringing = if aesy.core.yes(e, "on") { aesy.core.text(e, "by") ?? "?" } else { "" }; return }
         "picture" => { s.keep_art(aesy.core.text(e, "key") ?? "", aesy.core.text(e, "data") ?? ""); return }
         _ => {}
     }
@@ -311,6 +315,8 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
     for d in s.model.devices {
         // Nada de esto se guarda: al unirse, y al abrir la app, se pregunta de nuevo.
         if !d.paired || !d.online || linked.contains((d.id.clone(), d.link)) { continue }
+        // Lo que se pidió por la conexión anterior no va a llegar.
+        s.arts_asked.retain { k => s.arts.any({ a => a.0 == k }) }
         if d.allows("media") { cmds.call("Aesy", "request", argument(packet(d.id, .PlayersAsk))) }
         if d.allows("volume") { cmds.call("Aesy", "request", argument(packet(d.id, .SinksAsk))) }
     }
@@ -367,6 +373,8 @@ priv fn State.keep_art(mut s: State, key: str, data: str) {
 }
 
 priv fn State.ask_art(mut s: State) {
+    // Escondida no guarda ninguna.
+    if !s.awake { return }
     let d = s.device() ?? return
     let key = (d.current() ?? return).art ?? return
     if key.is_empty() || s.arts_asked.contains(key) || !d.allows("media") { return }
@@ -424,7 +432,7 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
         }
         .Status => {
             s.status = Status {
-                known: true, remote_media: aesy.core.yes(o, "remote_media"), notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
+                known: true, remote_media: aesy.core.yes(o, "remote_media"), web_covers: aesy.core.yes(o, "web_covers"), notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
                 maker: aesy.core.text(o, "maker") ?? "", language: aesy.core.text(o, "language") ?? ""
                 accent: if aesy.core.count(o, "accent") is .Some(rgb) && rgb <= 0xffffff { .Some(rgb.to_u32()) } else { .None }
             }
@@ -566,7 +574,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Return => { s.awake = true; s.tries = 0; s.refresh() }
         .Tick => s.ticks += 1,
         .Dark(dark) => { s.dark = dark; s.repaint() }
-        .Pick(id) => { s.picked = move id; s.let_go() }
+        .Pick(id) => { s.picked = move id; s.let_go(); s.ask_art() }
         .Open(page) => {
             s.pages.push(page)
             s.typing = .None
@@ -663,8 +671,16 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Hush(no) => if no == s.toast_no { s.toast = "" }
         .Spill => s.spilled = !s.spilled,
         .Sound(on) => { s.prefs.sound = on; cmds.save("prefs", s.prefs.encode()); if on { s.cue(.On, mut cmds) } }
+        .WebCovers(on) => {
+            s.status.web_covers = on
+            s.ask(.Order, request("web_covers", { mut o => o.field_bool("on", on) }))
+            // La de ahora se vuelve a pedir: aparece o se va enseguida.
+            s.arts.clear()
+            s.arts_asked.clear()
+            s.ask_art()
+        }
         .RemoteMedia(on) => { s.status.remote_media = on; s.ask(.Order, request("remote_media", { mut o => o.field_bool("on", on) })) }
-        .HushMe => { s.ringing = false; s.ask(.Order, request("hush", { mut _ => })) }
+        .HushMe => { s.ringing = ""; s.ask(.Order, request("hush", { mut _ => })) }
     }
 }
 

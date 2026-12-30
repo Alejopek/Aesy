@@ -194,6 +194,35 @@ test "la carátula se pide una vez y se derrama al tocarla" {
     assert !t.has("$media/wide")
 }
 
+priv fn covers_asked(t: native.Test<State, Msg>) -> u64 { [a.no for a in t.app.state.asks if a.what is .Picture].len() }
+
+test "la carátula se vuelve a pedir si el pedido se perdió, y nunca con la app escondida" {
+    let t = open(devices(PC))
+    let playing = "{\"player\":\"Radio\",\"title\":\"Tema\",\"isPlaying\":true,\"aesyArt\":\"${"ab".repeat(16)}\"}"
+    hear(mut t, packet_event("pc", "mpris", playing))
+    assert covers_asked(t) == 1
+    // Otra conexión: lo que se había pedido por la anterior no va a llegar.
+    hear(mut t, devices(PC.replace("\"online\":true", "\"online\":true,\"link\":2")))
+    hear(mut t, packet_event("pc", "mpris", playing))
+    assert covers_asked(t) == 2
+    // Al apagarlas se olvida, y al prenderlas se pide otra vez.
+    hear(mut t, "{\"event\":\"picture\",\"id\":\"pc\",\"of\":\"player\",\"key\":\"${"ab".repeat(16)}\",\"data\":\"AAAA\"}")
+    assert t.app.state.arts.len() == 1
+    t.tap("root/nav/home/page/body/top/settings")
+    t.leave()
+    hear(mut t, packet_event("pc", "mpris", playing))
+    assert covers_asked(t) == 2 && t.app.state.arts.is_empty()
+}
+
+test "la carátula de la otra PC se pide al elegirla" {
+    let other = PC.replace("\"pc\"", "\"otra\"").replace("arch-ale", "casa")
+    let t = open(devices("$PC,$other"))
+    hear(mut t, packet_event("otra", "mpris", "{\"player\":\"Radio\",\"title\":\"Tema\",\"isPlaying\":true,\"aesyArt\":\"${"ab".repeat(16)}\"}"))
+    assert covers_asked(t) == 0
+    t.tap("root/nav/home/page/body/top/devices/otra")
+    assert covers_asked(t) == 1
+}
+
 test "sonar se prende y se apaga desde los dos lados" {
     let t = open(devices(PC))
     let bead = "root/nav/home/page/body/scene/bring"
@@ -204,7 +233,11 @@ test "sonar se prende y se apaga desde los dos lados" {
     assert t.app.state.asks.any({ a => a.body.contains("findmyphone") })
     hear(mut t, "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.ringing\",\"body\":{\"on\":true}}}")
     assert t.text("$bead/t") == "Parar"
-    hear(mut t, "{\"event\":\"ringing\",\"on\":true}")
+    // El cartel nombra a la que lo pidió, no a la que se está mirando.
+    hear(mut t, "{\"event\":\"ringing\",\"on\":true,\"by\":\"otra\"}")
+    assert t.text("root/nav/home/page/body/ringing/t").contains("Una PC")
+    hear(mut t, "{\"event\":\"ringing\",\"on\":true,\"by\":\"pc\"}")
+    assert !t.text("root/nav/home/page/body/ringing/t").contains("Una PC")
     t.tap("root/nav/home/page/body/ringing/stop")
     assert !t.has("root/nav/home/page/body/ringing") && t.app.state.asks.any({ a => a.body == "{\"do\":\"hush\"}" })
 }

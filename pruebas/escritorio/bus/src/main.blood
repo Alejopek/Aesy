@@ -36,8 +36,8 @@ priv fn fake_root_props() -> aesy.dbus.Value {
     aesy.dbus.dict_sv([("Identity", .Str("Fake Player"))])
 }
 
-priv fn fake_player_props(status: str, vol: f64, art: str) -> aesy.dbus.Value {
-    let meta = aesy.dbus.dict_sv([
+priv fn fake_song(art: str) -> aesy.dbus.Value {
+    aesy.dbus.dict_sv([
         ("mpris:trackid", .Path("/org/mpris/fake/1")),
         ("mpris:length", .I64(180000000)),
         ("xesam:title", .Str("Fake Track")),
@@ -45,6 +45,10 @@ priv fn fake_player_props(status: str, vol: f64, art: str) -> aesy.dbus.Value {
         ("xesam:artist", aesy.dbus.array_str(["Fake Artist"])),
         ("xesam:album", .Str("Fake Album")),
     ])
+}
+
+priv fn fake_player_props(status: str, vol: f64, art: str) -> aesy.dbus.Value {
+    let meta = fake_song(art)
     aesy.dbus.dict_sv([
         ("PlaybackStatus", .Str(status.clone())),
         ("Rate", .F64(1.0)),
@@ -109,6 +113,7 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
 
     let status = "Playing"
     let vol: f64 = 0.8
+    let art = "file://${std.path.parent(ctl_sock) ?? ""}/caratula.jpg"
     let next_id: u32 = 1
     let rx = std.bytes.Bytes.zeroed(8192)
     let incoming: Vec<aesy.dbus.Message> = []
@@ -133,6 +138,11 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
                         } else if parts.len() >= 3 && parts[0] == "reply" {
                             let id = (try std.num.parse_u64(parts[1])).ok() ?? 0
                             bus.signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "NotificationReplied", [.U32(id.to_u32()), .Str(parts[2].clone())])?
+                        } else if parts.len() == 2 && parts[0] == "arte" {
+                            art = parts[1].clone()
+                            bus.signal("/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "PropertiesChanged", [
+                                .Str("org.mpris.MediaPlayer2.Player"), aesy.dbus.dict_sv([("Metadata", fake_song(art))]), aesy.dbus.array_str([])
+                            ])?
                         } else if parts[0] == "otro" {
                             let _ = bus.call(aesy.dbus.Message {
                                 kind: .Call, path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "RequestName", destination: "org.freedesktop.DBus"
@@ -155,7 +165,7 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
                         if iface == "org.mpris.MediaPlayer2" {
                             bus.reply(msg, [fake_root_props()])?
                         } else {
-                            bus.reply(msg, [fake_player_props(status, vol, "file://${std.path.parent(ctl_sock) ?? ""}/caratula.jpg")])?
+                            bus.reply(msg, [fake_player_props(status, vol, art)])?
                         }
                     } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && (msg.member == "Pause" || (msg.member == "PlayPause" && status == "Playing")) {
                         status = "Paused"

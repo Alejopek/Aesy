@@ -597,3 +597,91 @@ verificaron en el código y se corrigieron, cada uno con su prueba:
 | La tanda de avisos no cuenta `ticker` cuando es lo único que hay | Con 200 avisos así, 9,8 MB contra un tope de 2: la conexión se corta al entrar | Se cuenta lo que se muestra |
 | Un aviso que solo trae `ticker` cambia y la PC no se entera. Tampoco si deja de poder descartarse | Se ve el texto viejo | Se manda de nuevo, sin volver a sonar en el segundo caso |
 | Descartar una app deja abierta la respuesta que se escribía, sin campo a la vista | Lo escrito queda escondido | Se cierra, y si había algo escrito lo dice |
+
+### Cuarta comprobación
+
+Revisé `9affa78..b66c23a`. Las rutas Kotlin parten de `mobile/modules/aesy/android/src/main/java/dev/aesy/`.
+La frecuencia es estimada. † indica una reproducción parcial o completa en código aislado en `/tmp`.
+
+| Gravedad y frecuencia | Dónde | Cómo verlo y qué falla |
+|---|---|---|
+| Alta · ocasional con dos teléfonos † | `desktop/src/state.blood:268,306,335-342` | Dar Enter en «Descartar todas» de A, elegir B y dar Enter allí. B debería pedir su propia confirmación. El primer Enter en B ya mandó descartar sus dos avisos. |
+| Media · tras inactividad en Quieto † | `desktop/src/main.blood:27-28,262-263`, `desktop/src/state.blood:304,346-350` | Pulsar «Descartar todas» tras un segundo sin eventos. Debería contar 850 ms desde la pulsación. Al simular el intervalo entre cuadros, contó el segundo previo y descartó de inmediato. |
+| Media · ocasional al reconectar † | `RemotePlayers.kt:41-47,84-88`, `RemoteMediaPlugin.kt:102-105,130-136` | Con A sonando, recibir la lista de B y desconectar A antes de que B informe su estado. Debería ocultarse A. La sesión conserva A y los botones apuntan a B. Repetir la lista de B no pide el estado faltante. |
+| Media · rara † | `RemoteMediaPlugin.kt:183-199,209-216` | Ajustar A a 10, cambiar de reproductor y ajustar B a 80 dentro de 60 ms. Cada volumen debería ir a su destino. Con el temporizador simulado salió solo 80 para A. |
+| Media · al reutilizar un aviso con foto | `NotificationPlugin.kt:73-82,152-156,182-189` | Cambiar texto y foto de un aviso. Hasta tener la foto nueva debería omitirla. Envía el texto con la anterior y así queda si la cola llena descarta la tarea. |
+| Media · con dos teléfonos habilitados † | `desktop/src/state.blood:268,311-314`, `desktop/src/mirror.blood:80-92` | Abrir la pantalla de A, elegir B y apagar la función en B. B debería tener su propia tarjeta. Muestra A y encola el cierre de la sesión de A. |
+| Media · rara, si se traba la consulta † | `desktop/src/mirror.blood:122-142,169`, `desktop/src/main.blood:267-268` | Cerrar Aesy durante «Abriendo…». Solo debería seguir scrcpy. También suelta `adb devices -l` sin plazo. Un sustituto siguió hasta completar una espera de 400 ms. |
+| Media · rara, con mucha salida | `desktop/src/main.blood:25`, `desktop/src/mirror.blood:126,161-169` | Dejar el foco en scrcpy mientras emite mensajes repetidos. Aesy debería seguir leyendo el tubo. Sin foco deja de vaciarlo y, si se llena, el programa se bloquea al escribir hasta volver a Aesy. |
+| Baja · siempre con avisos plegados † | `desktop/src/state.blood:243-250,303`, `desktop/src/notices.blood:21,106-107` | Pulsar Responder desde el aviso del escritorio. Debería verse el campo. Sigue plegado y al desplegar se cierra el grupo que contenía la respuesta. |
+| Baja · en sincronizaciones grandes † | `desktop/src/pictures.blood:34-41`, `daemon/src/pictures.blood:97-102,134-138` | Pedir 65 fotos antes de recibir la primera. El daemon admite 64. La ventana marca las 65 como pedidas y a los 20 s sigue sin reintentar la que quedó afuera. |
+| Baja · con muchos avisos † | `PicturePlugin.kt:11,17-19,41-55`, `PictureMemory.kt:27-34`, `NotificationPlugin.kt:160-180`, `MediaPlugin.kt:250,272` | Mantener una canción y guardar 128 imágenes distintas de avisos. La carátula vigente debería seguir disponible. La caché compartida la expulsó y al conectar otra PC queda la clave sin los bytes. |
+| Baja · con dos PC † | `mobile/src/state.blood:325,369-379,569` | Mientras se mira A, recibir la canción de B y elegir B. Se espera su carátula al tocar. El primer pedido recién salió al llegar otro evento. |
+| Baja · tras un corte † | `mobile/src/state.blood:369-379,400-409,558-564` | Interrumpir el pedido de carátula y reconectar con el mismo tema. Debería volver a pedirla. La clave sigue marcada sin imagen hasta ocultar la app o pedir otras cuatro. |
+| Baja · si llegan eventos en segundo plano † | `mobile/src/state.blood:302-325,369-379,558-564` | Ocultar la app y recibir un cambio de volumen. Las carátulas deberían quedar liberadas. Se volvió a pedir la recién borrada con la app todavía oculta. |
+| Baja · con dos PC | `mobile/src/state.blood:306,569`, `mobile/src/home.blood:150,181-186` | Hacer sonar el teléfono desde A y elegir B. El cartel debería seguir nombrando a A. Atribuye la llamada a B porque solo guarda si está sonando. |
+| Baja · en cada cambio de escala † | `InkView.kt:249,300,364`, `mobile/src/hero.blood:263-267` | Mantener pulsado un ícono. El borde debería seguir midiendo un píxel. Conserva el suavizado anterior. Al pasar de 0,958 a 1,073 cambiaron 80 de 80 coordenadas al recalcular el trazo desde cero. |
+| Baja · redes grandes † | `daemon/src/tailnet.blood:27-35`, `daemon/src/daemon.blood:249-252` | Poner 24 equipos propios desconectados antes del único en línea. Debería aparecer y recibir el anuncio. La lista se llenó con los 24 apagados y omitió al conectado. |
+
+Pasaron 27 pruebas de escritorio, 5 del modelo (una en caché) y 19 de Blood Native. Probé estados y órdenes con datos
+sintéticos, Kotlin en JVM y un proceso testigo. No usé teléfono, emulador ni servicios reales. No medí
+el efecto visual, el consumo ni el tiempo de un clic físico.
+
+### Qué se hizo con la cuarta comprobación
+
+Las 17 se confirmaron en el código y se corrigieron. Los números siguen el orden de la tabla.
+
+| Falla | Corrección | Cómo se comprobó |
+|---|---|---|
+| 1 y 6. Una PC con dos teléfonos: la confirmación y la pantalla de A valían en B | Las dos guardan de qué equipo son | Prueba |
+| 2. El segundo Enter contaba tiempo viejo | El plazo arranca al mirar la hora, no al apretar | Prueba |
+| 3. Los botones apuntaban a un reproductor que ya no estaba | Se pide el estado que falta y se oculta lo que ya no existe | Prueba |
+| 4. Un volumen pisaba al otro | Al cambiar de reproductor sale primero lo pendiente | Prueba |
+| 5. Texto nuevo con la foto anterior | La foto vieja no acompaña a un texto que cambió | Leyendo el código |
+| 7. `adb` sobrevivía al cierre | Solo se suelta scrcpy | Leyendo el código |
+| 8. Sin foco no se le leía a scrcpy | Se le lee igual, cada cinco segundos | Leyendo el código |
+| 9. Responder desde el aviso dejaba el campo escondido | Los avisos se despliegan | Prueba |
+| 10. El pedido 65 se perdía | El daemon admite 256 | Leyendo el código |
+| 11. Las fotos de avisos expulsaban la carátula | Memorias separadas | Prueba, solo de la memoria |
+| 12 a 14. Carátulas de la otra PC, tras un corte y con la app oculta | Se piden al elegir y al reconectar, y nunca con la app oculta | Prueba |
+| 15. El cartel nombraba a otra PC | Se guarda quién la hizo sonar | Prueba |
+| 16. El borde de los íconos al apretarlos | Se recalcula si la escala cambia más de un 10 % | Leyendo el código |
+| 17. Los equipos apagados ocupaban la lista de Tailscale | Primero los que están en línea | Prueba |
+
+### Quinta comprobación
+
+Revisé `e85ec57..f412739`. Los números remiten a la cuarta comprobación. Las rutas Kotlin parten de
+`mobile/modules/aesy/android/src/main/java/dev/aesy/`. Frecuencia estimada. † marca lo reproducido total o
+parcialmente en `/tmp`, con Blood o Kotlin en JVM y sustitutos de Android, del reloj y de las descargas.
+
+| Gravedad y frecuencia | Dónde | Cómo verlo y qué falla |
+|---|---|---|
+| Alta · con mensajes en Android 10 | `NotificationPlugin.kt:56,249-250` | Recibir un aviso con `EXTRA_MESSAGES`. Debería leerlo o prescindir de la cara. Ahora llama antes de filtrar a [una API pública desde Android 11](https://developer.android.com/reference/android/app/Notification.MessagingStyle.Message#getMessagesFromBundleArray(android.os.Parcelable%5B%5D)), [restringida en Android 10](https://dl.google.com/developers/android/qt/non-sdk/hiddenapi-flags.csv) a apps con destino 27 o menor. Con destino 36 puede caer el proceso por `NoSuchMethodError`. |
+| Alta · al apagar con cola † | `AesyService.kt:354-358`, `PicturePlugin.kt:44-53` | Con A bajando y B en espera, apagar «Portadas de internet». IM-3 exige parar. A sigue y B **empieza después** de apagar. Se descarta el resultado cuando el sitio ya recibió el pedido. |
+| Media · ocasional † | `desktop/src/state.blood:205-207,277,315,347-352` | Con dos avisos en A, dar Enter, pasar a B, recibir otro en A y volver. Debería pedir una confirmación nueva. Un Enter descartó los tres, incluido el recién llegado (1). |
+| Media · al cambiar de reproductor † | `RemotePlayers.kt:64`, `RemoteMediaPlugin.kt:104-107,143-147` | Con A sonando, pasar de la lista [A] a [B, A] y pulsar Pausa antes de que B conteste. Debe actuar sobre lo visible. Como A todavía existe, sigue en pantalla pero la orden va a B (3). |
+| Media · al rozar la cuota † | `PicturePlugin.kt:26-27,59-65` | Con 31,5 MiB gastados, pedir 2 MiB. IM-3 fija 32 por hora. El contador llegó a 33,5 porque solo se mira antes de empezar. Recrear el servicio también reinicia la cuenta. |
+| Media · con internet intermitente | `PicturePlugin.kt:50-52`, `mobile/src/state.blood:380-387`, `RemoteMediaPlugin.kt:151-154` | Perder internet durante la descarga y recuperarlo sin cortar la conexión con la PC. Debería recuperarse la portada. El fallo no se comunica y ambas vistas dan la clave por pedida mientras siga el tema. |
+| Media · si se traba adb † | `desktop/src/mirror.blood:79-85,93,189-198,230-231` | Abrir cámara sin teléfono por USB. Debería apagarse el sensor al fallar. Queda hasta un minuto y, si `adb devices` no termina, se renueva indefinidamente sin cámara (SC-3). |
+| Media · con dos teléfonos | `desktop/src/mirror.blood:81-82,106,192-195,205-207` | Desde la tarjeta de A abrir la cámara con solo B conectado por USB. Debería seguir a B o pedir elegir. Abre B y sigue los giros de A. Girar B no corrige la imagen. |
+| Media · fuera de Hyprland | `desktop/src/mirror.blood:103-115,205-207,231` | Abrir con el teléfono acostado y dejar que adb responda antes del sensor. Se promete que abre derecha. Arranca suponiendo 0°, ignora el giro tardío y sigue renovando el sensor aunque no puede aplicarlo. |
+| Media · rara al actualizar | `NotificationPlugin.kt:393-398`, `AesyService.kt:289,300` | Interrumpir el proceso entre apagar y encender el lector. Debería quedar habilitado. Puede quedar desactivado hasta otro arranque con permiso. Si la segunda llamada lanza una excepción, cae el servicio y cada reinicio automático puede repetirla. |
+| Media · si se corta la copia | `native/wgpu/instalar.sh:27-31` | Reinstalar y quedarse sin espacio al copiar la biblioteca. Debería conservar la anterior. [GNU install](https://github.com/coreutils/coreutils/blob/master/src/install.c#L266) quita el destino antes de copiar. La próxima ventana puede encontrar la biblioteca incompleta o ausente. |
+| Baja · al reutilizar un aviso | `NotificationPlugin.kt:55-60,84,164,179` | Sin foto del remitente, mantener título y conversación, cambiar texto y quitar el ícono grande. Debería desaparecer la cara anterior. Se conserva `photo` hasta recalcular y queda si se descarta la tarea. Sí se limpia la imagen adjunta `picture` (5). |
+| Baja · sincronización grande † | `PicturePlugin.kt:102-116,171` | Anunciar una portada y 128 imágenes de avisos distintas. Las 129 quedaron guardadas, pero solo se sirvieron 128. Las memorias están separadas y la lista de claves autorizadas sigue compartida (11). |
+| Baja · con muchas sesiones † | `PicturePlugin.kt:16,173`, `MediaPlugin.kt:250,272`, `MediaPolicy.kt:218` | Mantener nueve reproductores con distintas portadas. Se admiten 16 sesiones pero solo ocho portadas. La novena no entra y queda sin imagen hasta que cambien los metadatos (11). |
+| Baja · reconexión rápida † | `AesyService.kt:681-695`, `PicturePlugin.kt:92-96,144-153` | Cambiar de conexión en menos de 30 s sin figurar desconectado durante un pedido local. La interfaz vuelve a pedir la portada, pero Kotlin conserva la espera anterior. Solo salió un pedido en total (13). |
+| Baja · con dos PC † | `PicturePlugin.kt:46-53,87-89` | Pedir la misma URL desde dos PC antes de terminar la primera descarga. La caché es común y debería bastar una. Se hicieron dos porque la espera incluye la PC. |
+| Baja · con órdenes juntas † | `TurnPlugin.kt:28-46` | Encolar encender y apagar antes de que el hilo principal atienda. Debería ganar apagar. El primer pedido borra [toda la cola de ese Handler](https://developer.android.com/reference/android/os/Handler#removeCallbacksAndMessages(java.lang.Object)), incluido el apagado. El sensor queda activo hasta vencer (SC-3). |
+| Baja · si falla el giro automático † | `desktop/src/mirror.blood:106-115,231,256-259`, `TurnPlugin.kt:32` | Dejar fallar los 150 intentos de giro sin mover el teléfono. Debería quedar el atajo manual. Cada renovación repite el mismo ángulo, pone a cero el contador e inicia otra tanda. |
+| Baja · solo con datos fraccionarios † | `core/src/codec.blood:10-19,304` | Leer un giro de 90,5°. SC-3 solo admite cuartos de vuelta. El lector lo aceptó como 90° al truncar antes de validar. |
+
+Quedaron bien los casos originales de Enter entre equipos (1), espera de 850 ms al mantener pulsado (2), desconexión del reproductor
+y destino de cada volumen (3–4), tarjeta por teléfono, cierre de adb y lectura sin foco (6–8), respuesta desplegada
+y pedido 65 (9–10), selección de PC, app oculta, origen del timbre, umbral del 10 % y prioridad en Tailscale (12, 14–17).
+
+IM-2 se cumple. En IM-3 vi HTTPS en 443, filtro de usuario, IP y destinos locales, sin proxy, cookies ni redirecciones,
+tope de 2 MiB por imagen y plazo configurado de 15 s. SC-3 pasa por el permiso de batería. El atajo apunta al PID
+de scrcpy en ambas variantes. El lector programa un solo intento por arranque. Las sumas y la compilación de wgpu
+se comprueban antes de reemplazar archivos. No usé teléfono, emulador, compositor ni red real de carátulas.
+No ejecuté el instalador ni repetí las suites completas.

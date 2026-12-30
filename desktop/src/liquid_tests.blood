@@ -32,6 +32,16 @@ test "la escena entra entera en sus lienzos, en cualquier ancho y a mitad de cam
     } } }
 }
 
+test "ninguna cuenta tapa el nombre de un equipo, con cualquier ancho y cantidad" {
+    for beads in 1u64..7 { for i in 0u64..30 {
+        let w = 560.0 + 24.0 * i.to_f32()
+        let n = Scene.new(w, true, beads, 1.0, 0.0, 1.0)
+        // Con los nombres arriba no hay con qué chocar.
+        if n.narrow { continue }
+        assert n.bead(0).x - BEAD - 7.0 > 100.0 + TAG * 0.5 && n.bead(beads - 1).x + BEAD + 7.0 < w - 100.0 - TAG * 0.5
+    } }
+}
+
 test "la gota de la barra, la tinta y las galletas entran en su lienzo aunque reboten" {
     let ink = ui.Color.from_rgb(0xffffff, 1.0)
     for flat in [true, false] { for (from, to) in [(100.0f32, 100.0f32), (100.0, 400.0), (430.0, 90.0)] {

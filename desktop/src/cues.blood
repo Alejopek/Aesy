@@ -30,7 +30,7 @@ fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
         .Watch(_) => .Some(.Open),
         .Unmirror => .Some(.Close),
         .Spill => .Some(if s.spilled { .Close } else { .Spill }),
-        .Arm(_) => .Some(if s.armed { .Drain } else { .Off }),
+        .Arm(id) => .Some(if s.armed == id { .Drain } else { .Off }),
         .Sweep { .. } | .Forget(_) | .Clear => .Some(.Drop),
         .Allow { on, .. } => .Some(if on { .On } else { .Off }),
         .Pair(_) | .Confirm { .. } | .Player { .. } | .Motion(_) | .Spanish(_) | .Glass(_) | .Source(_) => .Some(.On),
