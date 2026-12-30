@@ -3,48 +3,44 @@ namespace aesy.desktop
 @derive(Copy, Eq, Show)
 enum Win { Main }
 
-priv const WIDE: f32 = 780.0
-priv const SIDE: f32 = 248.0
+priv const WIDE: f32 = 640.0
+/// Desde acá entran dos columnas y todo se lee.
+priv const PAIR: f32 = 720.0
 
 fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
     let n = s.themes.to_f32()
-    let k = Look.between(s.from, s.to, ui.clamp01(v.spring("theme", n, motion.DRIFT) - (n - 1.0)))
+    let k = Look.between(s.from, s.to, ui.clamp01(v.spring("theme", n, motion.DRIFT) - (n - 1.0)), s.time).glass(s.pane, v.spring("glass", if s.prefs.glass { 1.0 } else { 0.0 }, HONEY))
     let w = v.width()
     let h = v.height()
-    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(k.surface) }) }) { v =>
-        let pad = v.style(ui.Style { pad: ui.Insets.all(12.0) })
-        if w >= WIDE {
-            v.row("page", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 12.0 }) { v =>
-                side(s, k, mut v)
-                main_panel(s, k, w - SIDE - 36.0, mut v)
-            }
+    let flat = w < WIDE
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(k.surface.with_alpha(k.pane)) }) }) { v =>
+        // El panel primero: la barra dibuja encima la gota que sale de él.
+        if flat {
+            v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: STRIP, left: 8.0, right: 8.0, bottom: 8.0 } }) { v => panel(s, k, w - 16.0, mut v) }
+            v.col("bar", ui.Box { w: .Fill, h: .Fixed(STRIP), pad: ui.Insets { left: 8.0 } }) { v => rail(s, k, w - 16.0, true, mut v) }
         } else {
-            v.col("page", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 12.0 }) { v =>
-                strip(s, k, mut v)
-                main_panel(s, k, w - 24.0, mut v)
-            }
+            v.row("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: RAIL, top: 10.0, right: 10.0, bottom: 10.0 } }) { v => panel(s, k, w - RAIL - 10.0, mut v) }
+            v.col("bar", ui.Box { w: .Fixed(RAIL), h: .Fill }) { v => rail(s, k, h, false, mut v) }
         }
         if s.hovering { drop_hint(s, k, mut v) }
         toast(s, k, h, mut v)
     }
     v.key(.Escape, ui.Mods {}, .Escape)
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open(.Settings))
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Open(.Add))
     v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
     if s.device() is .Some(d) && d.online && d.paired {
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Wish(.Files { id: d.id.clone(), folder: false }))
         v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .Type(.Text { device: d.id.clone() }))
     }
-    for i in 0..std.num.min(s.model.devices.len(), 9) {
-        v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods { cmd: true }, .Pick(s.model.devices[i].id.clone()))
-    }
+    let shelf = s.shelf()
+    for i in 0..std.num.min(shelf.len(), 9) { v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods { cmd: true }, .Pick(shelf[i].id.clone())) }
 }
 
-// La lista de equipos
+fn device_icon(d: aesy.model.Device) -> aesy.model.Icon { if d.kind == "phone" || d.kind == "tablet" { .Phone } else { .Computer } }
 
-priv fn device_icon(d: aesy.model.Device) -> aesy.model.Icon { if d.kind == "phone" || d.kind == "tablet" { .Phone } else { .Computer } }
-
-priv fn device_state(s: State, d: aesy.model.Device) -> str {
-    if d.impostor { return s.t("Bloqueado: cambió su certificado", "Blocked: its certificate changed") }
+fn device_state(s: State, d: aesy.model.Device) -> str {
+    if d.impostor { return s.t("Bloqueado", "Blocked") }
     if d.asking is .Some(ask) { return if ask.theirs { s.t("Pide emparejar", "Wants to pair") } else if ask.open() { s.t("Compará el código", "Compare the code") } else { s.t("Esperando respuesta", "Waiting for an answer") } }
     if !d.paired { return s.t("Sin emparejar", "Not paired") }
     if !d.online { return s.t("Sin conexión", "Offline") }
@@ -52,76 +48,35 @@ priv fn device_state(s: State, d: aesy.model.Device) -> str {
     s.t("Conectado", "Connected")
 }
 
-priv fn side(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 4.0 }) { v =>
-        v.row("brand", ui.Box { h: .Fixed(56.0), align: .Center, pad: ui.Insets { left: 14.0 } }) { v => write(mut v, "name", "Aesy", 24.0, STRONG, k.ink) }
-        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { v =>
-            let chosen = s.device()
-            for i in 0..s.model.devices.len() {
-                let d = s.model.devices[i]
-                let on = s.page is .Device && chosen is .Some(c) && c.id == d.id
-                let skin = if on { k.tonal() } else { Skin { bg: k.surface, ink: k.ink } }
-                let b = ui.Box { w: .Fill, h: .Fixed(64.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
-                let state = device_state(s, d)
-                tap(mut v, "d${d.id}", "${d.name}, $state", Skin { radius: 20.0, ..skin }, b, .Pick(d.id.clone())) { v =>
-                    badge(mut v, "i", device_icon(d), 40.0, if d.online && d.paired { k.primary } else { k.high }, if d.online && d.paired { k.on_primary } else { k.soft })
-                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { v =>
-                        write(mut v, "n", d.name, 14.0, MEDIUM, skin.ink)
-                        write(mut v, "s", state, 12.0, PLAIN, if on { k.on_tint } else if d.impostor { k.error } else { k.soft })
-                    }
-                }
-            }
-        }
-        let b = ui.Box { w: .Fill, h: .Fixed(46.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }
-        let plain = Skin { bg: k.surface, ink: k.soft, radius: 18.0 }
-        let here = if s.page is .Settings { Skin { bg: k.tint, ink: k.on_tint, radius: 18.0 } } else { plain }
-        let label = s.t("Ajustes", "Settings")
-        tap(mut v, "settings", label, here, b, .Open(.Settings)) { v => draw_icon(mut v, "i", .Gear, 20.0, here.ink); write(mut v, "t", label, 13.5, MEDIUM, here.ink) }
-    }
-}
-
-/// Lo mismo en una ventana angosta.
-priv fn strip(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.row("strip", ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center }) { v =>
-        let chosen = s.device()
-        for i in 0..std.num.min(s.model.devices.len(), 5) {
-            let d = s.model.devices[i]
-            let on = s.page is .Device && chosen is .Some(c) && c.id == d.id
-            let skin = if on { k.tonal() } else { k.quiet() }
-            let b = ui.Box { w: .Hug, h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }
-            tap(mut v, "d${d.id}", "${d.name}, ${device_state(s, d)}", Skin { radius: 18.0, ..skin }, b, .Pick(d.id.clone())) { v =>
-                draw_icon(mut v, "i", device_icon(d), 20.0, skin.ink)
-                if on { write(mut v, "n", d.name, 13.5, MEDIUM, skin.ink) }
-            }
-        }
-        v.space()
-        round(mut v, "settings", .Gear, s.t("Ajustes", "Settings"), 44.0, if s.page is .Settings { k.tonal() } else { k.quiet() }, .Open(.Settings))
-    }
-}
-
-priv fn badge(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, bg: ui.Color, ink: ui.Color) {
-    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+fn badge(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, bg: ui.Color, ink: ui.Color, time: f32) {
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ =>
         let mid = size * 0.5
-        c.line(ui.canvas.Pt.new(mid, mid), ui.canvas.Pt.new(mid + 0.1, mid), ui.canvas.StrokeStyle { width: size, ink: bg, caps: ui.CAP_ROUND })
+        paint_cookie(mut c, ui.canvas.Pt.new(mid, mid), mid - 1.0, 9.0, 0.05, time * 0.2, bg, bg)
         paint_icon(mut c, icon, size * 0.25, size * 0.25, size * 0.5, ink)
     }
+    v.decorative()
 }
 
 // El panel
 
-priv fn main_panel(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(k.low), radius: 28.0, clip_children: true })
+priv fn panel(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(k.low.with_alpha(k.sheet)), radius: 30.0, clip_children: true })
     v.col("panel", ui.Box { style: st, w: .Fill, h: .Fill }) { v =>
-        // Una columna que se puede leer: en una ventana ancha no se estira todo.
-        let inner = std.num.min<f32>(w - 40.0, 820.0)
-        v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(20.0, 20.0) }) { v =>
+        let side: f32 = if w < WIDE { 12.0 } else { 24.0 }
+        let inner = std.num.min<f32>(w - side * 2.0, 1120.0)
+        v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(side, 18.0) }) { v =>
             v.row("center", ui.Box { w: .Fill, justify: .Center }) { v =>
-                v.col("body", ui.Box { w: .Fixed(inner), gap: 14.0 }) { v =>
-                    if s.page is .Settings { settings(s, k, inner, mut v); return }
-                    if s.fds.daemon < 0 { no_daemon(s, k, inner, mut v); return }
-                    match s.device() {
-                        .Some(d) => device(s, d, k, inner, mut v),
-                        .None => nobody(s, k, inner, mut v),
+                v.col("body", ui.Box { w: .Fixed(inner) }) { v =>
+                    // Cada página y cada equipo es otra: al cambiar, lo de una se va y lo de la otra entra.
+                    let page: str = match s.page {
+                        .Settings => "settings", .Add => "add"
+                        .Device => if s.fds.daemon < 0 { "asleep" } else if s.device() is .Some(d) { "d${d.id}" } else { "add" }
+                    }
+                    v.col(page, ui.Box { w: .Fill, gap: 14.0 }) { v =>
+                        if page == "settings" { settings(s, k, inner, mut v) }
+                        else if page == "asleep" { no_daemon(s, k, inner, mut v) }
+                        else if page == "add" { adding(s, k, inner, mut v) }
+                        else if s.device() is .Some(d) { device(s, d, k, inner, mut v) }
                     }
                 }
             }
@@ -129,23 +84,10 @@ priv fn main_panel(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn stage(s: State, k: Look, w: f32, p: Pulse, theirs: aesy.model.Icon, on: bool, mut v: ui.View<Msg>) {
-    // La paleta cambia de a poco, pero un equipo que se va se apaga de golpe si el color no viaja con la línea.
-    let lit = v.spring("lit", if on { 1.0 } else { 0.0 }, motion.REFLOW)
-    let inks = Inks {
-        line: ui.Color.mix_srgb(k.line, k.primary, lit), body: ui.Color.mix_srgb(k.high, k.tint, lit), liquid: k.primary
-        on_body: ui.Color.mix_srgb(k.soft, k.on_tint, lit), on_liquid: k.on_primary, theirs
-    }
-    let wide = std.num.min<f32>(w, 620.0)
-    v.row("stage", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { v =>
-        v.decorative()
-        v.canvas("pulse", ui.Size { w: wide, h: 128.0 }) { mut c, _ => paint_pulse(mut c, wide, 128.0, p, inks) }
-    }
-}
-
-priv fn head(mut v: ui.View<Msg>, title: str, detail: str, k: Look) {
-    v.col("head", ui.Box { gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { v =>
-        write(mut v, "title", title, 26.0, STRONG, k.ink)
+fn head(mut v: ui.View<Msg>, title: str, detail: str, k: Look) {
+    let st = v.style(ui.Style { fade_enter: true, enter_dy: 16.0, transition: .Curve(HONEY.enter) })
+    v.col("head", ui.Box { style: st, gap: 4.0, pad: ui.Insets.xy(6.0, 8.0) }) { v =>
+        write(mut v, "title", title, 28.0, STRONG, k.ink)
         v.describe_heading()
         if !detail.is_empty() {
             write(mut v, "detail", detail, 13.5, PLAIN, k.soft)
@@ -154,56 +96,35 @@ priv fn head(mut v: ui.View<Msg>, title: str, detail: str, k: Look) {
     }
 }
 
-priv fn nobody(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
-    let looking = Pulse { join: 0.0, fuse: 0.0, lift: 0.0, moving: 0.0, flow: 0.0, incoming: false, level: .None }
-    head(mut v, s.t("Buscando equipos", "Looking for devices"), s.t("Abrí Aesy o KDE Connect en el teléfono, en la misma red Wi-Fi.", "Open Aesy or KDE Connect on the phone, on the same Wi-Fi network."), k)
-    stage(s, k, w, looking, .Phone, false, mut v)
-    address(s, k, mut v)
-}
-
 priv fn no_daemon(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
-    let cut = Pulse { join: 0.0, fuse: 0.0, lift: 0.0, moving: 0.0, flow: 0.0, incoming: false, level: .None }
     head(mut v, s.t("El servicio no está andando", "The service is not running"), s.t("Aesy trabaja en segundo plano. Sin eso no hay conexión con el teléfono.", "Aesy works in the background. Without it there is no link to the phone."), k)
-    stage(s, k, w, cut, .Phone, false, mut v)
-    v.row("start", ui.Box {}) { v => pill(mut v, "go", .Some(.Play), s.t("Iniciar", "Start"), k.filled(), .Wish(.Start)) }
-}
-
-priv fn address(s: State, k: Look, mut v: ui.View<Msg>) {
-    card(mut v, "address", s.t("¿No aparece?", "Not showing up?"), k) { v =>
-        write(mut v, "why", s.t("Algunas redes no dejan que los equipos se vean. Con la dirección IP del otro se conecta igual.", "Some networks keep devices from seeing each other. The other device's IP address still works."), 13.0, PLAIN, k.ink)
-        v.row("form", ui.Box { gap: 10.0, align: .Center }) { v =>
-            if s.typing is .Address {
-                input(mut v, "ip", s.t("Dirección IP, como 192.168.1.20", "IP address, like 192.168.1.20"), s.draft, k, .Submit)
-                pill(mut v, "ok", .None, s.t("Conectar", "Connect"), k.filled(), .Submit)
-            } else {
-                pill(mut v, "open", .Some(.Link), s.t("Conectar por IP", "Connect by IP"), k.tonal(), .Type(.Address))
-            }
-        }
-        for host in s.model.hosts {
-            v.row("h$host", ui.Box { gap: 10.0, align: .Center }) { v =>
-                write(mut v, "ip", host, 13.5, MEDIUM, k.ink)
-                v.space()
-                round(mut v, "no", .Close, s.t("Olvidar $host", "Forget $host"), 34.0, k.bare(), .Forget(host.clone()))
-            }
-        }
-    }
+    hero(s, aesy.model.Device { id: "", name: s.t("Sin servicio", "No service"), kind: "phone" }, [], k, w, mut v)
+    v.row("start", ui.Box { w: .Fill, justify: .Center }) { v => pill(mut v, "go", .Some(.Play), s.t("Iniciar", "Start"), k.filled(), .Wish(.Start)) }
 }
 
 // Un equipo
 
+priv fn acts_of(s: State, d: aesy.model.Device) -> Vec<Act> {
+    let id = d.id.clone()
+    let all: Vec<Act> = [
+        act(s, d, "files", "files", .Send, .Files, s.t("Archivos", "Files"), s.t("Enviar archivos", "Send files"), .Wish(.Files { id: id.clone(), folder: false })),
+        act(s, d, "text", "text", .Text, .Text, s.t("Texto", "Text"), s.t("Enviar texto", "Send text"), .Type(if s.typing is .Text { .. } { .None } else { .Text { device: id.clone() } })),
+        Act { lit: d.ringing, ..act(s, d, "ring", "find", .Bell, .Ring, if d.ringing { s.t("Callar", "Stop") } else { s.t("Sonar", "Ring") }, if d.ringing { s.t("Dejar de sonar", "Stop ringing") } else { s.t("Hacer sonar", "Ring") }, .Send { id: id.clone(), message: .Ring(!d.ringing) }) },
+        act(s, d, "ping", "ping", .Ping, .Ping, "Ping", "Ping", .Send { id: id.clone(), message: .Ping { text: "" } }),
+    ]
+    all
+}
+
+priv fn act(s: State, d: aesy.model.Device, key: str, feature: str, icon: aesy.model.Icon, tone: aesy.theme.Tone, label: str, name: str, move msg: Msg) -> Act {
+    let on = d.allows(feature)
+    let what = aesy.model.feature_name(s.prefs.spanish, feature)
+    let msg = if on { move msg } else { Msg.Toast(s.t("$what está apagado para ${d.name}. Se enciende en Permisos.", "$what is off for ${d.name}. Turn it on in Permissions.")) }
+    Act { key: key.clone(), icon, tone, label: label.clone(), name: name.clone(), on, lit: false, msg }
+}
+
 priv fn device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
     let linked = d.online && d.paired
-    let flowing = s.model.flowing(d.id)
-    head(mut v, d.name, if flowing is .Some(t) { aesy.model.flow_text(s.prefs.spanish, t) } else { device_state(s, d) }, k)
-    let p = Pulse {
-        join: v.spring("join", if linked || (d.online && d.asking is .Some(_)) { 1.0 } else { 0.0 }, motion.MORPH)
-        fuse: v.spring("fuse", if d.asking is .Some(_) { 1.0 } else { 0.0 }, motion.CAMERA)
-        lift: if linked && flowing is .None { beat_height(s.beat) } else { 0.0 }
-        moving: ui.clamp01(v.spring("moving", if flowing is .Some(_) { 1.0 } else { 0.0 }, motion.REFLOW))
-        flow: s.flow, incoming: flowing is .Some(t) && t.incoming
-        level: if linked && d.battery is .Some(b) && b.percent is .Some(percent) { .Some(v.spring("level", percent.to_f32() / 100.0, motion.DRIFT)) } else { .None }
-    }
-    stage(s, k, w, p, device_icon(d), linked || d.asking is .Some(_), mut v)
+    hero(s, d, if linked && d.asking is .None { acts_of(s, d) } else { [] }, k, w, mut v)
     if d.impostor { impostor(s, d, k, mut v) }
     if d.asking is .Some(ask) { pairing(s, d, ask, k, mut v); return }
     if !d.paired {
@@ -213,17 +134,25 @@ priv fn device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<M
         }
         return
     }
-    if linked {
-        actions(s, d, k, w, mut v)
-        if s.typing is .Text { .. } { compose(s, k, mut v) }
-        transfers(s, d, k, w, mut v)
-        media(s, d, k, w, mut v)
-        notices(s, d, k, mut v)
-    } else {
-        if !d.impostor { v.col("waiting", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { v => write(mut v, "wait", s.t("Se vuelve a unir solo cuando aparezca en la red.", "It will reconnect by itself when it shows up on the network."), 13.5, PLAIN, k.soft) } }
-        transfers(s, d, k, w, mut v)
+    if !linked && !d.impostor {
+        v.row("waiting", ui.Box { w: .Fill, justify: .Center }) { v => write(mut v, "wait", s.t("Se vuelve a unir solo cuando aparezca en la red.", "It will reconnect by itself when it shows up on the network."), 13.5, PLAIN, k.soft) }
     }
+    if linked && s.typing is .Text { .. } { compose(s, k, mut v) }
+    // Los avisos crecen: van en su columna y no empujan a lo demás.
+    let news = linked && d.allows("notifications") && !d.notices.is_empty()
+    let pair = w >= PAIR && news && (d.current() is .Some(_) || s.model.transfers.any({ t => t.device == d.id }))
+    let each = if pair { (w - 16.0) * 0.5 } else { w }
+    if pair { v.row("cols", ui.Box { w: .Fill, gap: 16.0 }) { v => columns(s, d, k, each, linked, news, mut v) } }
+    else { v.col("cols", ui.Box { w: .Fill, gap: 14.0 }) { v => columns(s, d, k, each, linked, news, mut v) } }
     permits(s, d, k, mut v)
+}
+
+priv fn columns(s: State, d: aesy.model.Device, k: Look, each: f32, linked: bool, news: bool, mut v: ui.View<Msg>) {
+    v.col("left", ui.Box { w: .Fixed(each), gap: 14.0 }) { v =>
+        if linked { media(s, d, k, each, mut v) }
+        transfers(s, d, k, each, mut v)
+    }
+    if news { v.col("right", ui.Box { w: .Fixed(each), gap: 14.0 }) { v => notices(s, d, k, each, mut v) } }
 }
 
 priv fn impostor(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
@@ -239,7 +168,7 @@ priv fn impostor(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
 priv fn pairing(s: State, d: aesy.model.Device, ask: aesy.model.Ask, k: Look, mut v: ui.View<Msg>) {
     v.col("pairing", ui.Box { gap: 14.0, align: .Center }) { v =>
         let code = if ask.code.len() == 8 { "${ask.code[..4]} ${ask.code[4..]}" } else { "…" }
-        write(mut v, "code", code, 40.0, STRONG, k.primary)
+        write(mut v, "code", code, 44.0, STRONG, k.primary)
         v.describe_label(s.t("Código de verificación $code", "Verification code $code"))
         let hint = if ask.confirmed { s.t("Falta aceptarlo en ${d.name}.", "Now accept it on ${d.name}.") } else { s.t("Aceptá solo si ${d.name} muestra este mismo código. Hay que hacerlo en los dos.", "Accept only if ${d.name} shows this same code. It has to be done on both.") }
         write(mut v, "hint", hint, 13.5, PLAIN, k.soft)
@@ -250,45 +179,10 @@ priv fn pairing(s: State, d: aesy.model.Device, ask: aesy.model.Ask, k: Look, mu
     }
 }
 
-priv fn action(mut v: ui.View<Msg>, s: State, d: aesy.model.Device, key: str, feature: str, icon: aesy.model.Icon, label: str, k: Look, move msg: Msg) {
-    let on = d.allows(feature)
-    let skin = Skin { bg: k.high, ink: if on { k.ink } else { k.soft }, radius: 22.0 }
-    let b = ui.Box { w: .Fill, h: .Fixed(104.0), align: .Center, justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }
-    let msg = if on { move msg } else {
-        Msg.Toast(s.t("${aesy.model.feature_name(s.prefs.spanish, feature)} está apagado para ${d.name}. Se enciende en Permisos.", "${aesy.model.feature_name(s.prefs.spanish, feature)} is off for ${d.name}. Turn it on in Permissions."))
-    }
-    tap(mut v, key, label, skin, b, msg) { v =>
-        v.col("c", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { v =>
-            badge(mut v, "i", icon, 46.0, if on { k.primary } else { k.low }, if on { k.on_primary } else { k.soft })
-            write(mut v, "t", label, 13.0, MEDIUM, skin.ink)
-        }
-    }
-}
-
-priv fn actions(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
-    let files = Msg.Wish(.Files { id: d.id.clone(), folder: false })
-    let write_text = Msg.Type(if s.typing is .Text { .. } { .None } else { .Text { device: d.id.clone() } })
-    let half = w < 460.0
-    v.row("a", ui.Box { gap: 10.0 }) { v =>
-        action(mut v, s, d, "files", "files", .Send, s.t("Enviar archivos", "Send files"), k, files)
-        action(mut v, s, d, "text", "text", .Text, s.t("Enviar texto", "Send text"), k, write_text)
-        if !half {
-            action(mut v, s, d, "ring", "find", .Bell, s.t("Hacer sonar", "Ring"), k, .Send { id: d.id.clone(), message: .Find })
-            action(mut v, s, d, "ping", "ping", .Ping, "Ping", k, .Send { id: d.id.clone(), message: .Ping { text: "" } })
-        }
-    }
-    if half {
-        v.row("b", ui.Box { gap: 10.0 }) { v =>
-            action(mut v, s, d, "ring", "find", .Bell, s.t("Hacer sonar", "Ring"), k, .Send { id: d.id.clone(), message: .Find })
-            action(mut v, s, d, "ping", "ping", .Ping, "Ping", k, .Send { id: d.id.clone(), message: .Ping { text: "" } })
-        }
-    }
-}
-
 priv fn compose(s: State, k: Look, mut v: ui.View<Msg>) {
-    card(mut v, "compose", s.t("Un texto o un enlace. El enlace se abre en el otro equipo.", "Some text or a link. A link opens on the other device."), k) { v =>
+    pool(mut v, "compose", .Text, s.t("Un texto o un enlace", "Some text or a link"), .Text, k, 16.0, { _v => }) { v =>
         v.row("form", ui.Box { gap: 10.0, align: .Center }) { v =>
-            input(mut v, "text", s.t("Escribí acá", "Type here"), s.draft, k, .Submit)
+            input(mut v, "text", s.t("Escribí acá. Un enlace se abre en el otro equipo", "Type here. A link opens on the other device"), s.draft, k, .Submit)
             pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
         }
     }
@@ -301,18 +195,20 @@ priv fn transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.Vie
     let finished = false
     for t in s.model.transfers { if t.device == d.id { any = true; if !(t.progress is .Active) { finished = true } } }
     if !any { return }
-    card(mut v, "transfers", s.t("Archivos", "Files"), k) { v =>
+    let dye = k.dye(.Files)
+    pool(mut v, "transfers", .Folder, s.t("Archivos", "Files"), .Files, k, 16.0, { _v => }) { v =>
         for t in s.model.transfers {
             if t.device != d.id { continue }
-            v.row("t${t.no}", ui.Box { gap: 14.0, align: .Center }) { v =>
+            let st = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: 14.0 })
+            v.row("t${t.no}", ui.Box { style: st, gap: 14.0, align: .Center }) { v =>
                 let failed = t.progress is .Failed
-                badge(mut v, "i", if failed { .Warning } else if t.progress is .Done { .Check } else if t.incoming { .Down } else { .Up }, 38.0, if failed { k.error } else { k.tint }, if failed { k.on_error } else { k.on_tint })
-                let room = w - 36.0 - 38.0 - 14.0 - 52.0
+                badge(mut v, "i", if failed { .Warning } else if t.progress is .Done { .Check } else if t.incoming { .Down } else { .Up }, 38.0, if failed { k.error } else { dye.fill }, if failed { k.on_error } else { dye.ink }, if t.progress is .Active { k.time * 6.0 } else { 0.0 })
+                let room = w - 32.0 - 38.0 - 14.0 - 52.0
                 v.col("c", ui.Box { w: .Fill, gap: 4.0 }) { v =>
                     write(mut v, "n", t.name, 13.5, MEDIUM, k.ink)
                     if t.progress is .Active {
                         let part = v.spring("part", t.part() ?? 1.0, motion.REFLOW)
-                        v.canvas("w", ui.Size { w: room, h: 16.0 }) { mut c, _ => paint_wave(mut c, room, 16.0, part, 3.0, if t.incoming { -s.flow } else { s.flow }, k.primary, k.line) }
+                        v.canvas("w", ui.Size { w: room, h: 16.0 }) { mut c, _ => paint_wave(mut c, room, 16.0, part, 3.0, if t.incoming { -s.flow } else { s.flow }, dye.fill, k.line) }
                         v.describe_range((t.part() ?? 0.0) * 100.0, 0.0, 100.0)
                     }
                     write(mut v, "s", aesy.model.transfer_text(s.prefs.spanish, t), 12.0, PLAIN, if failed { k.error } else { k.soft })
@@ -325,273 +221,12 @@ priv fn transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.Vie
     }
 }
 
-// Multimedia del otro equipo
-
-fn State.position(s: State, d: aesy.model.Device, p: aesy.core.Player) -> u64 {
-    let at = p.position ?? return 0
-    let now = if p.playing == .Some(true) && s.now > d.heard { at + (s.now - d.heard) / 1000000 } else { at }
-    if p.length is .Some(len) && len > 0 { std.num.min(now, len) } else { now }
-}
-
-priv fn control(d: aesy.model.Device, p: aesy.core.Player, what: aesy.core.Control) -> Msg {
-    .Send { id: d.id.clone(), message: .PlayerDo { player: p.name.clone(), control: what } }
-}
-
-priv fn media(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
-    if !d.allows("media") { return }
-    let p = d.current() ?? return
-    let title = p.title ?? ""
-    let playing = p.playing == .Some(true)
-    if title.is_empty() && !playing { return }
-    card(mut v, "media", s.t("Sonando en ${p.name}", "Playing on ${p.name}"), k) { v =>
-        v.row("top", ui.Box { gap: 14.0, align: .Center }) { v =>
-            v.col("c", ui.Box { w: .Fill, gap: 3.0 }) { v =>
-                write(mut v, "t", if title.is_empty() { p.name } else { title }, 16.0, MEDIUM, k.ink)
-                if p.artist is .Some(artist) && !artist.is_empty() { write(mut v, "a", artist, 13.0, PLAIN, k.soft) }
-            }
-            if p.can_previous != .Some(false) { round(mut v, "prev", .Previous, s.t("Anterior", "Previous"), 42.0, k.bare(), control(d, p, .Previous)) }
-            // Suena: cuadrado blando. En pausa: círculo.
-            let shape = v.spring("shape", if playing { 18.0 } else { 27.0 }, motion.MORPH)
-            round(mut v, "play", if playing { .Pause } else { .Play }, if playing { s.t("Pausar", "Pause") } else { s.t("Reproducir", "Play") }, 54.0, Skin { radius: shape, ..k.filled() }, control(d, p, .Toggle))
-            if p.can_next != .Some(false) { round(mut v, "next", .Next, s.t("Siguiente", "Next"), 42.0, k.bare(), control(d, p, .Next)) }
-        }
-        if p.length is .Some(len) && len > 0 {
-            let at = s.position(d, p)
-            let seek = p.can_seek != .Some(false)
-            let swell = v.spring("swell", if playing { 3.0 } else { 0.0 }, motion.REFLOW)
-            v.row("bar", ui.Box { gap: 10.0, align: .Center }) { v =>
-                write(mut v, "from", aesy.model.time_text(at / 1000), 12.0, PLAIN, k.soft)
-                slide(mut v, "seek", s.t("Posición", "Position"), at.to_f32() / len.to_f32(), std.num.max<f32>(w - 150.0, 60.0), swell, s.flow, seek, k) { part =>
-                    control(d, p, .Position((len.to_f64() * part.to_f64()).to_u64()))
-                }
-                write(mut v, "to", aesy.model.time_text(len / 1000), 12.0, PLAIN, k.soft)
-            }
-        }
-        if p.volume is .Some(volume) {
-            v.row("vol", ui.Box { gap: 10.0, align: .Center }) { v =>
-                draw_icon(mut v, "i", .Volume, 20.0, k.soft)
-                v.decorative()
-                slide(mut v, "volume", s.t("Volumen", "Volume"), volume.to_f32() / 100.0, std.num.max<f32>(w - 80.0, 60.0), 0.0, 0.0, true, k) { part =>
-                    control(d, p, .Volume((part * 100.0 + 0.5).to_u64()))
-                }
-            }
-        }
-    }
-}
-
-/// Se arrastra con el mouse y con las flechas.
-priv fn slide(mut v: ui.View<Msg>, key: str, label: str, value: f32, w: f32, swell: f32, phase: f32, on: bool, k: Look, send: |f32| -> Msg) {
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(28.0) }) { v =>
-        let clear = v.style(ui.Style { bg: .Some(k.high.with_alpha(0.0)), hover_bg: .Some(k.high.with_alpha(0.0)), pressed_bg: .Some(k.high.with_alpha(0.0)), radius: 10.0, pad: ui.Insets.zero() })
-        v.button_box("hit", "", .Fill, .Fill, clear, send(value))
-        v.describe_label(label)
-        v.describe_range(value * 100.0, 0.0, 100.0, on, true)
-        if on {
-            v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(send(ui.clamp01(ev.ratio_x()))) } }
-            v.on_key(.Left, ui.Mods {}, send(ui.clamp01(value - 0.05)))
-            v.on_key(.Right, ui.Mods {}, send(ui.clamp01(value + 0.05)))
-        }
-        v.canvas("w", ui.Size { w, h: 28.0 }) { mut c, _ => paint_wave(mut c, w, 28.0, value, swell, phase, k.primary, k.line) }
-        v.decorative()
-    }
-}
-
-// Notificaciones
-
-priv const APPS: u64 = 4
-
-/// Un renglón por app con lo último que avisó, y se abre de a una: cien avisos no empujan el resto fuera de la vista.
-priv fn notices(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
-    if !d.allows("notifications") || d.notices.is_empty() { return }
-    card(mut v, "notices", s.t("Notificaciones de ${d.name}", "Notifications from ${d.name}"), k) { v =>
-        let apps = apps_of(d.notices)
-        // Si sobra una sola, el botón para verla ocuparía lo mismo que ella.
-        let many = apps.len() > APPS + 1
-        for i in 0..apps.len() {
-            let open = s.app == .Some(apps[i].clone())
-            if many && !s.all_apps && i >= APPS && !open { continue }
-            app_row(s, d, apps[i], open, k, mut v)
-            if open { for n in d.notices { if n.app == apps[i] { notice(s, d, n, k, mut v) } } }
-        }
-        let loose: u64 = 0
-        for n in d.notices { if n.clearable { loose += 1 } }
-        if !many && loose < 2 { return }
-        v.row("end", ui.Box { gap: 8.0, align: .Center }) { v =>
-            if many { pill(mut v, "apps", .None, if s.all_apps { s.t("Ver menos", "Show less") } else { s.t("Ver las ${apps.len()} apps", "Show all ${apps.len()} apps") }, Skin { bg: k.low, ink: k.ink }, .Apps) }
-            // Lejos del otro: un clic errado acá borra avisos del teléfono.
-            v.space()
-            if loose > 1 { pill(mut v, "all", .None, s.t("Descartar todas", "Dismiss all"), k.bare(), .Sweep { id: d.id.clone(), app: .None }) }
-        }
-    }
-}
-
-priv fn app_row(s: State, d: aesy.model.Device, app: str, open: bool, k: Look, mut v: ui.View<Msg>) {
-    let count: u64 = 0
-    let loose = false
-    let last = ""
-    for n in d.notices {
-        if n.app != app { continue }
-        if count == 0 { last = (if n.title.is_empty() { n.text } else if n.text.is_empty() { n.title } else { "${n.title}: ${n.text}" }).replace("\n", " ") }
-        count += 1
-        loose = loose || n.clearable
-    }
-    let name = if count > 1 { "$app · $count" } else { app.clone() }
-    v.row("g$app", ui.Box { gap: 6.0, align: .Center }) { v =>
-        let b = ui.Box { w: .Fill, h: .Fixed(48.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
-        tap(mut v, "open", "$name. $last", Skin { bg: k.low, ink: k.ink, radius: 14.0 }, b, .App(app.clone())) { v =>
-            v.col("c", ui.Box { w: .Fill, gap: 1.0 }) { v =>
-                write(mut v, "a", name, 12.0, if open { MEDIUM } else { PLAIN }, k.soft)
-                if !open { v.text_box("t", last, .Fill, .Fixed(18.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(13.5, MEDIUM) })) }
-            }
-            draw_icon(mut v, "d", if open { .Minus } else { .Plus }, 16.0, k.soft)
-        }
-        if open { v.describe(ui.EXPANDED, "") }
-        if loose { round(mut v, "x", .Close, s.t("Descartar lo de $app", "Dismiss everything from $app"), 34.0, k.bare(), .Sweep { id: d.id.clone(), app: .Some(app.clone()) }) }
-    }
-}
-
-priv fn notice(s: State, d: aesy.model.Device, n: aesy.core.Notice, k: Look, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { fade_enter: true, pad: ui.Insets { left: 12.0 } })
-    v.col("n${n.id}", ui.Box { style: st, gap: 6.0 }) { v =>
-        v.row("r", ui.Box { gap: 10.0 }) { v =>
-            v.col("c", ui.Box { w: .Fill, gap: 2.0 }) { v =>
-                write(mut v, "t", if n.title.is_empty() { n.text } else { n.title }, 14.0, MEDIUM, k.ink)
-                if !n.title.is_empty() && !n.text.is_empty() { write(mut v, "x", n.text, 13.0, PLAIN, k.ink) }
-            }
-            if n.clearable { round(mut v, "x", .Close, s.t("Descartar", "Dismiss"), 34.0, k.bare(), .Send { id: d.id.clone(), message: .NoticeDismiss(n.id.clone()) }) }
-        }
-        if s.typing is .Reply { notice, .. } && notice == n.id {
-            v.row("reply", ui.Box { gap: 10.0, align: .Center }) { v =>
-                input(mut v, "text", s.t("Responder", "Reply"), s.draft, k, .Submit)
-                pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
-            }
-        } else if n.reply_id is .Some(_) || !n.actions.is_empty() {
-            v.row("acts", ui.Box { gap: 8.0 }) { v =>
-                if n.reply_id is .Some(to) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.tonal(), .Type(.Reply { device: d.id.clone(), notice: n.id.clone(), to: to.clone() })) }
-                for name in n.actions { pill(mut v, "a$name", .None, name, Skin { bg: k.low, ink: k.ink }, .Send { id: d.id.clone(), message: .NoticeAct { id: n.id.clone(), action: name.clone() } }) }
-            }
-        }
-    }
-}
-
-// Permisos
-
-priv fn permits(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
-    card(mut v, "permits", "", k) { v =>
-        let label = s.t("Permisos de ${d.name}", "Permissions for ${d.name}")
-        let b = ui.Box { w: .Fill, h: .Fixed(34.0), gap: 12.0, align: .Center }
-        tap(mut v, "open", label, Skin { bg: k.high, ink: k.ink, radius: 12.0 }, b, .Permits) { v =>
-            draw_icon(mut v, "i", .Shield, 20.0, k.soft)
-            write(mut v, "t", label, 14.0, MEDIUM, k.ink)
-            v.space()
-            draw_icon(mut v, "d", if s.permits { .Close } else { .Plus }, 18.0, k.soft)
-        }
-        if !s.permits { return }
-        for f in aesy.core.FEATURES {
-            let name = f.name()
-            v.row("p$name", ui.Box { gap: 14.0, align: .Center }) { v =>
-                v.col("c", ui.Box { w: .Fill, gap: 2.0 }) { v =>
-                    write(mut v, "n", aesy.model.feature_name(s.prefs.spanish, name), 13.5, MEDIUM, k.ink)
-                    write(mut v, "d", aesy.model.feature_detail(s.prefs.spanish, name), 12.0, PLAIN, k.soft)
-                }
-                let on = d.allows(name)
-                toggle(mut v, "s", aesy.model.feature_name(s.prefs.spanish, name), on, k, .Allow { id: d.id.clone(), feature: name, on: !on })
-            }
-        }
-        v.row("end", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { v =>
-            if s.typing is .Unpair { .. } {
-                write(mut v, "t", s.t("¿Seguro? Para volver a usarlos hay que emparejar de nuevo.", "Sure? You will have to pair again to use them."), 13.0, PLAIN, k.ink)
-                v.space()
-                pill(mut v, "no", .None, "No", k.quiet(), .Type(.None))
-                pill(mut v, "yes", .None, s.t("Desemparejar", "Unpair"), k.danger(), .Reject(d.id.clone()))
-            } else { pill(mut v, "unpair", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.high, ink: k.error }, .Type(.Unpair { device: d.id.clone() })) }
-        }
-    }
-}
-
-// Ajustes
-
-priv fn choice(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg: Msg) {
-    pill(mut v, key, if on { .Some(.Check) } else { .None }, label, if on { k.filled() } else { Skin { bg: k.low, ink: k.ink } }, move msg)
-}
-
-priv fn swatch(mut v: ui.View<Msg>, scheme: aesy.theme.Scheme, on: bool, k: Look) {
-    let p = scheme.palette
-    let b = ui.Box { w: .Fill, h: .Fixed(52.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
-    let skin = if on { k.tonal() } else { Skin { bg: k.low, ink: k.ink } }
-    tap(mut v, "s${scheme.id}", scheme.name, Skin { radius: 16.0, ..skin }, b, .Source(.Scheme(scheme.id.clone()))) { v =>
-        v.canvas_static("c", ui.Size { w: 42.0, h: 28.0 }) { mut c =>
-            c.line(ui.canvas.Pt.new(14.0, 14.0), ui.canvas.Pt.new(28.0, 14.0), ui.canvas.StrokeStyle { width: 28.0, ink: ui.Color.from_rgb(p.surface, 1.0), caps: ui.CAP_ROUND })
-            c.line(ui.canvas.Pt.new(14.0, 14.0), ui.canvas.Pt.new(14.1, 14.0), ui.canvas.StrokeStyle { width: 14.0, ink: ui.Color.from_rgb(p.primary, 1.0), caps: ui.CAP_ROUND })
-            c.line(ui.canvas.Pt.new(28.0, 14.0), ui.canvas.Pt.new(28.1, 14.0), ui.canvas.StrokeStyle { width: 14.0, ink: ui.Color.from_rgb(p.tertiary, 1.0), caps: ui.CAP_ROUND })
-        }
-        write(mut v, "n", scheme.name, 13.0, MEDIUM, skin.ink)
-    }
-}
-
-priv fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
-    head(mut v, s.t("Ajustes", "Settings"), "", k)
-    card(mut v, "colours", s.t("Colores", "Colours"), k) { v =>
-        v.row("from", ui.Box { gap: 8.0 }) { v =>
-            choice(mut v, "caelestia", s.t("Seguir a Caelestia", "Follow Caelestia"), s.source is .Caelestia, k, .Source(.Caelestia))
-            pill(mut v, "image", .Some(.Image), s.t("De una imagen", "From an image"), Skin { bg: k.low, ink: k.ink }, .Wish(.Image))
-            choice(mut v, "seed", s.t("De un color", "From a colour"), s.source is .Seed { .. }, k, .Type(if s.typing is .Seed { .None } else { .Seed }))
-        }
-        if s.typing is .Seed {
-            v.row("form", ui.Box { gap: 10.0, align: .Center }) { v =>
-                input(mut v, "rgb", s.t("Color, como #9ccfd5", "Colour, like #9ccfd5"), s.draft, k, .Submit)
-                pill(mut v, "ok", .None, s.t("Usar", "Use"), k.filled(), .Submit)
-            }
-        }
-        if s.source is .Seed { rgb, dark } {
-            v.row("dark", ui.Box { gap: 14.0, align: .Center }) { v =>
-                write(mut v, "t", s.t("Fondo oscuro", "Dark background"), 13.5, PLAIN, k.ink)
-                toggle(mut v, "s", s.t("Fondo oscuro", "Dark background"), dark, k, .Source(.Seed { rgb, dark: !dark }))
-            }
-        }
-        let schemes = aesy.theme.schemes()
-        let cols: u64 = if w < 520.0 { 2 } else { 3 }
-        for row in 0..(schemes.len() + cols - 1) / cols {
-            v.row("r$row", ui.Box { gap: 8.0 }) { v =>
-                for c in 0..cols {
-                    let i = row * cols + c
-                    if i < schemes.len() { swatch(mut v, schemes[i], s.source == .Scheme(schemes[i].id.clone()), k) } else { v.spacer("e$c", .Fill, .Fixed(1.0)) }
-                }
-            }
-        }
-    }
-    card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
-        v.row("m", ui.Box { gap: 8.0 }) { v =>
-            choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))
-            choice(mut v, "saver", s.t("Ahorro", "Saver"), s.prefs.motion is .Saver, k, .Motion(.Saver))
-            choice(mut v, "still", s.t("Quieto", "Still"), s.prefs.motion is .Still, k, .Motion(.Still))
-        }
-        write(mut v, "d", match s.prefs.motion {
-            .Full => s.t("La línea late mientras mirás la ventana.", "The line beats while you look at the window."),
-            .Saver => s.t("Sin latido. Las transiciones siguen.", "No beat. Transitions stay."),
-            .Still => s.t("Sin animaciones.", "No animations."),
-        }, 13.0, PLAIN, k.soft)
-    }
-    card(mut v, "language", s.t("Idioma", "Language"), k) { v =>
-        v.row("l", ui.Box { gap: 8.0 }) { v =>
-            choice(mut v, "es", "Español", s.prefs.spanish, k, .Spanish(true))
-            choice(mut v, "en", "English", !s.prefs.spanish, k, .Spanish(false))
-        }
-    }
-    address(s, k, mut v)
-    card(mut v, "limits", s.t("Lo que Android no deja", "What Android does not allow"), k) { v =>
-        write(mut v, "a", s.t("Portapapeles: desde Android 10, una app en segundo plano no puede leerlo. Para mandar lo que copiaste en el teléfono, usá el mosaico de ajustes rápidos o el botón de la notificación de Aesy.", "Clipboard: since Android 10 a background app cannot read it. To send what you copied on the phone, use the quick settings tile or the button in Aesy's notification."), 13.0, PLAIN, k.ink)
-        write(mut v, "b", s.t("Códigos: desde Android 15, el sistema oculta los códigos de un solo uso en las notificaciones. Acá llegan ocultos, a propósito.", "Codes: since Android 15 the system hides one-time codes in notifications. They arrive hidden here, on purpose."), 13.0, PLAIN, k.ink)
-    }
-    write(mut v, "about", s.t("Aesy es experimental, nadie la auditó y depende de un compilador en desarrollo. GPL-3.0-or-later.", "Aesy is experimental, unaudited and depends on a compiler still in development. GPL-3.0-or-later."), 12.0, PLAIN, k.soft)
-}
-
 // Por encima de todo
 
 priv fn drop_hint(s: State, k: Look, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(k.tint.with_alpha(0.94)), overlay: true, blocks_input: false, fade_enter: true, fade_exit: true })
     v.col("drop", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { v =>
-        badge(mut v, "i", .Send, 84.0, k.primary, k.on_primary)
+        badge(mut v, "i", .Send, 96.0, k.primary, k.on_primary, k.time * 3.0)
         let ready = s.device() is .Some(d) && d.online && d.paired
         write(mut v, "t", if s.device() is .Some(d) && ready { s.t("Soltá para enviar a ${d.name}", "Drop to send to ${d.name}") } else { s.t("No hay ningún equipo conectado", "No device is connected") }, 20.0, MEDIUM, k.on_tint)
     }

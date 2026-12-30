@@ -1,0 +1,22 @@
+namespace aesy.sound
+
+fn size(x: i64) -> i64 { if x < 0 { -x } else { x } }
+
+test "cada sonido es corto, distinto, no satura y empieza y termina en silencio" {
+    let heard: Vec<Vec<i16>> = []
+    for cue in CUES {
+        assert Cue.parse(cue.name()) == .Some(cue)
+        let pcm = render(cue)
+        assert pcm.len() > RATE / 20 && pcm.len() < RATE * 3 / 2
+        let (loudest, sum) = (0i64, 0i64)
+        for x in pcm { loudest = std.num.max(loudest, size(x.to_i64())); sum += x.to_i64() }
+        // Fuerte como para oírse y nunca para asustar.
+        assert loudest > 2500 && loudest < 7000
+        // Sin corriente continua: al cortar no hay un clic.
+        assert size(sum / pcm.len().to_i64()) < 60
+        assert size(pcm[0].to_i64()) < 300 && size(pcm[pcm.len() - 1].to_i64()) < 100
+        for other in heard { assert other != pcm }
+        heard.push(pcm)
+    }
+    assert Cue.parse("otro") is .None
+}

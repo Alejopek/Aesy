@@ -1,0 +1,199 @@
+namespace aesy.desktop
+
+// Agregar un equipo
+
+fn adding(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
+    let close: Vec<aesy.model.Device> = []
+    for d in s.model.devices { if !d.paired && d.online { close.push(d.clone()) } }
+    let none = close.is_empty()
+    head(mut v, if none { s.t("Buscando equipos", "Looking for devices") } else { s.t("Agregar un equipo", "Add a device") }, if none { s.t("Abrí Aesy o KDE Connect en el teléfono, en la misma red Wi-Fi.", "Open Aesy or KDE Connect on the phone, on the same Wi-Fi network.") } else { s.t("Estos están cerca. Tocá uno para emparejarlo.", "These are nearby. Pick one to pair.") }, k)
+    pond(s, close, k, w, mut v)
+    address(s, k, mut v)
+}
+
+/// El estanque: esta PC en el medio, ondas que salen a buscar y los que aparecen flotando alrededor.
+priv fn pond(s: State, close: Vec<aesy.model.Device>, k: Look, w: f32, mut v: ui.View<Msg>) {
+    let h: f32 = 280.0
+    let mid = ui.canvas.Pt.new(w * 0.5, h * 0.5)
+    v.stack("pond", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { v =>
+        v.canvas("waves", ui.Size { w, h }) { mut c, _ =>
+            for i in 0u64..4 {
+                let t = k.time * 0.22 + i.to_f32() * 0.25
+                let part = t - std.f32.floor(t)
+                let r = mix(44.0, 138.0, part)
+                c.arc(mid, r, 0.0, TAU, stroke(mix(5.0, 1.0, part), k.primary.with_alpha(0.55 * (1.0 - part) * ui.clamp01(part * 6.0))))
+            }
+            paint_body(mut c, mid, 46.0, 34.0, 0.0, 1.2, k.time, k.tint, k.tint)
+            paint_icon(mut c, .Computer, mid.x - 15.0, mid.y - 15.0, 30.0, k.on_tint)
+        }
+        v.decorative()
+        let count = std.num.min(close.len(), 6)
+        for i in 0..count {
+            let d = close[i]
+            let a = TAU * (i.to_f32() / count.to_f32() + (if count == 1 { 0.0 } else { 0.08 })) + 0.06 * std.f32.sin(k.time * 0.7 + i.to_f32())
+            let reach = std.num.min<f32>(w * 0.5 - 62.0, 230.0)
+            let (x, y) = (mid.x + reach * std.f32.cos(a), mid.y + 84.0 * std.f32.sin(a) + 4.0 * std.f32.sin(k.time + i.to_f32() * 2.0))
+            place(mut v, "n${d.id}", std.num.max<f32>(x - 60.0, 0.0), std.num.clamp<f32>(y - 46.0, 0.0, h - 94.0), 120.0, 94.0) { v =>
+                let b = ui.Box { w: .Fixed(120.0), h: .Fixed(94.0), align: .Center, justify: .Center }
+                tap(mut v, "b", s.t("Emparejar ${d.name}", "Pair ${d.name}"), Skin { radius: 26.0, ..k.skin(k.ink.with_alpha(0.0), k.ink) }, b, .Pick(d.id.clone())) { v, near =>
+                    let dye = k.dye(aesy.theme.TONES[i % 7])
+                    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { v =>
+                        v.canvas("i", ui.Size { w: 62.0, h: 60.0 }) { mut c, _ =>
+                            paint_body(mut c, ui.canvas.Pt.new(31.0, 30.0), 25.0 + 2.5 * near, 25.0 + 2.5 * near, 0.0, 0.9 + near, k.time + i.to_f32(), dye.fill, dye.fill)
+                            paint_posed(mut c, device_icon(d), 18.0, 17.0, 26.0, dye.ink, gesture(device_icon(d), near))
+                        }
+                        v.text_box("n", d.name, .Fixed(112.0), .Fixed(17.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(12.5, MEDIUM), text_align: .Some(.Center) }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn address(s: State, k: Look, mut v: ui.View<Msg>) {
+    card(mut v, "address", s.t("¿No aparece?", "Not showing up?"), k) { v =>
+        write(mut v, "why", s.t("Algunas redes no dejan que los equipos se vean. Con la dirección IP del otro se conecta igual.", "Some networks keep devices from seeing each other. The other device's IP address still works."), 13.0, PLAIN, k.ink)
+        v.row("form", ui.Box { gap: 10.0, align: .Center }) { v =>
+            if s.typing is .Address {
+                input(mut v, "ip", s.t("Dirección IP, como 192.168.1.20", "IP address, like 192.168.1.20"), s.draft, k, .Submit)
+                pill(mut v, "ok", .None, s.t("Conectar", "Connect"), k.filled(), .Submit)
+            } else {
+                pill(mut v, "open", .Some(.Link), s.t("Conectar por IP", "Connect by IP"), k.tonal(), .Type(.Address))
+            }
+        }
+        for host in s.model.hosts {
+            v.row("h$host", ui.Box { gap: 10.0, align: .Center }) { v =>
+                write(mut v, "ip", host, 13.5, MEDIUM, k.ink)
+                v.space()
+                round(mut v, "no", .Close, s.t("Olvidar $host", "Forget $host"), 34.0, k.bare(), .Forget(host.clone()))
+            }
+        }
+    }
+}
+
+// Permisos
+
+fn permits(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
+    card(mut v, "permits", "", k) { v =>
+        let label = s.t("Permisos de ${d.name}", "Permissions for ${d.name}")
+        let b = ui.Box { w: .Fill, h: .Fixed(34.0), gap: 12.0, align: .Center }
+        tap(mut v, "open", label, Skin { bg: k.high, ink: k.ink, radius: 12.0 }, b, .Permits) { v, near =>
+            live_icon(mut v, "i", .Shield, 20.0, k.soft, near)
+            write(mut v, "t", label, 14.0, MEDIUM, k.ink)
+            v.space()
+            let turned = v.spring("turned", if s.permits { 1.0 } else { 0.0 }, HONEY)
+            v.canvas("d", ui.Size { w: 18.0, h: 18.0 }) { mut c, _ => paint_posed(mut c, .Plus, 0.0, 0.0, 18.0, k.soft, Pose { turn: 0.785 * turned }) }
+        }
+        if !s.permits { return }
+        for f in aesy.core.FEATURES {
+            let name = f.name()
+            v.row("p$name", ui.Box { gap: 14.0, align: .Center }) { v =>
+                v.col("c", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                    write(mut v, "n", aesy.model.feature_name(s.prefs.spanish, name), 13.5, MEDIUM, k.ink)
+                    write(mut v, "d", aesy.model.feature_detail(s.prefs.spanish, name), 12.0, PLAIN, k.soft)
+                }
+                let on = d.allows(name)
+                toggle(mut v, "s", aesy.model.feature_name(s.prefs.spanish, name), on, k, .Allow { id: d.id.clone(), feature: name, on: !on })
+            }
+        }
+        v.row("end", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { v =>
+            if s.typing is .Unpair { .. } {
+                write(mut v, "t", s.t("¿Seguro? Para volver a usarlos hay que emparejar de nuevo.", "Sure? You will have to pair again to use them."), 13.0, PLAIN, k.ink)
+                v.space()
+                pill(mut v, "no", .None, "No", k.quiet(), .Type(.None))
+                pill(mut v, "yes", .None, s.t("Desemparejar", "Unpair"), k.danger(), .Reject(d.id.clone()))
+            } else { pill(mut v, "unpair", .None, s.t("Desemparejar", "Unpair"), Skin { bg: k.high, ink: k.error }, .Type(.Unpair { device: d.id.clone() })) }
+        }
+    }
+}
+
+// Ajustes
+
+priv fn choice(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg: Msg) {
+    pill(mut v, key, if on { .Some(.Check) } else { .None }, label, if on { k.filled() } else { Skin { bg: k.low, ink: k.ink } }, move msg)
+}
+
+priv fn swatch(mut v: ui.View<Msg>, scheme: aesy.theme.Scheme, on: bool, k: Look) {
+    let p = scheme.palette
+    let b = ui.Box { w: .Fill, h: .Fixed(52.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
+    let skin = if on { k.tonal() } else { Skin { bg: k.low, ink: k.ink } }
+    tap(mut v, "s${scheme.id}", scheme.name, Skin { radius: 16.0, ..skin }, b, .Source(.Scheme(scheme.id.clone()))) { v, _ =>
+        v.canvas_static("c", ui.Size { w: 42.0, h: 28.0 }) { mut c =>
+            c.line(ui.canvas.Pt.new(14.0, 14.0), ui.canvas.Pt.new(28.0, 14.0), ui.canvas.StrokeStyle { width: 28.0, ink: ui.Color.from_rgb(p.surface, 1.0), caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(14.0, 14.0), ui.canvas.Pt.new(14.1, 14.0), ui.canvas.StrokeStyle { width: 14.0, ink: ui.Color.from_rgb(p.primary, 1.0), caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(28.0, 14.0), ui.canvas.Pt.new(28.1, 14.0), ui.canvas.StrokeStyle { width: 14.0, ink: ui.Color.from_rgb(p.tertiary, 1.0), caps: ui.CAP_ROUND })
+        }
+        write(mut v, "n", scheme.name, 13.0, MEDIUM, skin.ink)
+    }
+}
+
+fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
+    head(mut v, s.t("Ajustes", "Settings"), "", k)
+    card(mut v, "colours", s.t("Colores", "Colours"), k) { v =>
+        v.row("from", ui.Box { gap: 8.0 }) { v =>
+            choice(mut v, "caelestia", s.t("Seguir a Caelestia", "Follow Caelestia"), s.source is .Caelestia, k, .Source(.Caelestia))
+            pill(mut v, "image", .Some(.Image), s.t("De una imagen", "From an image"), Skin { bg: k.low, ink: k.ink }, .Wish(.Image))
+            choice(mut v, "seed", s.t("De un color", "From a colour"), s.source is .Seed { .. }, k, .Type(if s.typing is .Seed { .None } else { .Seed }))
+        }
+        if s.typing is .Seed {
+            v.row("form", ui.Box { gap: 10.0, align: .Center }) { v =>
+                input(mut v, "rgb", s.t("Color, como #9ccfd5", "Colour, like #9ccfd5"), s.draft, k, .Submit)
+                pill(mut v, "ok", .None, s.t("Usar", "Use"), k.filled(), .Submit)
+            }
+        }
+        if s.source is .Seed { rgb, dark } {
+            v.row("dark", ui.Box { gap: 14.0, align: .Center }) { v =>
+                write(mut v, "t", s.t("Fondo oscuro", "Dark background"), 13.5, PLAIN, k.ink)
+                toggle(mut v, "s", s.t("Fondo oscuro", "Dark background"), dark, k, .Source(.Seed { rgb, dark: !dark }))
+            }
+        }
+        let schemes = aesy.theme.schemes()
+        let cols: u64 = if w < 520.0 { 2 } else { 3 }
+        for row in 0..(schemes.len() + cols - 1) / cols {
+            v.row("r$row", ui.Box { gap: 8.0 }) { v =>
+                for c in 0..cols {
+                    let i = row * cols + c
+                    if i < schemes.len() { swatch(mut v, schemes[i], s.source == .Scheme(schemes[i].id.clone()), k) } else { v.spacer("e$c", .Fill, .Fixed(1.0)) }
+                }
+            }
+        }
+    }
+    card(mut v, "glass", s.t("Vidrio", "Glass"), k) { v =>
+        v.row("s", ui.Box { gap: 14.0, align: .Center }) { v =>
+            write(mut v, "d", s.t("El fondo deja ver lo que hay atrás. Si Hyprland desenfoca, se nota más.", "The background lets what is behind show through. Better with Hyprland's blur."), 13.5, PLAIN, k.ink)
+            v.space()
+            toggle(mut v, "s", s.t("Vidrio", "Glass"), s.prefs.glass, k, .Glass(!s.prefs.glass))
+        }
+    }
+    card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
+        v.row("m", ui.Box { gap: 8.0 }) { v =>
+            choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))
+            choice(mut v, "saver", s.t("Ahorro", "Saver"), s.prefs.motion is .Saver, k, .Motion(.Saver))
+            choice(mut v, "still", s.t("Quieto", "Still"), s.prefs.motion is .Still, k, .Motion(.Still))
+        }
+        write(mut v, "d", match s.prefs.motion {
+            .Full => s.t("Todo se mueve mientras mirás la ventana.", "Everything moves while you look at the window."),
+            .Saver => s.t("Quieta en reposo. Las transiciones siguen.", "Still at rest. Transitions stay."),
+            .Still => s.t("Sin animaciones.", "No animations."),
+        }, 13.0, PLAIN, k.soft)
+    }
+    card(mut v, "sound", s.t("Sonido", "Sound"), k) { v =>
+        v.row("s", ui.Box { gap: 14.0, align: .Center }) { v =>
+            write(mut v, "d", s.t("Cada acción suena distinto.", "Every action has its own sound."), 13.5, PLAIN, k.ink)
+            v.space()
+            toggle(mut v, "s", s.t("Sonido", "Sound"), s.prefs.sound, k, .Sound(!s.prefs.sound))
+        }
+    }
+    card(mut v, "language", s.t("Idioma", "Language"), k) { v =>
+        v.row("l", ui.Box { gap: 8.0 }) { v =>
+            choice(mut v, "es", "Español", s.prefs.spanish, k, .Spanish(true))
+            choice(mut v, "en", "English", !s.prefs.spanish, k, .Spanish(false))
+        }
+    }
+    card(mut v, "limits", s.t("Lo que Android no deja", "What Android does not allow"), k) { v =>
+        write(mut v, "a", s.t("Portapapeles: desde Android 10, una app en segundo plano no puede leerlo. Para mandar lo que copiaste en el teléfono, usá el mosaico de ajustes rápidos o el botón de la notificación de Aesy.", "Clipboard: since Android 10 a background app cannot read it. To send what you copied on the phone, use the quick settings tile or the button in Aesy's notification."), 13.0, PLAIN, k.ink)
+        write(mut v, "b", s.t("Códigos: desde Android 15, el sistema oculta los códigos de un solo uso en las notificaciones. Acá llegan ocultos, a propósito.", "Codes: since Android 15 the system hides one-time codes in notifications. They arrive hidden here, on purpose."), 13.0, PLAIN, k.ink)
+    }
+    write(mut v, "about", s.t("Aesy es experimental, nadie la auditó y depende de un compilador en desarrollo. GPL-3.0-or-later.", "Aesy is experimental, unaudited and depends on a compiler still in development. GPL-3.0-or-later."), 12.0, PLAIN, k.soft)
+}
+

@@ -1,0 +1,48 @@
+namespace aesy.desktop
+
+test "sobre cualquier carátula el texto contrasta 4,5 a 1, en oscuro y en claro" {
+    let colours: Vec<u8> = []
+    for r in [0u8, 60, 128, 255] { for g in [0u8, 60, 128, 255] { for b in [0u8, 60, 128, 255] { for c in [r, g, b, 255] { colours.push(c) } } } }
+    for seed in [0x9ccfd5u32, 0xff0000, 0x00ff00, 0x2030ff, 0x808080] {
+        for dark in [true, false] {
+            let p = aesy.theme.Palette.from_seed(seed, dark).layered()
+            let out = dimmed(colours, dark)
+            for i in 0..out.len() / 4 {
+                let rgb = (out[i * 4].to_u32() << 16) | (out[i * 4 + 1].to_u32() << 8) | out[i * 4 + 2].to_u32()
+                assert aesy.theme.contrast(p.on_surface, rgb) >= 4.5
+            }
+        }
+    }
+}
+
+test "una imagen se pide una vez, y la que nadie nombra no se guarda" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    let key = std.text.repeat("ab", 16)
+    let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.mpris\",\"body\":{\"player\":\"x\",\"title\":\"t\",\"aesyArt\":\"$key\"}}}", 0)
+    s.ask_pictures()
+    s.ask_pictures()
+    assert s.orders.len() == 1 && s.orders[0].line == order("picture", { mut o => o.field_str("id", A); o.field_str("of", "player"); o.field_str("key", key) }).line
+}
+
+fn over(back: u32, front: u32, a: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] { out = (out << 8) | mix(((back >> shift) & 255).to_f32(), ((front >> shift) & 255).to_f32(), a).to_u32() }
+    out
+}
+
+test "en vidrio, lo de atrás no se come el texto, sea blanco o negro" {
+    assert pane_of("") == PANE && pane_of("{\"appearance\":{\"transparency\":{\"base\":0.1}}}") == CLEAREST
+    for seed in [0x9ccfd5u32, 0xff0000, 0x00ff00, 0x2030ff, 0x808080] {
+        for dark in [true, false] {
+            let p = aesy.theme.Palette.from_seed(seed, dark).layered()
+            let k = Look.between(Paint.of(p), Paint.of(p), 1.0, 0.0).glass(CLEAREST, 1.0)
+            assert k.pane == CLEAREST && k.sheet < 1.0
+            for behind in [0x000000u32, 0xffffff] {
+                let pane = over(behind, p.surface, k.pane)
+                let sheet = over(pane, p.surface_low, k.sheet)
+                assert aesy.theme.contrast(p.on_surface, pane) >= 4.5 && aesy.theme.contrast(p.on_surface, sheet) >= 4.5 && aesy.theme.contrast(p.on_surface_variant, sheet) >= 3.0
+            }
+        }
+    }
+}

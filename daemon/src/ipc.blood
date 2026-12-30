@@ -168,7 +168,12 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
         "confirm" => no_if(!d.core.confirm(at, id, aesy.core.text(root, "code") ?? "", mut queue), "refused"),
         "reject" => no_if(!d.core.reject(at, id, mut queue), "refused"),
         "allow" => d.allow(at, id, root, mut queue),
-        "hush" => { d.hush(); .None }
+        "hush" => { d.hush(at, mut queue); .None }
+        "picture" => { d.give_picture(at, i, id, aesy.core.text(root, "of") ?? "", aesy.core.text(root, "key") ?? "", mut queue); return }
+        "play" => match aesy.sound.Cue.parse(aesy.core.text(root, "cue") ?? "") {
+            .Some(cue) => { d.play_cue(cue); .None }
+            .None => .Some("bad"),
+        }
         "send" => d.send_raw(at, id, root, mut queue),
         "file" => match d.send_paths(id, aesy.core.strings(root, "paths")) {
             .Err(e) => .Some(e.clone()),
@@ -202,6 +207,8 @@ fn Daemon.send_raw(mut d: Daemon, at: aesy.core.Now, id: str, root: std.json.Val
 }
 
 fn Daemon.send(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message, mut queue: Vec<aesy.core.Action>) -> Option<str> {
+    // KDE Connect no sabe de apagar: a ese solo se lo puede hacer sonar.
+    if message is .Ring(true) && !d.core.accepts(id, "aesy.ring") { return .Some(d.core.send(at, id, .Find, mut queue).err()?.name()) }
     .Some(d.core.send(at, id, message, mut queue).err()?.name())
 }
 

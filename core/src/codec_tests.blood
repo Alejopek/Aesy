@@ -13,7 +13,10 @@ fn back(m: Message) -> bool { read(std.text.from_utf8_lossy(m.encode(1))) == .So
 test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
     let icon = Payload { size: .Some(9), port: 1740 }
     let key = Input { gesture: .Text("ñ"), shift: true, ctrl: true, alt: true, meta: true, ack: true }
+    let sum = std.text.repeat("0a", 16)
     let all: Vec<Message> = [
+        .Ring(true), .Ring(false), .Ringing(true), .PictureAsk { of: .Player, key: sum.clone() }, .Picture(Picture { of: .Notice, key: sum.clone(), data: "AAAA" }),
+        .Notice(Notice { id: "a", app: "b", title: "c", text: "d", badge: sum.clone(), photo: sum.clone(), picture: sum.clone() }), .Player(Player { name: "x", art: .Some(sum.clone()) }), .Player(Player { name: "x", art: .Some("") }),
         .Ping { text: "" }, .Ping { text: "hola" },
         .Battery(Battery { percent: .Some(100), charging: true }), .Battery(Battery { percent: .None, charging: false, low: true }),
         .Find, .Theme(Theme { dark: true, colours: Vec.filled<u32>(16, 0xffffff) }), .Text("a\nb"), .Link("https://a.b/c?d=e"),
@@ -54,6 +57,21 @@ test "AR-1: un nombre de archivo nunca es una ruta" {
 test "LI-1: el texto y las acciones de una notificación se recortan" {
     let .Some(.Notice(n)) = body("notification", "{\"id\":\"a\",\"text\":\"${std.text.repeat("ñ", 9000)}\",\"actions\":[${std.text.join(["\"x\"" for _ in 0..20], ",")}]}") else { assert false; return }
     assert n.text.len() <= 4096 && n.text.len() > 4000 && n.text.ends_with("ñ") && n.actions.len() == 8
+}
+
+fn picture(kind: str, more: str) -> Option<Message> { read("{\"type\":\"$kind\",\"body\":{\"of\":\"notice\",$more}}") }
+
+test "LI-1: una imagen tiene tope y su clave no puede ser otra cosa" {
+    let key = std.text.repeat("ab", 16)
+    assert picture("aesy.picture", "\"key\":\"$key\",\"data\":\"${std.text.repeat("A", MAX_PICTURE)}\"") is .Some(_)
+    assert picture("aesy.picture", "\"key\":\"$key\",\"data\":\"${std.text.repeat("A", MAX_PICTURE + 1)}\"") is .None
+    for bad in ["", "ab", "../../../../../../../../etc/shadow", std.text.repeat("AB", 16), std.text.repeat("ab", 17)] {
+        assert picture("aesy.picture", "\"key\":\"$bad\",\"data\":\"AAAA\"") is .None
+        assert picture("aesy.picture.request", "\"key\":\"$bad\"") is .None
+        let .Some(.Notice(n)) = body("notification", "{\"id\":\"a\",\"aesyPhoto\":\"$bad\",\"aesyPicture\":\"$bad\"}") else { assert false; return }
+        assert n.photo.is_empty() && n.picture.is_empty()
+    }
+    assert read("{\"type\":\"aesy.picture.request\",\"body\":{\"of\":\"files\",\"key\":\"$key\"}}") is .None
 }
 
 test "AR-1: una carpeta ajena no sale de donde se la recibe" {

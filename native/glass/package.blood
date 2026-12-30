@@ -1,0 +1,13 @@
+/// Deja ver a través de la ventana. `pkg/ui` ya sabe hacerlo con los paneles, pero no lo ofrece para una ventana común.
+Package {
+    name: "aesy.glass"
+    caps: []
+    ffi: Ffi {
+        symbols: ["aesy_glass_*"]
+        linux: Link {
+            c_sources: ["aesy_glass.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"]
+            libs: ["dl"]
+        }
+    }
+}

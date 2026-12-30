@@ -18,7 +18,8 @@ priv fn progress(no: u64, done: u64, state: str) -> str {
 
 priv fn fresh() -> State {
     let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)
-    State { from: p, to: p }
+    // Callada: los pedidos que se cuentan son los de la acción, no los de su sonido.
+    State { from: Paint.of(p), to: Paint.of(p), prefs: Prefs { sound: false } }
 }
 
 priv fn press(mut s: State, move msg: Msg) {
@@ -202,8 +203,75 @@ test "Escape cierra de a una cosa" {
 
 test "las preferencias rotas vuelven a lo de fábrica y las buenas se guardan enteras" {
     for motion in [Motion.Full, Motion.Saver, Motion.Still] { for spanish in [true, false] {
-        let p = Prefs { motion, spanish }
+        let p = Prefs { motion, spanish, sound: spanish }
         assert Prefs.parse(p.encode(), !spanish) == p
     } }
     for bad in ["", "{", "[]", "{\"motion\":\"otra\"}"] { assert Prefs.parse(bad, true) == Prefs { spanish: true } }
+}
+
+test "descartar todas pide mantener apretado, o Enter dos veces" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    for i in 0..3 { let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"n$i\",\"appName\":\"x\",\"title\":\"t\",\"isClearable\":true}}}", 0) }
+    s.now = 5_000_000_000
+    press(mut s, .Hold(A))
+    s.now += HOLD - 1
+    s.squeeze()
+    press(mut s, .LetGo)
+    press(mut s, .Hint)
+    assert s.orders.is_empty() && !s.toast.is_empty()
+    // Soltar y volver a apretar empieza de nuevo.
+    press(mut s, .Hold(A))
+    s.squeeze()
+    assert s.orders.is_empty()
+    s.now += HOLD
+    s.squeeze()
+    assert s.orders.len() == 3 && s.model.devices[0].notices.is_empty() && s.hold is .None
+
+    let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"z\",\"appName\":\"x\",\"title\":\"t\",\"isClearable\":true}}}", 0)
+    press(mut s, .Arm(A))
+    assert s.orders.len() == 3 && s.armed
+    press(mut s, .Escape)
+    press(mut s, .Arm(A))
+    assert s.orders.len() == 3
+    press(mut s, .Arm(A))
+    assert s.orders.len() == 4 && !s.armed
+}
+
+test "lo que cruza llega, deja su onda y se olvida; quieta no vuela nada" {
+    let s = fresh()
+    for _ in 0..20 { s.fly(.Ping, false, .Some(0)) }
+    assert s.flights.len() == 6
+    s.now += FLIGHT + 1
+    s.land()
+    assert s.flights.len() == 6 && jolt(s.flights, false, s.now) > 0.5 && jolt(s.flights, true, s.now) == 0.0
+    s.now += LANDED
+    s.land()
+    assert s.flights.is_empty()
+    s.prefs.motion = .Still
+    s.fly(.Ping, false, .None)
+    assert s.flights.is_empty()
+}
+
+test "cada acción pide su sonido, y apagado no pide ninguno" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    s.prefs.sound = true
+    s.sound_changes(true)
+    assert s.orders.is_empty()
+    let steps: Vec<(Msg, str)> = [(.Open(.Settings), "page"), (.Open(.Device), "page"), (.Permits, "open"), (.Permits, "close"), (.Fold, "close"), (.Fold, "open"), (.Sound(true), "on"), (.Type(.Address), "open")]
+    for (msg, cue) in steps {
+        s.orders = []
+        press(mut s, msg.clone())
+        assert s.orders[0].line == order("play", { mut o => o.field_str("cue", cue) }).line
+    }
+    s.orders = []
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, false, true)}]}", 0)
+    s.sound_changes(false)
+    s.sound_changes(false)
+    assert s.orders.len() == 1 && s.orders[0].line == order("play", { mut o => o.field_str("cue", "leave") }).line
+    press(mut s, .Sound(false))
+    s.orders = []
+    press(mut s, .Fold)
+    assert s.orders.is_empty()
 }

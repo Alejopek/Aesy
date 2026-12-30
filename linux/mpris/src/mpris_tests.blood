@@ -551,3 +551,27 @@ test "NameOwnerChanged validates sender and resets state on direct owner handove
     let out = decode_outgoing(mut bus)
     assert find_call(out, "GetAll", "org.mpris.MediaPlayer2.swap") is .Some(_)
 }
+
+test "el elegido en el escritorio va primero, y la carátula avisa cuando cambia" {
+    let bus = connected_bus()
+    let m = Mpris.new()
+    let events: Vec<Event> = []
+    add_player(mut m, mut bus, "org.mpris.MediaPlayer2.mpv", ":1.1", mut events)
+    add_player(mut m, mut bus, "org.mpris.MediaPlayer2.ytm_rs", ":1.2", mut events)
+    m.players[1].identity = "mpv"
+    recompute_names(mut m, mut events)
+    events.clear()
+    // Uno que no está no cambia nada.
+    m.prefer("org.mpris.MediaPlayer2.otro", mut events)
+    assert events.is_empty()
+    m.prefer("org.mpris.MediaPlayer2.ytm_rs", mut events)
+    m.prefer("org.mpris.MediaPlayer2.ytm_rs", mut events)
+    assert events == [Event.Players(["mpv (2)", "mpv"])] && m.players() == ["mpv (2)", "mpv"]
+    events.clear()
+    let song = aesy.dbus.dict_sv([("Metadata", aesy.dbus.dict_sv([("mpris:artUrl", .Str("file:///tmp/a.png"))]))])
+    apply_player_dict(mut m, mut bus, 1, song, 0, false, mut events)
+    apply_player_dict(mut m, mut bus, 1, song, 0, false, mut events)
+    assert events.len() == 1 && m.art_url("mpv (2)") == "file:///tmp/a.png" && m.art_url("mpv").is_empty()
+    remove_player(mut m, "org.mpris.MediaPlayer2.ytm_rs", mut events)
+    assert m.players() == ["mpv"]
+}

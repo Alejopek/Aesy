@@ -35,6 +35,29 @@ priv fn key_of(o: std.json.Value, key: str) -> Option<str> {
 priv const MAX_NOTICE: u64 = 4096
 priv const MAX_ACTIONS: u64 = 8
 
+/// Una clave de imagen mal formada es como si no hubiera imagen.
+priv fn picture_key(o: std.json.Value, key: str) -> str {
+    let id = text(o, key) ?? ""
+    if id.len() != 32 { return "" }
+    for i in 0..32 { if !is_hex(id.byte(i)) { return "" } }
+    id
+}
+
+priv fn is_hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+
+priv fn picture_of(b: std.json.Value) -> Option<PictureOf> {
+    match text(b, "of") ?? "" { "notice" => .Some(.Notice), "player" => .Some(.Player), _ => Option.None }
+}
+
+priv fn picture_name(of: PictureOf) -> str { match of { .Notice => "notice", .Player => "player" } }
+
+priv fn parse_picture(b: std.json.Value) -> Option<Picture> {
+    let key = picture_key(b, "key")
+    let data = text(b, "data")?
+    if key.is_empty() || data.is_empty() || data.len() > MAX_PICTURE { return .None }
+    .Some(Picture { of: picture_of(b)?, key, data })
+}
+
 priv fn brief(raw: str, max: u64) -> str {
     if raw.len() <= max { return raw.clone() }
     let out = ""
@@ -226,6 +249,9 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
             reply_id: key_of(b, "requestReplyId")
             actions
             icon: payload_of(root)
+            badge: picture_key(b, "aesyBadge")
+            photo: picture_key(b, "aesyPhoto")
+            picture: picture_key(b, "aesyPicture")
         }))
     }
     if kind == "kdeconnect.notification.request" {
@@ -255,6 +281,7 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
             volume: count(b, "volume")
             shuffle: flag(b, "shuffle")
             repeat: repeat_of(b, "loopStatus")
+            art: if b.get_view("aesyArt") is .Some(_) { .Some(picture_key(b, "aesyArt")) } else { .None }
         }))
     }
     if kind == "kdeconnect.mpris.request" {
@@ -271,6 +298,13 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
         if yes(b, "requestSinks") { return .Some(.SinksAsk) }
         return .Some(.SinkSet(parse_sink(b)?))
     }
+    if kind == "aesy.ring" { return .Some(.Ring(flag(b, "on")?)) }
+    if kind == "aesy.ringing" { return .Some(.Ringing(flag(b, "on")?)) }
+    if kind == "aesy.picture.request" {
+        let key = picture_key(b, "key")
+        return if key.is_empty() { .None } else { .Some(.PictureAsk { of: picture_of(b)?, key }) }
+    }
+    if kind == PICTURES { return .Some(.Picture(parse_picture(b)?)) }
     .None
 }
 
@@ -328,6 +362,9 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_u64("thresholdEvent", if b.low { 1 } else { 0 })
         }
         .Find => {}
+        .Ring(on) | .Ringing(on) => w.field_bool("on", on),
+        .PictureAsk { of, key } => { w.field_str("of", picture_name(of)); w.field_str("key", key) }
+        .Picture(p) => { w.field_str("of", picture_name(p.of)); w.field_str("key", p.key); w.field_str("data", p.data) }
         .Theme(t) => {
             w.field_bool("dark", t.dark)
             w.field("colours", t.colours)
@@ -357,6 +394,9 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_bool("silent", n.silent)
             w.field_opt("requestReplyId", n.reply_id)
             if !n.actions.is_empty() { w.field("actions", n.actions) }
+            if !n.badge.is_empty() { w.field_str("aesyBadge", n.badge) }
+            if !n.photo.is_empty() { w.field_str("aesyPhoto", n.photo) }
+            if !n.picture.is_empty() { w.field_str("aesyPicture", n.picture) }
         }
         .NoticeGone(id) => { w.field_str("id", id); w.field_bool("isCancel", true) }
         .NoticesAsk => w.field_bool("request", true),
@@ -386,6 +426,7 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_opt("volume", p.volume)
             w.field_opt("shuffle", p.shuffle)
             if p.repeat is .Some(r) { w.field_str("loopStatus", repeat_name(r)) }
+            w.field_opt("aesyArt", p.art)
         }
         .PlayersAsk => w.field_bool("requestPlayerList", true),
         .PlayerAsk(name) => { w.field_str("player", name); w.field_bool("requestNowPlaying", true); w.field_bool("requestVolume", true) }

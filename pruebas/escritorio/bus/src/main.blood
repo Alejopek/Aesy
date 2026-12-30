@@ -36,11 +36,12 @@ priv fn fake_root_props() -> aesy.dbus.Value {
     aesy.dbus.dict_sv([("Identity", .Str("Fake Player"))])
 }
 
-priv fn fake_player_props(status: str, vol: f64) -> aesy.dbus.Value {
+priv fn fake_player_props(status: str, vol: f64, art: str) -> aesy.dbus.Value {
     let meta = aesy.dbus.dict_sv([
         ("mpris:trackid", .Path("/org/mpris/fake/1")),
         ("mpris:length", .I64(180000000)),
         ("xesam:title", .Str("Fake Track")),
+        ("mpris:artUrl", .Str(art.clone())),
         ("xesam:artist", aesy.dbus.array_str(["Fake Artist"])),
         ("xesam:album", .Str("Fake Album")),
     ])
@@ -132,6 +133,11 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
                         } else if parts.len() >= 3 && parts[0] == "reply" {
                             let id = (try std.num.parse_u64(parts[1])).ok() ?? 0
                             bus.signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "NotificationReplied", [.U32(id.to_u32()), .Str(parts[2].clone())])?
+                        } else if parts[0] == "otro" {
+                            let _ = bus.call(aesy.dbus.Message {
+                                kind: .Call, path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "RequestName", destination: "org.freedesktop.DBus"
+                                body: [.Str("org.mpris.MediaPlayer2.otro"), .U32(0)]
+                            })?
                         } else if parts.len() >= 2 && parts[0] == "close" {
                             let id = (try std.num.parse_u64(parts[1])).ok() ?? 0
                             bus.signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "NotificationClosed", [.U32(id.to_u32()), .U32(2)])?
@@ -149,7 +155,7 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
                         if iface == "org.mpris.MediaPlayer2" {
                             bus.reply(msg, [fake_root_props()])?
                         } else {
-                            bus.reply(msg, [fake_player_props(status, vol)])?
+                            bus.reply(msg, [fake_player_props(status, vol, "file://${std.path.parent(ctl_sock) ?? ""}/caratula.jpg")])?
                         }
                     } else if msg.kind == .Call && msg.interface == "org.mpris.MediaPlayer2.Player" && (msg.member == "Pause" || (msg.member == "PlayPause" && status == "Playing")) {
                         status = "Paused"
@@ -187,7 +193,8 @@ priv fn run_dbus(sock: str, uid: u32, ctl_sock: str) needs { std.os.Libc, std.sy
                         next_id += 1
                         let title = if msg.body.len() >= 4 { msg.body[3].as_str() ?? "" } else { "" }
                         let body = if msg.body.len() >= 5 { msg.body[4].as_str() ?? "" } else { "" }
-                        log_line("notify $id $title | $body")?
+                        let picture = if msg.body.len() >= 7 && msg.body[6].get("image-data") is .Some(.Struct(p)) && p.len() == 7 && p[6] is .Array { items, .. } { " [imagen ${items.len()}]" } else { "" }
+                        log_line("notify $id $title | $body$picture")?
                         bus.reply(msg, [.U32(id)])?
                     } else if msg.kind == .Call && msg.interface == "org.freedesktop.Notifications" && msg.member == "CloseNotification" {
                         let id = if msg.body.len() >= 1 { msg.body[0].as_i64() ?? 0 } else { 0 }

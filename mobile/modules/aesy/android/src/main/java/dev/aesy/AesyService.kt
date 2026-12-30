@@ -43,6 +43,8 @@ class AesyService : Service() {
         private const val STATE_FILE = "devices.json"
         private const val PREFS_HOSTS = "aesy_hosts"
         private const val KEY_HOSTS = "manual_hosts"
+        private const val PREFS_REMOTE_MEDIA = "aesy_remote_media"
+        private const val KEY_REMOTE_MEDIA = "on"
 
         val ACCEPTS = PluginContracts.ACCEPTS
         val SENDS = PluginContracts.SENDS
@@ -86,6 +88,10 @@ class AesyService : Service() {
         private set
     lateinit var mediaPlugin: MediaPlugin
         private set
+    lateinit var remoteMediaPlugin: RemoteMediaPlugin
+        private set
+    private lateinit var picturePlugin: PicturePlugin
+    private var sounds: Sounds? = null
     lateinit var clipboardPlugin: ClipboardPlugin
         private set
     @Volatile private var shuttingDown = false
@@ -145,6 +151,10 @@ class AesyService : Service() {
         )
         notificationsPlugin = NotificationPlugin(this)
         mediaPlugin = MediaPlugin(this)
+        picturePlugin = PicturePlugin { line -> eventSink?.invoke(line) }
+        remoteMediaPlugin = RemoteMediaPlugin(this).also {
+            it.setEnabled(getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).getBoolean(KEY_REMOTE_MEDIA, true))
+        }
         clipboardPlugin = ClipboardPlugin(this)
         plugins.add(batteryPlugin)
         plugins.add(PingPlugin(this))
@@ -153,6 +163,8 @@ class AesyService : Service() {
         plugins.add(filesPlugin)
         plugins.add(notificationsPlugin)
         plugins.add(mediaPlugin)
+        plugins.add(picturePlugin)
+        plugins.add(remoteMediaPlugin)
         plugins.add(clipboardPlugin)
 
         handlerThread = HandlerThread("aesy-engine").apply { start() }
@@ -220,7 +232,8 @@ class AesyService : Service() {
                             if (event.str("event") == "packet") {
                                 val id = event.str("id")
                                 val packet = event.obj("packet")
-                                if (id != null && packet != null) snapshotState.packet(id, packet)
+                                if (id != null && packet != null && packet.str("type") != "aesy.picture") snapshotState.packet(id, packet)
+                                if (packet?.str("type") == "aesy.picture") return
                             }
                             if (event.str("event") == "transfer") snapshotState.transfer(line)
                         }
@@ -271,6 +284,10 @@ class AesyService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            RemoteMediaPlugin.ACTION_DISMISS_REMOTE -> remoteMediaPlugin.dismiss()
+            RemoteMediaPlugin.ACTION_MEDIA -> intent.getStringExtra("media_action")?.let(remoteMediaPlugin::performAction)
+        }
         if (intent?.getBooleanExtra("announce", false) == true) {
             broadcastAnnouncement()
         }
@@ -286,6 +303,7 @@ class AesyService : Service() {
         acceptThread?.interrupt()
         udpThread?.interrupt()
         for (p in plugins) p.stop()
+        sounds?.release()
         engine?.stop()
         try {
             if (multicastLock?.isHeld == true) multicastLock?.release()
@@ -305,6 +323,28 @@ class AesyService : Service() {
             return JsonObj().put("ok", true).put("apps", JsonArray(apps.toMutableList())).toJson()
         }
         if (parsed.str("do") == "status") return statusJson()
+        if (parsed.str("do") == "picture") {
+            val id = parsed.str("id") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            val of = parsed.str("of") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            val key = parsed.str("key") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            if (onlinePairedDevices().none { it.first == id }) return JsonObj().put("ok", false).put("why", "offline").toJson()
+            val bytes = picturePlugin.cached(of, key) ?: picturePlugin.request(id, of, key)
+            return JsonObj().put("ok", true).apply { bytes?.let { put("data", java.util.Base64.getEncoder().encodeToString(it)) } }.toJson()
+        }
+        if (parsed.str("do") == "hush") {
+            FindMyPhonePlugin.instance?.stopAlarm()
+            return JsonObj().put("ok", true).toJson()
+        }
+        if (parsed.str("do") == "cue") {
+            (sounds ?: Sounds(this).also { sounds = it }).play(parsed.str("cue").orEmpty())
+            return JsonObj().put("ok", true).toJson()
+        }
+        if (parsed.str("do") == "remote_media") {
+            val on = parsed.bool("on") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).edit().putBoolean(KEY_REMOTE_MEDIA, on).apply()
+            remoteMediaPlugin.setEnabled(on)
+            return JsonObj().put("ok", true).toJson()
+        }
         if (parsed.str("do") == "open") {
             val what = parsed.str("what") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
             if (what !in setOf("notifications", "post", "battery", "autostart", "app")) {
@@ -373,6 +413,19 @@ class AesyService : Service() {
 
     fun sendPacket(deviceId: String, packet: JsonObj): Boolean = engine?.sendPacket(deviceId, packet) == true
 
+    fun requestPicture(deviceId: String, of: String, key: String): ByteArray? = picturePlugin.request(deviceId, of, key)
+
+    fun storePicture(of: String, key: String, bytes: ByteArray, current: Set<String>): Boolean = picturePlugin.keepOwn(of, key, bytes, current)
+
+    fun hasOwnPicture(key: String): Boolean = picturePlugin.ownCached(key)
+
+    fun markPictureSent(deviceId: String, of: String, key: String) = picturePlugin.markSent(deviceId, of, key)
+
+    fun ringing(on: Boolean) {
+        val event = snapshotState.ringing(on).toJson()
+        eventSink?.invoke(event)
+    }
+
     private fun statusJson(): String {
         val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
         val notificationAccess = enabled.split(':').any { flat ->
@@ -393,6 +446,7 @@ class AesyService : Service() {
             .put("maker", Build.MANUFACTURER.lowercase(java.util.Locale.ROOT))
             .put("language", locale?.language ?: "")
             .put("sdk", Build.VERSION.SDK_INT)
+            .put("remote_media", getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).getBoolean(KEY_REMOTE_MEDIA, true))
         out.put("accent", accent?.let { JsonNum(it.toString()) } ?: JsonNull)
         return out.toJson()
     }
@@ -589,6 +643,7 @@ class AesyService : Service() {
         val onlinePaired = LinkedHashMap<String, Long>()
         val newNames = LinkedHashMap<String, String>()
         val allowedFileDevices = LinkedHashSet<String>()
+        val mediaDevices = LinkedHashSet<String>()
         var hasDisconnectedPairedDevice = false
         for (item in list) {
             val d = item as? JsonObj ?: continue
@@ -597,6 +652,7 @@ class AesyService : Service() {
                 val id = d.str("id")
                 val allowed = d.arr("allowed")?.items?.mapNotNull { (it as? JsonStr)?.value }.orEmpty()
                 if (id != null && "files" in allowed) allowedFileDevices.add(id)
+                if (id != null && "media" in allowed && d.bool("online") == true) mediaDevices.add(id)
             }
             if (d.bool("online") == true && d.bool("paired") == true) {
                 val id = d.str("id") ?: continue
@@ -612,6 +668,8 @@ class AesyService : Service() {
             if (!hasDisconnectedPairedDevice && multicastLock?.isHeld == true) multicastLock?.release()
         }
         filesPlugin.recheckPermissions(allowedFileDevices)
+        remoteMediaPlugin.devicesChanged(mediaDevices)
+        picturePlugin.devicesChanged(onlinePaired.keys)
         val newlyConnected: List<String>
         synchronized(connectedIds) {
             // Otra conexión con el mismo equipo es empezar de nuevo, aunque acá nunca se lo haya visto irse.

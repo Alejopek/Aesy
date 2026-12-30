@@ -16,6 +16,11 @@
     <string name="aesy_pairing_text">Open Aesy and compare the code</string>
     <string name="aesy_channel_ping">Ping</string>
     <string name="aesy_channel_alarm">Find phone</string>
+    <string name="aesy_channel_remote_media">Remote media</string>
+    <string name="aesy_media_play">Play</string>
+    <string name="aesy_media_pause">Pause</string>
+    <string name="aesy_media_previous">Previous</string>
+    <string name="aesy_media_next">Next</string>
     <string name="aesy_channel_share">Shared text and links</string>
     <string name="aesy_channel_files">File transfers</string>
     <string name="aesy_status_starting">Starting…</string>

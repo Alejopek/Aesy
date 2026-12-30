@@ -1,8 +1,8 @@
 Workspace {
     toolchain: "0.0.26"
     members: [
-        "core", "theme", "model", "daemon", "cli", "desktop", "mobile/bridge"
+        "core", "theme", "model", "sound", "daemon", "cli", "desktop", "mobile/bridge"
         "linux/dbus", "linux/dbus/probe", "linux/mpris", "linux/mpris/probe", "linux/notify", "linux/notify/probe", "linux/pulse", "linux/pulse/probe"
-        "native/tls", "native/wayland", "native/drop", "pruebas/escritorio/bus", "spikes/a-tls"
+        "native/tls", "native/wayland", "native/drop", "native/glass", "pruebas/escritorio/bus", "spikes/a-tls"
     ]
 }

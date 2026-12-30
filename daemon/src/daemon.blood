@@ -53,6 +53,10 @@ linear struct Daemon {
     copied_at: u64 = 0
     sinks_told: Vec<aesy.core.Sink> = []
     shown: Vec<Shown> = []
+    /// Imágenes de los otros equipos, las que se les pidieron, y las carátulas de acá. RE-1: solo en memoria.
+    got: Vec<Got> = []
+    wanted: Vec<Wanted> = []
+    covers: Vec<Cover> = []
     last_note: u64 = 0
     spanish: bool
     /// Direcciones escritas por la persona, para redes donde el anuncio general no llega.
@@ -213,6 +217,7 @@ fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
     if at.mono >= d.addresses_at {
         d.addresses_at = at.mono + ADDRESSES_MS
         d.follow_theme(at, mut queue)
+        d.ask_shell(at)
         if (try std.sys.Net.local_addrs()) is .Ok(found) && found != d.addresses {
             d.addresses = found
             d.announce_at = 0

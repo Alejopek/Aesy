@@ -34,7 +34,15 @@ pub struct Note {
     pub transient: bool = false
     /// 0 a 100.
     pub progress: Option<u64> = .None
+    pub image: Option<Picture> = .None
 }
+
+/// Una imagen cuadrada: `side * side * 3` bytes, rojo, verde y azul.
+@derive(Eq, Show)
+pub struct Picture { pub side: u32, pub rgb: Vec<u8> }
+
+/// Cada byte viaja como un valor de D-Bus, y un mensaje admite 65536.
+pub const MAX_SIDE: u32 = 128
 
 @derive(Eq, Show)
 pub enum Event {
@@ -238,6 +246,11 @@ priv fn send_notify(mut n: Notify, mut bus: aesy.dbus.Bus, idx: u64, note: Note)
     if note.progress is .Some(pct) {
         let clamped = if pct > 100 { 100 } else { pct }
         hints.push(("value", .I32(clamped.to_i32())))
+    }
+    if note.image is .Some(p) && p.side > 0 && p.side <= MAX_SIDE && p.rgb.len() == (p.side * p.side * 3).to_u64() {
+        let side = p.side.to_i32()
+        // Ancho, alto, bytes por renglón, sin transparencia, bits por canal, canales y puntos.
+        hints.push(("image-data", .Struct([.I32(side), .I32(side), .I32(side * 3), .Bool(false), .I32(8), .I32(3), .Array { of: "y", items: [aesy.dbus.Value.Byte(b) for b in p.rgb] }])))
     }
     if n.inline_reply {
         if note.reply is .Some(placeholder) {

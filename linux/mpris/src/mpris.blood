@@ -44,6 +44,7 @@ priv struct TrackedPlayer {
     artist: str = ""
     album: str = ""
     track_id: str = ""
+    art_url: str = ""
     playing: bool = false
     can_control: bool = false
     can_play: bool = false
@@ -63,6 +64,8 @@ priv struct TrackedPlayer {
 pub struct Mpris {
     players: Vec<TrackedPlayer>
     pending: Vec<Pending>
+    /// El que la persona eligió en su escritorio, por su nombre en el bus. Va primero en la lista.
+    lead: str = ""
 }
 
 pub fn Mpris.new() -> Mpris {
@@ -282,11 +285,11 @@ priv fn find_by_display_name(m: Mpris, display_name: str) -> Option<u64> {
 }
 
 priv fn display_names(m: Mpris) -> Vec<str> {
-    let out: Vec<str> = []
-    for p in m.players {
-        out.push(p.display_name.clone())
-    }
-    out
+    let lead: Vec<str> = []
+    let rest: Vec<str> = []
+    for p in m.players { if p.bus_name == m.lead { lead.push(p.display_name.clone()) } else { rest.push(p.display_name.clone()) } }
+    for name in rest { lead.push(name.clone()) }
+    lead
 }
 
 priv fn recompute_names(mut m: Mpris, mut events: Vec<Event>) {
@@ -475,6 +478,15 @@ priv fn apply_player_dict(
         if new_album != m.players[idx].album {
             m.players[idx].album = new_album.clone()
             delta.album = .Some(new_album)
+            changed = true
+        }
+        let new_art = match meta.get("mpris:artUrl") {
+            .Some(v) => v.as_str().filter { s => s.len() <= MAX_TEXT } ?? "",
+            .None => "",
+        }
+        // Quien muestra la imagen la busca aparte: acá solo se avisa que ya no es la misma.
+        if new_art != m.players[idx].art_url {
+            m.players[idx].art_url = new_art.clone()
             changed = true
         }
         if new_track_id != m.players[idx].track_id {
@@ -689,6 +701,18 @@ pub fn Mpris.feed(mut m: Mpris, mut bus: aesy.dbus.Bus, message: aesy.dbus.Messa
 
 pub fn Mpris.players(m: Mpris) -> Vec<str> {
     display_names(m)
+}
+
+/// Dónde está la carátula de lo que suena, tal como lo dice el reproductor.
+pub fn Mpris.art_url(m: Mpris, name: str) -> str { if find_by_display_name(m, name) is .Some(i) { m.players[i].art_url.clone() } else { "" } }
+
+/// El elegido pasa al frente. Los nombres no cambian: "Firefox (2)" sigue siendo el mismo.
+pub fn Mpris.prefer(mut m: Mpris, bus_name: str, mut events: Vec<Event>) {
+    if bus_name == m.lead || find_by_bus_name(m, bus_name) is .None { return }
+    let old = display_names(m)
+    m.lead = bus_name.clone()
+    let now = display_names(m)
+    if now != old { events.push(.Players(now)) }
 }
 
 pub fn Mpris.player(m: Mpris, name: str, now_ms: u64) -> Option<aesy.core.Player> {

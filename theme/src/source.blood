@@ -43,7 +43,7 @@ pub fn Source.palette(s: Source, caelestia: str) -> Option<Palette> {
     }
 }
 
-priv fn blend(a: u32, b: u32, t: f64) -> u32 {
+fn blend(a: u32, b: u32, t: f64) -> u32 {
     let out: u32 = 0
     for shift in [16u32, 8, 0] {
         let mixed = ((a >> shift) & 255).to_f64() * (1.0 - t) + ((b >> shift) & 255).to_f64() * t
@@ -98,10 +98,12 @@ pub fn Palette.layered(p: Palette) -> Palette {
     let out = p
     if contrast(p.surface_low, p.surface) < 1.05 { out.surface_low = blend(p.surface, p.primary, 0.055) }
     if contrast(p.surface_high, out.surface_low) < 1.09 { out.surface_high = blend(out.surface_low, p.primary, 0.07) }
-    let under = [out.surface, out.surface_low, out.surface_high]
+    let under: Vec<u32> = [out.surface, out.surface_low, out.surface_high]
+    out.primary = legible(p.primary, under, 3.0)
+    // Cada función tiñe su tarjeta: el texto se tiene que leer en todas.
+    for fill in out.tones().card { under.push(fill) }
     out.on_surface = legible(p.on_surface, under, 4.5)
     out.on_surface_variant = legible(p.on_surface_variant, under, 4.5)
-    out.primary = legible(p.primary, under, 3.0)
     out.error = legible(p.error, under, 4.5)
     out.on_primary = legible(p.on_primary, [out.primary], 4.5)
     out.on_error = legible(p.on_error, [out.error], 4.5)

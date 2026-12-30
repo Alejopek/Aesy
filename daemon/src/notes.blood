@@ -68,7 +68,11 @@ priv fn Daemon.fresh_key(mut d: Daemon, what: str) -> str {
 /// La notificación que corresponde a un paquete, si corresponde alguna.
 fn Daemon.notify_packet(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.Message) {
     if message is .NoticeGone(gone) { d.unshow("notice:$id:$gone"); return }
-    if message is .Notice(n) && n.silent { return }
+    // Uno callado que sigue a la vista solo se redibuja si su cara ya está acá. Si no, cuando llegue.
+    if message is .Notice(n) && n.silent {
+        if d.shown.any({ s => s.key == "notice:$id:${n.id}" }) && d.square(id, face_of(n)) is .Some(_) { d.repaint(at, id, face_of(n)) }
+        return
+    }
     let shows = message is .Ping { .. } | .Text(_) | .Link(_) | .Find | .Notice(_)
     if !shows || !d.may_interrupt(at, id) { return }
     let app = d.name_of(at, id)
@@ -91,13 +95,39 @@ fn Daemon.notify_packet(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy
             d.show(note, .Ring)
         }
         .Notice(n) => {
-            let actions: Vec<(str, str)> = [("a$i", n.actions[i].clone()) for i in 0..n.actions.len()]
-            if n.reply_id is .Some(_) && !d.desk.notes.can_reply() { actions.push(("reply", d.say("Responder", "Reply"))) }
-            let reply: Option<str> = if n.reply_id is .Some(_) { .Some(d.say("Responder", "Reply")) } else { .None }
-            let title = if n.title.is_empty() { n.app.clone() } else { n.title.clone() }
-            d.show(aesy.notify.Note { key: "notice:$id:${n.id}", title, body: n.text.clone(), app: "${n.app} · $app", actions, reply }, .Notice { id: id.clone(), notice: n.clone() })
+            let note = d.notice_note(id, app, n)
+            d.show(note, .Notice { id: id.clone(), notice: n.clone() })
         }
         _ => {}
+    }
+}
+
+priv fn Daemon.notice_note(d: Daemon, id: str, app: str, n: aesy.core.Notice) -> aesy.notify.Note {
+    let actions: Vec<(str, str)> = [("a$i", n.actions[i].clone()) for i in 0..n.actions.len()]
+    if n.reply_id is .Some(_) && !d.desk.notes.can_reply() { actions.push(("reply", d.say("Responder", "Reply"))) }
+    let reply: Option<str> = if n.reply_id is .Some(_) { .Some(d.say("Responder", "Reply")) } else { .None }
+    let title = if n.title.is_empty() { n.app.clone() } else { n.title.clone() }
+    aesy.notify.Note { key: "notice:$id:${n.id}", title, body: n.text.clone(), app: "${n.app} · $app", actions, reply, image: d.square(id, face_of(n)) }
+}
+
+/// El teléfono manda el aviso enseguida y su cara después: se cambia lo guardado del que sigue a la vista.
+fn Daemon.reface(mut d: Daemon, id: str, n: aesy.core.Notice) -> bool {
+    for i in 0..d.shown.len() {
+        if d.shown[i].key != "notice:$id:${n.id}" { continue }
+        d.shown[i].topic = .Notice { id: id.clone(), notice: n.clone() }
+        return true
+    }
+    false
+}
+
+/// Llegó la imagen de una notificación que sigue a la vista: se reemplaza por la misma con su cara.
+fn Daemon.repaint(mut d: Daemon, at: aesy.core.Now, id: str, key: str) {
+    let app = d.name_of(at, id)
+    for s in [Shown { key: s.key.clone(), topic: s.topic.clone() } for s in d.shown] {
+        if s.topic.clone() is .Notice { id: from, notice } && from == id && face_of(notice) == key {
+            let note = d.notice_note(id, app, notice)
+            d.show(note, s.topic.clone())
+        }
     }
 }
 
@@ -169,7 +199,7 @@ fn Daemon.note_event(mut d: Daemon, at: aesy.core.Now, event: aesy.notify.Event,
             let _ = d.core.send(at, id, .NoticeReply { id: reply.clone(), text: text.clone() }, mut queue)
         },
         .Closed { by_person, .. } => {
-            if shown.topic is .Ring { d.hush() }
+            if shown.topic is .Ring { d.hush(at, mut queue) }
             if by_person && shown.topic is .Notice { id, notice } && notice.clearable { let _ = d.core.send(at, id, .NoticeDismiss(notice.id.clone()), mut queue) }
             return
         }
@@ -193,7 +223,7 @@ priv fn Daemon.act_note(mut d: Daemon, at: aesy.core.Now, topic: Topic, action: 
                 for v in d.core.views(at) { if v.id == id && v.asking is .Some(ask) { let _ = d.core.confirm(at, id, ask.code, mut queue) } }
             }
         }
-        .Ring => d.hush(),
+        .Ring => d.hush(at, mut queue),
         .Plain => {}
     }
 }

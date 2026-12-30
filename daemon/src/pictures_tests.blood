@@ -1,0 +1,26 @@
+namespace aesy.daemon
+
+test "la imagen se achica entera, y la cara es el cuadrado del medio" {
+    // Dos por uno: la mitad izquierda negra y la derecha blanca.
+    let pixels: Vec<u8> = [if (i / 4) % 400 < 200 || i % 4 == 3 { if i % 4 == 3 { 255u8 } else { 0 } } else { 255 } for i in 0u64..400 * 200 * 4]
+    let wide = image.Image { w: 400, h: 200, pixels }
+    let .Some(small) = shrink(wide, 100) else { assert false; return }
+    assert small.w == 100 && small.h == 50 && small.pixels[0] == 0 && small.pixels[99 * 4] == 255
+    let face = crop(wide)
+    assert face.w == 200 && face.h == 200 && face.pixels.len() == 160000 && face.pixels[0] == 0 && face.pixels[199 * 4] == 255
+    assert shrink(small, 100) is .Some(same) && same.pixels == small.pixels
+    // Un renglón de un punto de alto no desaparece.
+    assert shrink(image.Image { w: 400, h: 1, pixels: wide.pixels[0..1600].to_vec() }, 100) is .Some(thin) && thin.h == 1
+}
+
+test "la respuesta de Caelestia se lee entera o no se lee" {
+    let name = "org.mpris.MediaPlayer2.ytm_rs"
+    let good: Vec<u8> = [DONE, 0]
+    put_text(mut good, name)
+    assert shell_answer(good) == .Some(name)
+    for cut in 0u64..good.len() { assert shell_answer(good[0..cut]) is .None }
+    // No es Caelestia, no hay reproductor, un largo inventado, y un nombre con un control adentro.
+    let bad: Vec<Vec<u8>> = [[2], [DONE, 1, 0, 0, 0, 0], [DONE, 0, 255, 255, 255, 255], [DONE, 0, 0, 0, 0, 2, 0, 10], [DONE, 0, 0, 0, 0, 2, 1, 65]]
+    for b in bad { assert shell_answer(b) is .None }
+    assert shell_question() == [3, 0, 0, 0, 10, 0, 109, 0, 112, 0, 114, 0, 105, 0, 115, 0, 0, 0, 18, 0, 103, 0, 101, 0, 116, 0, 65, 0, 99, 0, 116, 0, 105, 0, 118, 0, 101, 0, 0, 0, 1, 0, 0, 0, 16, 0, 100, 0, 98, 0, 117, 0, 115, 0, 78, 0, 97, 0, 109, 0, 101]
+}

@@ -8,6 +8,7 @@ class SnapshotState {
     private val online = LinkedHashMap<String, Long>()
     private val packets = LinkedHashMap<Pair<String, String>, String>()
     private val transfers = LinkedHashMap<Long, String>()
+    private var ringing = JsonObj().put("event", "ringing").put("on", false)
 
     @Synchronized
     fun devices(line: String) {
@@ -32,9 +33,16 @@ class SnapshotState {
     @Synchronized
     fun packet(id: String, packet: JsonObj) {
         val type = packet.str("type") ?: return
-        if (type == "kdeconnect.battery" || type == "aesy.theme") {
+        if (type == "kdeconnect.battery" || type == "aesy.theme" || type == "aesy.ringing") {
             packets[id to type] = JsonObj().put("event", "packet").put("id", id).put("packet", packet).toJson()
         }
+    }
+
+    /** Este teléfono suena porque se lo pidieron. Lo de los otros equipos llega como `aesy.ringing`. */
+    @Synchronized
+    fun ringing(on: Boolean): JsonObj {
+        ringing = JsonObj().put("event", "ringing").put("on", on)
+        return ringing
     }
 
     @Synchronized
@@ -52,9 +60,11 @@ class SnapshotState {
         val out = mutableListOf<JsonValue>()
         devices?.let { Json.parseObj(it)?.let(out::add) }
         out.add(hosts)
+        out.add(ringing)
         for (id in online.keys) {
             packets[id to "kdeconnect.battery"]?.let { Json.parseObj(it)?.let(out::add) }
             packets[id to "aesy.theme"]?.let { Json.parseObj(it)?.let(out::add) }
+            packets[id to "aesy.ringing"]?.let { Json.parseObj(it)?.let(out::add) }
         }
         for (line in transfers.values) Json.parseObj(line)?.let(out::add)
         return JsonObj().put("ok", true).put("events", JsonArray(out)).toJson()

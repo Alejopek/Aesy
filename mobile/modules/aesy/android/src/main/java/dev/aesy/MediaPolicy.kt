@@ -2,6 +2,7 @@ package dev.aesy
 
 data class MediaSnapshot(
     val player: String,
+    val packageName: String = "",
     val title: String = "",
     val artist: String = "",
     val album: String = "",
@@ -15,6 +16,7 @@ data class MediaSnapshot(
     val positionMs: Long = 0,
     val lengthMs: Long = 0,
     val volume: Int? = null,
+    val artKey: String? = null,
     val lastPositionUpdateTimeMs: Long = 0,
     val playbackSpeed: Double = 1.0,
 )
@@ -36,7 +38,7 @@ sealed interface MediaCommand {
 }
 
 /** Pure MPRIS state diff, command authorization and per-player packet budget. */
-class MediaPolicy {
+class MediaPolicy(private val ownPackage: String? = null) {
     private val current = LinkedHashMap<String, MediaSnapshot>()
     private val lastSent = LinkedHashMap<String, MediaSnapshot>()
     private val sentAt = LinkedHashMap<String, java.util.ArrayDeque<Long>>()
@@ -70,7 +72,11 @@ class MediaPolicy {
     @Synchronized
     fun update(snapshots: List<MediaSnapshot>, nowMs: Long): List<MediaEmission> {
         val next = LinkedHashMap<String, MediaSnapshot>()
-        for (snapshot in snapshots.take(MAX_PLAYERS)) {
+        // Android pone primero al que suena: acá cada uno se queda en su lugar, y pausar no mueve la lista.
+        val place = current.keys.withIndex().associate { (at, name) -> name to at }
+        val ordered = snapshots.filterNot { ownPackage != null && it.packageName == ownPackage }
+            .sortedBy { place[it.player.take(MAX_TEXT_CHARS)] ?: MAX_PLAYERS }
+        for (snapshot in ordered.take(MAX_PLAYERS)) {
             val key = snapshot.player.take(MAX_TEXT_CHARS)
             if (key.isNotEmpty() && key !in next) next[key] = normalize(snapshot.copy(player = key), nowMs)
         }
@@ -177,7 +183,10 @@ class MediaPolicy {
         "canSeek" to state.canSeek,
         "pos" to state.positionMs,
         "length" to state.lengthMs,
-    ).apply { state.volume?.let { put("volume", it) } }
+    ).apply {
+        state.volume?.let { put("volume", it) }
+        put("aesyArt", state.artKey.orEmpty())
+    }
 
     private fun normalize(state: MediaSnapshot, nowMs: Long): MediaSnapshot {
         val length = state.lengthMs.coerceIn(0, MAX_POSITION_MS)
@@ -212,5 +221,10 @@ class MediaPolicy {
         const val MAX_POSITION_MS = 24 * 60 * 60 * 1000L
         const val MAX_PACKETS_PER_WINDOW = 4
         private const val WINDOW_MS = 1000L
+
+        /** El volumen del teléfono tiene pocos pasos: redondeando, cada paso vuelve a ser el mismo al ir y venir. */
+        fun percentOf(step: Int, steps: Int): Int = if (steps <= 0) 0 else ((step.coerceIn(0, steps) * 200 + steps) / (steps * 2))
+
+        fun stepOf(percent: Int, steps: Int): Int = (percent.coerceIn(0, 100) * steps + 50) / 100
     }
 }

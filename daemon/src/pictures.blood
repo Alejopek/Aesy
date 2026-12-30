@@ -1,0 +1,150 @@
+namespace aesy.daemon
+
+// Las imágenes viajan aparte y por su clave: el comienzo del SHA-256 de sus bytes. Una repetida no se manda dos veces.
+
+/// Una que mandó otro equipo, en base64 como llegó.
+struct Got { id: str, key: str, of: aesy.core.PictureOf, data: str }
+struct Wanted { id: str, key: str, at: u64 }
+/// Una carátula de acá. `from`: la dirección que dio el reproductor y el título. Sin clave: no se pudo leer.
+struct Cover { from: str, key: str, data: str }
+
+priv const MAX_GOT: u64 = 128
+priv const MAX_GOT_BYTES: u64 = 6 << 20
+priv const MAX_WANTED: u64 = 64
+priv const MAX_COVERS: u64 = 8
+priv const MAX_COVER_FILE: u64 = 8 << 20
+priv const MAX_PIXELS: u64 = 4096 * 4096
+priv const COVER_SIDE: u32 = 320
+priv const FACE_SIDE: u32 = 96
+priv const ASK_AGAIN_MS: u64 = 10000
+
+fn key_of(bytes: [u8]) -> Option<str> needs { aesy.tls.Sys } {
+    let sum = (try aesy.tls.sha256(bytes)).ok()?
+    .Some(std.enc.hex_str(sum[0..16]))
+}
+
+/// Entera, con el lado más largo de `side` como mucho.
+priv fn shrink(big: image.Image, side: u32) -> Option<image.Image> {
+    let long = std.num.max(big.w, big.h)
+    if long <= side { return .Some(big.clone()) }
+    let (w, h) = (std.num.max((big.w.to_u64() * side.to_u64() / long.to_u64()).to_u32(), 1), std.num.max((big.h.to_u64() * side.to_u64() / long.to_u64()).to_u32(), 1))
+    (try image.resize(big, w, h)).ok()
+}
+
+/// El cuadrado del medio.
+priv fn crop(p: image.Image) -> image.Image {
+    let side = std.num.min(p.w, p.h)
+    let (x0, y0) = ((p.w - side).to_u64() / 2, (p.h - side).to_u64() / 2)
+    let pixels: Vec<u8> = Vec.with_capacity((side * side * 4).to_u64())
+    for y in 0..side.to_u64() {
+        let at = ((y0 + y) * p.w.to_u64() + x0) * 4
+        pixels.append_copy(p.pixels[at..at + side.to_u64() * 4].to_vec())
+    }
+    image.Image { w: side, h: side, pixels }
+}
+
+/// La clave de la carátula de un reproductor de acá, o vacía. Solo archivos de esta PC: no se baja nada de internet.
+fn Daemon.cover(mut d: Daemon, name: str, title: str) -> str needs { World } {
+    let url = d.desk.players.art_url(name)
+    if !url.starts_with("file://") { return "" }
+    let from = "$url\n$title"
+    for c in d.covers { if c.from == from { return c.key.clone() } }
+    let made = read_cover(url)
+    let (key, data) = made ?? ("", "")
+    if d.covers.len() >= MAX_COVERS { let _ = d.covers.remove(0) ?? return "" }
+    d.covers.push(Cover { from, key: key.clone(), data })
+    key
+}
+
+/// shortcut: decodifica en el hilo único: ~5 ms una carátula común, ~55 ms una de 3000 por 3000. Mover a otro hilo si
+/// se nota en el touchpad.
+priv fn read_cover(url: str) -> Option<(str, str)> needs { std.sys.Fs, aesy.tls.Sys } {
+    let paths = aesy.core.paths_of(url)
+    if paths.len() != 1 { return .None }
+    let bytes = (try std.sys.Fs.read_regular_bounded(paths[0], MAX_COVER_FILE)).ok()?
+    let small = shrink((try image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS })).ok()?, COVER_SIDE)?
+    let jpeg = (try image.jpeg_encode(small, 82)).ok()?
+    let data = std.enc.base64_str(jpeg, .Standard)
+    if data.len() > aesy.core.MAX_PICTURE { return .None }
+    .Some((key_of(jpeg)?, data))
+}
+
+/// Solo las carátulas de lo que suena ahora: `core` ya miró el permiso.
+fn Daemon.serve_picture(mut d: Daemon, at: aesy.core.Now, id: str, of: aesy.core.PictureOf, key: str, mut queue: Vec<aesy.core.Action>) {
+    if of != .Player { return }
+    for c in d.covers {
+        if c.key != key { continue }
+        let _ = d.core.send(at, id, .Picture(aesy.core.Picture { of, key: key.clone(), data: c.data.clone() }), mut queue)
+        return
+    }
+}
+
+fn face_of(n: aesy.core.Notice) -> str { if n.photo.is_empty() { n.badge.clone() } else { n.photo.clone() } }
+
+priv fn Daemon.got_at(d: Daemon, id: str, key: str) -> Option<u64> {
+    for i in 0..d.got.len() { if d.got[i].id == id && d.got[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Si ese equipo nombró esa clave en algo que sigue vigente.
+priv fn Remote.names(r: Remote, of: aesy.core.PictureOf, key: str) -> bool {
+    match of {
+        .Notice => r.notices.any({ n => n.badge == key || n.photo == key || n.picture == key }),
+        .Player => r.players.any({ p => p.art == .Some(key.clone()) }),
+    }
+}
+
+fn Daemon.want_picture(mut d: Daemon, at: aesy.core.Now, id: str, of: aesy.core.PictureOf, key: str, mut queue: Vec<aesy.core.Action>) {
+    let i = d.remote_at(id) ?? return
+    if key.is_empty() || d.got_at(id, key) is .Some(_) || !d.remotes[i].names(of, key) { return }
+    d.wanted.retain { w => at.mono < w.at + ASK_AGAIN_MS }
+    if d.wanted.any({ w => w.id == id && w.key == key }) || d.wanted.len() >= MAX_WANTED { return }
+    if d.core.send(at, id, .PictureAsk { of, key: key.clone() }, mut queue) is .Ok(_) { d.wanted.push(Wanted { id: id.clone(), key: key.clone(), at: at.mono }) }
+}
+
+/// Lo que nadie pidió, o no es lo que dice ser, se tira.
+fn Daemon.take_picture(mut d: Daemon, at: aesy.core.Now, id: str, p: aesy.core.Picture) needs { World } {
+    if !d.wanted.any({ w => w.id == id && w.key == p.key }) { return }
+    d.wanted.retain { w => w.id != id || w.key != p.key }
+    let .Ok(bytes) = (try std.enc.base64_decode_vec_with(std.bytes.of_str(p.data), .Standard, .Strict)) else { return }
+    if key_of(bytes) != .Some(p.key.clone()) { return }
+    let held = p.data.len()
+    for g in d.got { held += g.data.len() }
+    while d.got.len() >= MAX_GOT || (held > MAX_GOT_BYTES && !d.got.is_empty()) {
+        let old = d.got.remove(0) ?? break
+        held -= old.data.len()
+    }
+    d.got.push(Got { id: id.clone(), key: p.key.clone(), of: p.of, data: p.data.clone() })
+    d.publish(picture_line(d.got[d.got.len() - 1], false))
+    d.repaint(at, id, p.key)
+}
+
+priv fn picture_line(g: Got, answer: bool) -> Vec<u8> {
+    line { mut w =>
+        if answer { w.field_bool("ok", true) }
+        w.field_str("event", "picture")
+        w.field_str("id", g.id)
+        w.field_str("of", if g.of == .Player { "player" } else { "notice" })
+        w.field_str("key", g.key)
+        w.field_str("data", g.data)
+    }
+}
+
+/// La pide la interfaz. Si está, es la respuesta; si no, sale como novedad cuando la mande el equipo.
+fn Daemon.give_picture(mut d: Daemon, at: aesy.core.Now, i: u64, id: str, of: str, key: str, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let of: aesy.core.PictureOf = match of { "notice" => .Notice, "player" => .Player, _ => { d.answer(i, .Some("bad")); return } }
+    if d.got_at(id, key) is .Some(g) { d.tell(i, picture_line(d.got[g], true)); return }
+    d.want_picture(at, id, of, key, mut queue)
+    d.answer(i, .None)
+}
+
+/// Para la notificación del escritorio.
+fn Daemon.square(d: Daemon, id: str, key: str) -> Option<aesy.notify.Picture> {
+    let g = d.got[d.got_at(id, key)?]
+    let bytes = (try std.enc.base64_decode_vec_with(std.bytes.of_str(g.data), .Standard, .Strict)).ok()?
+    let whole = (try image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS / 4 })).ok()?
+    let p = shrink(crop(whole), FACE_SIDE)?
+    let rgb: Vec<u8> = Vec.with_capacity(p.pixels.len() / 4 * 3)
+    for i in 0..p.pixels.len() / 4 { for c in 0u64..3 { rgb.push(p.pixels[i * 4 + c]) } }
+    .Some(aesy.notify.Picture { side: p.w, rgb })
+}

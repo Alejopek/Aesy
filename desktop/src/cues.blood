@@ -1,0 +1,52 @@
+namespace aesy.desktop
+
+// Qué suena con cada cosa. Lo sintetiza y lo reproduce el daemon, que ya tiene la conexión con el sonido.
+
+fn State.sound(mut s: State, cue: aesy.sound.Cue) {
+    if s.prefs.sound && s.model.ready { s.orders.push(order("play", { mut o => o.field_str("cue", cue.name()) })) }
+}
+
+/// Se mira antes de hacerlo: así se sabe si algo se abre o se cierra.
+fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
+    match msg {
+        .Pick(id) => if s.page is .Device && s.device() is .Some(d) && d.id == id { .None } else { .Some(.Page) },
+        .Open(page) => if page == s.page { .None } else { .Some(.Page) },
+        .Send { message, .. } => match message {
+            .Ping { .. } => .Some(.Ping),
+            .Ring(on) => .Some(if on { .Ring } else { .Hush }),
+            .NoticeDismiss(_) => .Some(.Drop),
+            .NoticeAct { .. } => .Some(.On),
+            _ => .None,
+        },
+        .Submit => if s.draft.trim().is_empty() { .None } else { .Some(if s.typing is .Text { .. } | .Reply { .. } { .Text } else { .On }) },
+        .Type(what) => .Some(if what is .None { .Close } else { .Open }),
+        .Permits => .Some(if s.permits { .Close } else { .Open }),
+        .App(app) => .Some(if s.app == .Some(app.clone()) { .Close } else { .Open }),
+        .Apps => .Some(if s.all_apps { .Close } else { .Open }),
+        .Fold => .Some(if s.folded { .Open } else { .Close }),
+        .Spill => .Some(if s.spilled { .Close } else { .Spill }),
+        .Arm(_) => .Some(if s.armed { .Drain } else { .Off }),
+        .Sweep { .. } | .Forget(_) | .Clear => .Some(.Drop),
+        .Allow { on, .. } => .Some(if on { .On } else { .Off }),
+        .Pair(_) | .Confirm { .. } | .Player { .. } | .Motion(_) | .Spanish(_) | .Glass(_) | .Source(_) => .Some(.On),
+        .Reject(_) | .Cancel(_) => .Some(.Close),
+        .Wish(.Files { .. }) | .Wish(.Image) => .Some(.Open),
+        _ => .None,
+    }
+}
+
+/// Lo que pasó solo: alguien llegó o se fue, o terminó una transferencia. La primera vez no suena nada.
+fn State.sound_changes(mut s: State, first: bool) {
+    let present = [d.id.clone() for d in s.model.devices if d.paired && d.online]
+    let moving = [t.no for t in s.model.transfers if t.progress is .Active]
+    let cue: Option<aesy.sound.Cue> = .None
+    if present.any({ id => !s.present.contains(id) }) { cue = .Some(.Join) }
+    else if s.present.any({ id => !present.contains(id) }) { cue = .Some(.Leave) }
+    if moving.any({ no => !s.moving.contains(no) }) { cue = .Some(.Send) }
+    for t in s.model.transfers {
+        if s.moving.contains(t.no) && !(t.progress is .Active) { cue = .Some(if t.progress is .Done { .Done } else { .Fail }) }
+    }
+    s.present = present
+    s.moving = moving
+    if !first && cue is .Some(c) { s.sound(c) }
+}

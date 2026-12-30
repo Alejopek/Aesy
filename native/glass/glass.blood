@@ -1,0 +1,6 @@
+namespace aesy.glass
+
+pub extern service Sys { pub fn glass_set(on: i32) -> i32 = "aesy_glass_set" }
+
+/// Vale también con la ventana abierta. `false` si la placa o el compositor no pueden.
+pub fn set(on: bool) -> bool needs { Sys } { Sys.glass_set(if on { 1 } else { 0 }) != 0 }

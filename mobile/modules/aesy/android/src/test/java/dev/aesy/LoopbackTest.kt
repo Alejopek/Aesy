@@ -356,9 +356,12 @@ object LoopbackTest {
             media: Boolean = false,
             minimum: Boolean = false,
             conversation: Any = title,
+            badge: String? = null,
+            photo: String? = null,
+            picture: String? = null,
         ) = NotificationInput(
             key, app, "Example Chat", title, text, "ticker", "123", true, silent,
-            ongoing, groupSummary, media, minimum, actions, canReply, conversation,
+            ongoing, groupSummary, media, minimum, actions, canReply, badge, photo, picture, conversation,
         )
 
         for ((label, candidate) in listOf(
@@ -376,6 +379,10 @@ object LoopbackTest {
         check(first.replyId == "reply-1" && first.actions.size == 2, "reply id and actions preserved")
         check(policy.posted(input(key = "low", silent = true)).payload?.silent == true, "low importance channel is marked silent")
         check(policy.posted(input()).payload == null, "an identical update must be deduplicated")
+        val imagePolicy = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
+        imagePolicy.posted(input())
+        val imageUpdate = imagePolicy.posted(input(picture = "0123456789abcdef0123456789abcdef")).payload
+        check(imageUpdate?.silent == true && imageUpdate.pictureKey == "0123456789abcdef0123456789abcdef", "RE-1: image-only update reuses notification without alerting again")
         check(policy.posted(input(title = "Changed title")).payload?.title == "Changed title", "same text from someone else is resent")
         val changedText = policy.posted(input(title = "Changed title", text = "Updated")).payload
         val other = policy.current().single { it.key == first.key }.replyId
@@ -431,11 +438,22 @@ object LoopbackTest {
     }
 
     private fun testMediaPolicy() {
+        val selfFilter = MediaPolicy("dev.aesy")
+        check(selfFilter.update(listOf(MediaSnapshot("Aesy", packageName = "dev.aesy", isPlaying = true)), 0).isEmpty() && selfFilter.playerList().isEmpty(), "MPRIS excludes own package to prevent session echo")
         val policy = MediaPolicy()
         val firstNames = policy.assignPlayerNames(listOf("session-a" to "Spotify", "session-b" to "Spotify"))
         check(firstNames == mapOf("session-a" to "Spotify", "session-b" to "Spotify 2"), "MPRIS gives duplicate app sessions visible unique names")
         val stableNames = policy.assignPlayerNames(listOf("session-b" to "Spotify", "session-a" to "Spotify"))
         check(stableNames == firstNames, "MPRIS keeps a session name while it lives")
+        val order = MediaPolicy()
+        val spotify = MediaSnapshot("Spotify", isPlaying = true)
+        val video = MediaSnapshot("Video")
+        order.update(listOf(spotify, video), 0)
+        check(order.update(listOf(video.copy(isPlaying = true), spotify.copy(isPlaying = false)), 5000).none { it is MediaEmission.PlayerList } && order.playerList() == listOf("Spotify", "Video"), "pausing does not reorder the list even if Android does")
+        for (steps in listOf(7, 15, 25, 30, 150)) for (step in 0..steps) {
+            if (steps <= 100) check(MediaPolicy.stepOf(MediaPolicy.percentOf(step, steps), steps) == step, "volume step $step/$steps survives the round trip")
+        }
+        check(MediaPolicy.percentOf(3, 0) == 0 && MediaPolicy.percentOf(150, 150) == 100 && MediaPolicy.stepOf(900, 15) == 15, "volume conversion is bounded")
         val positionPolicy = MediaPolicy()
         val projected = positionPolicy.update(
             listOf(MediaSnapshot("player", isPlaying = true, positionMs = 1000, lengthMs = 10_000, lastPositionUpdateTimeMs = 500, playbackSpeed = 1.5)),
@@ -486,6 +504,82 @@ object LoopbackTest {
         check(bell.rings(listOf("c"), 3000) && !bell.rings(listOf("d"), 3000), "PA-3: made-up devices cannot ring forever")
         check(bell.rings(listOf("a"), 60_000), "it rings again after a minute")
         println("OK PA-3 (el aviso de emparejar suena por equipo y con tope)")
+    }
+
+    private fun testRingVolumePolicy() {
+        val policy = RingVolumePolicy()
+        check(policy.start(3), "ring saves the original alarm volume on first start")
+        check(!policy.start(7), "a repeated start does not replace the saved volume")
+        check(policy.stop() == RingStopResult(true, 3), "ring restores the original volume after repeated starts")
+        check(policy.stop() == RingStopResult(false, null), "stopping an inactive ring does not restore twice")
+        check(policy.start(5) && policy.stop() == RingStopResult(true, 5), "a later ring saves its own starting volume")
+        check(policy.start(null) && policy.stop() == RingStopResult(true, null), "a denied volume read does not invent a restore value")
+        println("OK LI-5 (el volumen de alarma vuelve al valor inicial tras reinicios rápidos)")
+    }
+
+    private fun testRemotePlayers() {
+        val players = RemotePlayers()
+        fun now(player: String, playing: Boolean, at: Long = 0) = players.update("pc", player, mapOf("isPlaying" to playing), at)
+        check(players.playerList("pc", listOf("Radio", "Video")) == listOf("Radio", "Video"), "only new players are asked what they play")
+        players.update("pc", "Radio", mapOf("title" to "One", "isPlaying" to true, "canPause" to true), 0)
+        check(players.currentId() == RemotePlayerId("pc", "Radio"), "remote player initially follows playerList head")
+        now("Radio", false)
+        check(players.currentId() == RemotePlayerId("pc", "Radio"), "pausing keeps the player")
+        now("Video", true)
+        check(players.currentId() == RemotePlayerId("pc", "Video"), "a newly playing player replaces a paused selection")
+        now("Radio", true)
+        now("Video", false)
+        check(players.currentId() == RemotePlayerId("pc", "Video"), "paused remote player remains selected")
+        check(players.playerList("pc", listOf("Radio", "Video")).isEmpty() && players.currentId() == RemotePlayerId("pc", "Video"), "unchanged playerList head does not override the paused selection")
+        check(players.playerList("pc", listOf("New", "Radio", "Video")) == listOf("New") && players.currentId() == RemotePlayerId("pc", "New"), "the one put first on the PC takes priority")
+        check(players.selected() == null, "the chosen one has not told what it plays yet")
+        players.playerList("pc", listOf("Radio", "Video"))
+        check(players.currentId() == RemotePlayerId("pc", "Radio"), "closing the chosen one falls back to one that is playing")
+        now("Radio", false)
+        now("Video", true)
+        players.playerList("pc", listOf("Video"))
+        check(players.currentId() == RemotePlayerId("pc", "Video"), "closing another one does not change what is shown")
+        players.playerList("tele", listOf("Aparte"))
+        players.update("tele", "Aparte", mapOf("isPlaying" to false), 0)
+        check(players.currentId() == RemotePlayerId("pc", "Video"), "a second PC that connects does not take over")
+        players.dismiss()
+        players.playerList("pc", listOf("Video", "Radio"))
+        check(players.currentId() == null, "dismissed stays dismissed")
+        now("Radio", true)
+        check(players.currentId() == RemotePlayerId("pc", "Radio"), "dismissed comes back when something starts playing")
+        players.disconnected("pc")
+        check(players.currentId() == RemotePlayerId("tele", "Aparte"), "disconnect leaves the players of the other PC")
+        players.disconnected("tele")
+        check(players.currentId() == null && players.deviceIds().isEmpty(), "disconnect removes remote players")
+        players.update("pc", "Radio", mapOf("isPlaying" to true), 0)
+        check(players.currentId() == null, "a player that was never listed is ignored")
+
+        players.playerList("pc", listOf("Radio"))
+        players.update("pc", "Radio", mapOf("isPlaying" to true, "pos" to 1000L, "length" to 5000L), 100)
+        check(players.selected()!!.positionAt(600) == 1500L && players.selected()!!.positionAt(90_000) == 5000L, "position advances while it plays, up to the end")
+        now("Radio", false, 1100)
+        check(players.selected()!!.positionAt(9000) == 2000L, "pausing without a position keeps the place")
+        check(listOf(43 to 1, 43 to -1, 45 to 1, 45 to -1, 100 to 1, 2 to -1, 30 to 0).map { RemotePlayers.stepVolume(it.first, it.second) } == listOf(45, 40, 50, 40, 100, 0, 30), "volume keys land on multiples of five")
+        println("OK MPRIS (cuál se muestra, posición, pausa, volumen y desconexión)")
+    }
+
+    private fun testPictureMemory() {
+        val first = byteArrayOf(1, 2, 3)
+        val second = byteArrayOf(4, 5, 6)
+        val firstKey = PictureMemory.keyOf(first)
+        val cache = PictureMemory(maxCount = 2, maxBytes = 6)
+        check(cache.put(firstKey, first), "picture key is the first 16 SHA-256 bytes")
+        check(cache.get(firstKey)?.contentEquals(first) == true, "picture cache returns a copy of its bytes")
+        check(!cache.put(firstKey, second), "a data/key mismatch is refused")
+        val secondKey = PictureMemory.keyOf(second)
+        check(cache.put(secondKey, second, setOf(firstKey)) && cache.size() == 2, "picture cache keeps current entries under its count and byte limits")
+        val third = byteArrayOf(7, 8, 9)
+        val thirdKey = PictureMemory.keyOf(third)
+        check(cache.put(thirdKey, third, setOf(secondKey)) && cache.get(firstKey) == null && cache.get(secondKey) != null, "picture cache evicts the least recently used noncurrent entry")
+        val encoded = java.util.Base64.getEncoder().encodeToString(third)
+        check(PictureMemory.decode(thirdKey, encoded)?.contentEquals(third) == true, "picture base64 validates its content key")
+        check(PictureMemory.decode(firstKey, encoded) == null && PictureMemory.decode(thirdKey, "!") == null, "picture key mismatch and malformed base64 are dropped")
+        println("OK LI-1 (claves, base64 y memoria de imágenes acotada)")
     }
 
     private fun testClipboardPolicy() {
@@ -638,14 +732,18 @@ object LoopbackTest {
         state.packet("phone", JsonObj().put("type", "aesy.theme").put("body", JsonObj().put("accent", 123)))
         for (n in 1L..45L) state.transfer("""{"event":"transfer","no":$n,"state":"done"}""")
         val events = Json.parseObj(state.snapshotJson())?.arr("events")?.items.orEmpty()
-        check(events.size == 44, "snapshot has devices, hosts, two packets, and only 40 transfers")
+        check(events.size == 45, "snapshot has devices, hosts, ringing, two packets, and only 40 transfers")
         check((events[0] as JsonObj).str("event") == "devices", "snapshot starts with devices")
         check((events[1] as JsonObj).str("event") == "hosts", "snapshot includes manual hosts second")
-        check((events[2] as JsonObj).obj("packet")?.str("type") == "kdeconnect.battery", "battery packet follows devices")
-        check((events[3] as JsonObj).obj("packet")?.str("type") == "aesy.theme", "theme packet follows battery")
-        check((events[4] as JsonObj).long("no") == 6L && (events.last() as JsonObj).long("no") == 45L, "snapshot keeps latest 40 transfers")
+        check((events[2] as JsonObj).let { it.str("event") == "ringing" && it.bool("on") == false }, "snapshot tells whether this phone rings")
+        check((events[3] as JsonObj).obj("packet")?.str("type") == "kdeconnect.battery", "battery packet follows devices")
+        check((events[4] as JsonObj).obj("packet")?.str("type") == "aesy.theme", "theme packet follows battery")
+        check((events[5] as JsonObj).long("no") == 6L && (events.last() as JsonObj).long("no") == 45L, "snapshot keeps latest 40 transfers")
         state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":false}]}""")
         check(!state.snapshotJson().contains("kdeconnect.battery") && !state.snapshotJson().contains("aesy.theme"), "disconnect forgets battery and theme")
+        state.ringing(true)
+        state.packet("phone", JsonObj().put("type", "aesy.ringing").put("body", JsonObj().put("on", false)))
+        check(state.snapshotJson().contains("""{"event":"ringing","on":true}"""), "what this phone does is not mixed with what the PC tells")
         for (link in 1..2) state.devices("""{"event":"devices","devices":[{"id":"phone","paired":true,"online":true,"link":$link}]}""").also {
             check(!state.snapshotJson().contains("kdeconnect.battery"), "another connection starts from nothing")
             state.packet("phone", JsonObj().put("type", "kdeconnect.battery").put("body", JsonObj().put("level", 72)))
@@ -671,8 +769,9 @@ object LoopbackTest {
         for (type in listOf(
             "kdeconnect.mpris.request", "kdeconnect.systemvolume.request", "kdeconnect.ping",
             "kdeconnect.findmyphone.request", "kdeconnect.share.request", "kdeconnect.mousepad.request",
+            "aesy.ringing", "aesy.picture", "aesy.picture.request",
         )) check(type in sends, "plugin sends $type")
-        for (type in listOf("kdeconnect.mpris", "kdeconnect.systemvolume", "aesy.theme")) {
+        for (type in listOf("kdeconnect.mpris", "kdeconnect.systemvolume", "aesy.theme", "aesy.ring", "aesy.ringing", "aesy.picture", "aesy.picture.request")) {
             check(type in accepts, "plugin accepts $type")
         }
         check("kdeconnect.share.request" in sends && "kdeconnect.clipboard" in sends, "share text/link and clipboard can be sent")
@@ -979,6 +1078,9 @@ object LoopbackTest {
         testMediaPolicy()
         testClipboardPolicy()
         testPairingBell()
+        testRingVolumePolicy()
+        testRemotePlayers()
+        testPictureMemory()
         testFileTlsCommitAndCancel()
         testMutualTlsAndPinning()
         println("OK TODAS LAS PRUEBAS PASARON")

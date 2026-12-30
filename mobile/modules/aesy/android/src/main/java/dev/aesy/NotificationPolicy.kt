@@ -23,6 +23,9 @@ data class NotificationInput(
     val minimumImportance: Boolean = false,
     val actions: List<String> = emptyList(),
     val canReply: Boolean = false,
+    val badgeKey: String? = null,
+    val photoKey: String? = null,
+    val pictureKey: String? = null,
     /** Con quién se habla: se compara entera. Hay apps que usan el mismo aviso para conversaciones distintas. */
     val conversation: Any = title,
 )
@@ -39,6 +42,9 @@ data class NotificationPayload(
     val silent: Boolean,
     val actions: List<String>,
     val replyId: String?,
+    val badgeKey: String? = null,
+    val photoKey: String? = null,
+    val pictureKey: String? = null,
 )
 
 data class NotificationPostResult(
@@ -91,12 +97,18 @@ class NotificationPolicy(
             silent = input.silent,
             actions = actions,
             replyId = replyId,
+            badgeKey = input.badgeKey?.takeIf(::validPictureKey),
+            photoKey = input.photoKey?.takeIf(::validPictureKey),
+            pictureKey = input.pictureKey?.takeIf(::validPictureKey),
         )
         if (old != null) {
-            val same = old.payload.title == payload.title && old.payload.text == payload.text && old.payload.replyId == replyId
+            val previous = old.payload
+            val same = previous.title == payload.title && previous.text == payload.text && previous.replyId == replyId
+            val imagesChanged = previous.badgeKey != payload.badgeKey || previous.photoKey != payload.photoKey || previous.pictureKey != payload.pictureKey
             old.payload = payload
             old.conversation = input.conversation
-            if (same) return NotificationPostResult(null, emptyMap())
+            if (same && !imagesChanged) return NotificationPostResult(null, emptyMap())
+            if (same) return NotificationPostResult(payload.copy(silent = true), emptyMap())
         }
         // Al final: el que cambió es el más nuevo.
         entries.remove(input.key)
@@ -125,7 +137,9 @@ class NotificationPolicy(
         var room = SYNC_BYTES
         return current().asReversed().takeWhile { n ->
             // El título y el texto viajan dos veces: también adentro de `ticker`.
-            room -= 2 * (encoded(n.title) + encoded(n.text)) + encoded(n.key) + encoded(n.appName) + n.actions.sumOf(::encoded) + NOTICE_BYTES
+            room -= 2 * (encoded(n.title) + encoded(n.text)) + encoded(n.key) + encoded(n.appName) +
+                n.actions.sumOf(::encoded) + (n.badgeKey?.let(::encoded) ?: 0) +
+                (n.photoKey?.let(::encoded) ?: 0) + (n.pictureKey?.let(::encoded) ?: 0) + NOTICE_BYTES
             room >= 0
         }.asReversed().map { it.copy(silent = true) } // Ya sonaron acá: a la lista de la PC, sin cartel.
     }
@@ -190,6 +204,8 @@ class NotificationPolicy(
         const val SYNC_BYTES = 2 * 1024 * 1024
         /** Los nombres de los campos, la hora y el número de respuesta. */
         private const val NOTICE_BYTES = 512
+
+        private fun validPictureKey(value: String): Boolean = value.length == 32 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
         /** Lo que ocupa a lo sumo escrito en JSON y UTF-8. */
         private fun encoded(s: String): Int = s.sumOf { c ->

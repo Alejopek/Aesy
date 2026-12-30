@@ -1,0 +1,56 @@
+namespace aesy.desktop
+
+priv fn paper(w: f32, h: f32) -> ui.canvas.Ctx { ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, w, h), 0) }
+
+// Un lienzo tiene un tope de trazos y de triángulos, y lo que pasa de ahí no se dibuja: falta un pedazo sin avisar.
+test "la escena entra entera en sus lienzos, en cualquier ancho y a mitad de camino" {
+    let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)
+    let k = Look.between(Paint.of(p), Paint.of(p), 1.0, 0.0)
+    let now: u64 = 10_000_000_000
+    for w in [300.0f32, 630.0, 700.0, 1120.0] { for phone in [true, false] { for (join, fuse, amount) in [(0.0f32, 0.0f32, 0.0f32), (1.0, 0.0, 1.0), (0.5, 0.5, 0.5), (1.0, 1.0, 0.0)] {
+        for step in 0u64..5 {
+            let t = step.to_f32() * 0.25
+            let n = Scene.new(w, phone, 6, join, fuse, t * 7.0)
+            for i in 0u64..6 { n.pulls[i] = t }
+            let flights: Vec<Flight> = [Flight { tone: .Ping, incoming: i % 2 == 0, bead: if i < 3 { .Some(i) } else { .None }, at: now - i * 150000000 } for i in 0u64..6]
+            let c = paper(w, 254.0)
+            paint_thread(mut c, n, flights, Stream { amount, flow: t, incoming: phone }, now, k, k.primary, k.primary)
+            assert c.dropped() == 0
+            let c = paper(w, 254.0)
+            paint_bodies(mut c, n, t, t, k.tint, k.tint, k.primary)
+            assert c.dropped() == 0
+            let c = paper(w, 254.0)
+            paint_charge(mut c, n, Charge { level: t, charging: true, fill: k.tint, edge: k.primary }, t)
+            assert c.dropped() == 0
+            // Lo que se toca queda adentro de la ventana y no se encima.
+            for i in 0u64..6 {
+                let at = n.bead(i)
+                assert at.x > BEAD * 0.8 && at.x < w - BEAD * 0.8 && at.y + BEAD < hero_tall(n.narrow, 6)
+                if i > 0 { assert at.x - n.bead(i - 1).x > 44.0 }
+            }
+        }
+    } } }
+}
+
+test "la gota de la barra, la tinta y las galletas entran en su lienzo aunque reboten" {
+    let ink = ui.Color.from_rgb(0xffffff, 1.0)
+    for flat in [true, false] { for (from, to) in [(100.0f32, 100.0f32), (100.0, 400.0), (430.0, 90.0)] {
+        let c = paper(92.0, 700.0)
+        paint_bay(mut c, 92.0, 84.0, from, to, 40.0, flat, ink)
+        assert c.dropped() == 0
+    } }
+    for step in 0u64..12 {
+        let t = step.to_f32() * 0.1
+        let c = paper(400.0, 200.0)
+        paint_spill(mut c, 400.0, 200.0, ui.canvas.Pt.new(46.0, 46.0), t, ink)
+        assert c.dropped() == 0
+        let c = paper(60.0, 60.0)
+        paint_cookie(mut c, ui.canvas.Pt.new(30.0, 30.0), 20.0 * t, 9.0, 0.05, t, ink, ink)
+        assert c.dropped() == 0
+    }
+    // Al terminar no queda nada tapado, y antes de empezar no se ve nada.
+    for i in 0u64..60 {
+        let a = TAU * i.to_f32() / 60.0
+        assert spill_reach(a, 460.0, 0.0) == 0.0 && spill_reach(a, 460.0, 1.0) >= 447.0
+    }
+}

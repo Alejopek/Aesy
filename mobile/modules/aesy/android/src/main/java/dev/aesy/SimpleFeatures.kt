@@ -139,7 +139,7 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
-    private var previousVolume: Int? = null
+    private val volumePolicy = RingVolumePolicy()
     private val timeoutStop = Runnable { stopAlarm() }
 
     init {
@@ -149,21 +149,34 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
     }
 
     override fun onPacket(deviceId: String, packet: JsonObj, send: (String, JsonObj) -> Unit) {
-        if (packet.str("type") != "kdeconnect.findmyphone.request") return
-        main.post { startAlarm() }
+        when (packet.str("type")) {
+            "aesy.ring" -> {
+                val on = packet.obj("body")?.bool("on") ?: return
+                main.post { if (on) startAlarm() else stopAlarm() }
+            }
+            "kdeconnect.findmyphone.request" -> main.post {
+                if (volumePolicy.isActive()) stopAlarm() else startAlarm()
+            }
+        }
+    }
+
+    override fun onDeviceConnected(deviceId: String, send: (String, JsonObj) -> Unit) {
+        if (volumePolicy.isActive()) send(deviceId, ringPacket(true))
     }
 
     @Synchronized
     fun startAlarm() {
-        stopAlarm()
+        val currentVolume = try { audio.getStreamVolume(AudioManager.STREAM_ALARM) } catch (_: SecurityException) { null }
+        val changed = volumePolicy.start(currentVolume)
         try {
-            previousVolume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
             val max = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
             audio.setStreamVolume(AudioManager.STREAM_ALARM, max, 0)
         } catch (_: SecurityException) {
             // No molestar puede impedir cambiar el volumen de alarma.
-            previousVolume = null
         }
+
+        player?.release()
+        player = null
 
         val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
@@ -206,6 +219,7 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
 
         main.removeCallbacks(timeoutStop)
         main.postDelayed(timeoutStop, 60_000L)
+        if (changed) publishRing(true)
     }
 
     @Synchronized
@@ -217,11 +231,12 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
         player?.release()
         player = null
         vibrate(false)
-        previousVolume?.let { vol ->
+        val stopped = volumePolicy.stop()
+        stopped.restoreVolume?.let { vol ->
             try { audio.setStreamVolume(AudioManager.STREAM_ALARM, vol, 0) } catch (_: SecurityException) {}
-            previousVolume = null
         }
         nm.cancel(NOTIF_ID)
+        if (stopped.changed) publishRing(false)
     }
 
     override fun stop() {
@@ -242,6 +257,16 @@ class FindMyPhonePlugin(private val context: Context) : FeaturePlugin {
             vib.cancel()
         }
     }
+
+    private fun publishRing(on: Boolean) {
+        val service = AesyService.active ?: return
+        service.ringing(on)
+        for ((id, _) in service.onlinePairedDevices()) service.sendPacket(id, ringPacket(on))
+    }
+
+    private fun ringPacket(on: Boolean): JsonObj = JsonObj()
+        .put("type", "aesy.ringing")
+        .put("body", JsonObj().put("on", on))
 
     companion object {
         const val CHANNEL_ALARM = "aesy_alarm"

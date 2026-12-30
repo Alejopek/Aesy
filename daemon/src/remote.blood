@@ -14,6 +14,7 @@ struct Remote {
     battery: Option<aesy.core.Battery> = .None
     notices: Vec<aesy.core.Notice> = []
     players: Vec<aesy.core.Player> = []
+    ringing: bool = false
     /// Cuántas notificaciones saltaron en esta ventana de tiempo.
     told: u64 = 0
     told_at: u64 = 0
@@ -39,6 +40,9 @@ fn Daemon.follow(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Acti
         d.unshow("battery:${r.id}")
     }
     d.remotes.retain { r => online.contains((r.id.clone(), r.link)) }
+    let here = [r.id.clone() for r in d.remotes]
+    d.got.retain { g => here.contains(g.id) }
+    d.wanted.retain { w => here.contains(w.id) }
     for (id, link) in online {
         if d.remote_at(id) is .None {
             d.remotes.push(Remote { id: id.clone(), link })
@@ -54,6 +58,7 @@ fn Daemon.greet(mut d: Daemon, at: aesy.core.Now, id: str, mut queue: Vec<aesy.c
     let _ = d.core.send(at, id, .NoticesAsk, mut queue)
     let _ = d.core.send(at, id, .PlayersAsk, mut queue)
     if !d.desk.seat.is_empty_linear() && d.desk.seat[0].has_keyboard() { let _ = d.core.send(at, id, .Keyboard(true), mut queue) }
+    if d.ring_until is .Some(_) { let _ = d.core.send(at, id, .Ringing(true), mut queue) }
     if !d.copied.is_empty() { let _ = d.core.send(at, id, .Clipboard { text: d.copied.clone(), at: d.copied_at }, mut queue) }
 }
 
@@ -67,11 +72,14 @@ fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.
         }
         .Clipboard { text, at: when } => { if when == 0 || when > d.copied_at { d.put_clipboard(at, text) }; return }
         .PlayersAsk => { let _ = d.core.send(at, id, .Players(d.desk.players.players()), mut queue); return }
-        .PlayerAsk(name) => { if d.desk.players.player(name, at.mono) is .Some(p) { let _ = d.core.send(at, id, .Player(p), mut queue) }; return }
+        .PlayerAsk(name) => { if d.whole_player(at, name) is .Some(p) { d.send_player(at, id, p, mut queue) }; return }
         .PlayerDo { player, control } => { let _ = d.desk.players.act(mut d.desk.bus, player, control, at.mono); return }
         .SinksAsk => { let _ = d.core.send(at, id, .Sinks(d.sinks()), mut queue); return }
         .SinkSet(change) => { d.set_sink(change); return }
-        .Find => d.ring(at),
+        .Find | .Ring(true) => { d.ring(at, mut queue); d.notify_packet(at, id, .Find); d.publish_packet(at, id, .Find); return }
+        .Ring(false) => { d.hush(at, mut queue); return }
+        .PictureAsk { of, key } => { d.serve_picture(at, id, of, key, mut queue); return }
+        .Picture(p) => { d.take_picture(at, id, p); return }
         .Battery(b) => if d.remote_at(id) is .Some(i) {
             let before = d.remotes[i].battery
             d.remember(i, message)
@@ -82,6 +90,7 @@ fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.
         },
         _ => if d.remote_at(id) is .Some(i) { d.remember(i, message) },
     }
+    if message is .Notice(n) && (!n.silent || d.reface(id, n)) { d.want_picture(at, id, .Notice, face_of(n), mut queue) }
     d.notify_packet(at, id, message)
     d.publish_packet(at, id, message)
 }
@@ -96,6 +105,7 @@ fn Daemon.remember(mut d: Daemon, i: u64, message: aesy.core.Message) {
         }
         .NoticeGone(id) => d.remotes[i].notices.retain { old => old.id != id },
         .Player(p) => aesy.model.put_player(mut d.remotes[i].players, p),
+        .Ringing(on) => d.remotes[i].ringing = on,
         _ => {}
     }
 }
@@ -108,17 +118,28 @@ fn Daemon.replay(d: Daemon) -> Vec<(str, aesy.core.Message)> {
         for n in r.notices { out.push((r.id.clone(), .Notice(n.clone()))) }
         if !r.players.is_empty() { out.push((r.id.clone(), .Players([p.name.clone() for p in r.players]))) }
         for p in r.players { out.push((r.id.clone(), .Player(p.clone()))) }
+        if r.ringing { out.push((r.id.clone(), .Ringing(true))) }
     }
     out
 }
 
-fn Daemon.ring(mut d: Daemon, at: aesy.core.Now) {
+fn Daemon.ring(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) {
+    d.desk.sound.hush()
     let _ = d.desk.sound.play("Aesy", aesy.pulse.chime(), true)
     d.ring_until = .Some(at.mono + RING_MS)
+    d.tell_all(at, .Ringing(true), mut queue)
 }
 
-fn Daemon.hush(mut d: Daemon) {
+/// El sonido de algo que se hizo en la ventana. El nuevo corta al anterior, y nada tapa a la PC cuando la buscan.
+fn Daemon.play_cue(mut d: Daemon, cue: aesy.sound.Cue) {
+    if d.ring_until is .Some(_) { return }
     d.desk.sound.hush()
+    let _ = d.desk.sound.play("Aesy", aesy.sound.render(cue), false)
+}
+
+fn Daemon.hush(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) {
+    d.desk.sound.hush()
+    if d.ring_until is .Some(_) { d.tell_all(at, .Ringing(false), mut queue) }
     d.ring_until = .None
     d.unshow("ring")
 }
@@ -165,7 +186,7 @@ priv fn read_small(path: str) -> str needs { std.sys.Fs } {
 }
 
 fn Daemon.tick_remote(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
-    if d.ring_until is .Some(end) && at.mono >= end { d.hush() }
+    if d.ring_until is .Some(end) && at.mono >= end { d.hush(at, mut queue) }
     if at.mono < d.battery_at { return }
     d.battery_at = at.mono + BATTERY_MS
     // `AESY_POWER` es para las pruebas.

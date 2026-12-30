@@ -6,13 +6,15 @@ namespace aesy.desktop
 priv const MAX_CONFIG: u64 = 262144
 /// Una foto de 24 megapíxeles entra; lo que pase de eso no hace falta para sacar un color.
 priv const MAX_IMAGE: u64 = 33554432
-priv const BEAT_MS: i64 = 83
+/// Lo que se mueve solo no necesita más. Lo que responde a la mano va a la velocidad de la pantalla.
+priv const IDLE_MS: i64 = 33
+priv const FAST_MS: i64 = 16
 
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let pref: ui.MotionPref = if s.prefs.motion is .Still { .Reduced } else { .Full }
     sh.window_with(.Main, "Aesy", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.Size { w: 960.0, h: 700.0 }, min: .Some(ui.Size { w: 380.0, h: 420.0 }) }
-        theme: if s.to.dark { .Dark } else { .Light }, motion: pref
+        theme: if s.to.base.dark { .Dark } else { .Light }, motion: pref
     })
     sh.on_change { info => .Window { focused: info.focused } }
     if s.fds.daemon >= 0 { sh.fd(s.fds.daemon, .Wire) } else { sh.every("retry", std.time.millis(2000), .Retry) }
@@ -21,30 +23,29 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.fds.drop >= 0 { sh.fd(s.fds.drop, .Dropped) }
     if !s.toast.is_empty() { sh.every("toast${s.toast_no}", std.time.millis(4500), .Hush(s.toast_no)) }
     // Una ventana tapada o en otro escritorio no tiene el foco: así no se dibuja nada que nadie ve.
-    if !s.focused || s.prefs.motion is .Still || !(s.page is .Device) { return }
-    let d = s.device() ?? return
-    if s.model.flowing(d.id) is .Some(_) {
+    if s.hold is .Some(_) { sh.every("hold", std.time.millis(FAST_MS), .Clock); return }
+    if !s.focused || s.prefs.motion is .Still { return }
+    let d = s.device()
+    if s.page is .Device && (!s.flights.is_empty() || (d is .Some(d) && s.model.flowing(d.id) is .Some(_))) {
         // No es `sh.frame()`: ese despierta sin dibujar y gira a un núcleo entero.
         // shortcut: 60 cuadros por segundo, cambiarlo si pkg/ui ofrece un aviso por cuadro del compositor.
-        sh.every("flow", std.time.millis(16), .Clock)
-        return
-    }
-    if !d.online || !d.paired { return }
-    if s.prefs.motion is .Full { sh.every("beat", std.time.millis(BEAT_MS), .Beat) }
-    else if d.current() is .Some(p) && p.playing == .Some(true) { sh.every("clock", std.time.millis(1000), .Clock) }
+        sh.every("flow", std.time.millis(FAST_MS), .Clock)
+    } else if s.prefs.motion is .Full { sh.every("live", std.time.millis(IDLE_MS), .Clock) }
+    else if d is .Some(d) && d.current() is .Some(p) && p.playing == .Some(true) { sh.every("clock", std.time.millis(1000), .Clock) }
 }
 
 /// La línea corre más rápido cuanto más rápido va la transferencia: de 1 MiB/s para abajo pasea, a 100 vuela.
 priv fn State.advance(mut s: State, now: u64) {
     let dt = (std.num.min(now - s.now, 100000000).to_f64() / 1.0e9).to_f32()
     s.now = now
+    s.land()
+    s.squeeze()
+    // Una hora alcanza: más allá, un `f32` ya no distingue un cuadro del siguiente.
+    if s.prefs.motion is .Full { s.time = if s.time > 3600.0 { 0.0 } else { s.time + dt } }
     let d = s.device() ?? return
     if s.model.flowing(d.id) is .Some(t) {
         let mib = t.rate / 1048576.0
         s.flow += dt * mix(0.25, 1.5, ui.clamp01(std.f32.ln(1.0 + mib) / 4.6))
-        s.flow -= std.f32.floor(s.flow)
-    } else if s.prefs.motion is .Full {
-        s.flow += dt * 0.12
         s.flow -= std.f32.floor(s.flow)
     }
 }
@@ -100,11 +101,13 @@ priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
     }
     links.daemon[0].fill()
     let changed = false
+    let first = !s.model.ready
     loop {
         match aesy.core.take_line(mut links.daemon[0].rx, aesy.core.MAX_PACKET * 2) {
             .Ok(.Some(line)) => {
                 let root = aesy.core.parse_json(line, aesy.core.MAX_PACKET * 2) ?? continue
                 changed = true
+                if aesy.core.text(root, "event") == .Some("picture") { s.hear_picture(root); continue }
                 if aesy.core.flag(root, "ok") == .Some(false) { s.refused(aesy.core.text(root, "why") ?? "") }
                 let news = s.model.apply(root, s.now)
                 s.let_go()
@@ -114,6 +117,7 @@ priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
             .Err(_) => { links.daemon[0].broken = true; break }
         }
     }
+    if changed { s.ask_pictures(); s.sound_changes(first) }
     changed
 }
 
@@ -127,7 +131,7 @@ priv fn hear_bus(mut s: State, mut links: Links, mut o: Outside) needs { World }
         match o.heard(m) ?? continue {
             .Files { id, paths } => s.orders.push(order("file", { mut w => w.field_str("id", id); w.field("paths", paths) })),
             .Image(path) => match seed_of(path) {
-                .Some(rgb) => { s.source = .Seed { rgb, dark: s.to.dark }; s.wishes.push(.Source) }
+                .Some(rgb) => { s.source = .Seed { rgb, dark: s.to.base.dark }; s.wishes.push(.Source) }
                 .None => s.say(s.t("De esa imagen no se pudo sacar un color.", "No colour could be taken from that image.")),
             },
             .NoService => s.say(s.t("El servicio no está instalado. El README explica cómo.", "The service is not installed. The README explains how.")),
@@ -174,13 +178,13 @@ priv fn hear_drop(mut s: State) needs { aesy.drop.Sys } {
     s.orders.push(order("file", { mut w => w.field_str("id", d.id); w.field("paths", paths) }))
 }
 
-priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys } {
+priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys } {
     let p = places()
     // Antes de vigilarla y de escribir en ella. `~/.config` puede no existir en una cuenta nueva.
     for dir in [std.path.parent(p.config) ?? "/", p.config.clone()] { let _ = try std.sys.Fs.create_dir(dir) }
     let source = aesy.theme.Source.parse(read("${p.config}/tema.json", MAX_CONFIG)) ?? .Caelestia
     let start = (source.palette(read(p.scheme, MAX_CONFIG)) ?? aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)).layered()
-    let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: start, to: start, now: std.sys.Clock.now() }
+    let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: Paint.of(start), to: Paint.of(start), now: std.sys.Clock.now() }
     let o = Outside { bus: aesy.dbus.Bus.new(own_uid() ?? 0) }
     let links = Links { daemon: Vec.new_linear<Pipe>(), bus: Vec.new_linear<Pipe>(), watch: Vec.new_linear<std.os.Fd>() }
     if move (try Pipe.open(bus_path())) is .Ok(pipe) { links.bus.push_linear(move pipe) }
@@ -192,6 +196,9 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys } {
     for (face, weight) in [(PLAIN, 0u8), (MEDIUM, 1), (STRONG, 2)] { r.font(face, "Rubik", weight) }
     s.fds.drop = aesy.drop.fd()
     s.wire_ready = true
+    let was_dark = s.to.base.dark
+    s.pane = pane_of(read("${std.path.parent(p.config) ?? ""}/caelestia/shell.json", MAX_CONFIG))
+    let glass = false
     loop {
         if s.wire_ready {
             s.wire_ready = false
@@ -214,6 +221,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys } {
             if links.daemon[0].broken {
                 hang_up(mut links.daemon)
                 s.model = aesy.model.Model {}
+                s.asked = []
                 r.invalidate_all()
             }
         }
@@ -224,6 +232,24 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys } {
             if links.bus[0].broken {
                 hang_up(mut links.bus)
                 s.fds.bus = -1
+            }
+        }
+        if s.prefs.glass != glass {
+            glass = s.prefs.glass
+            if !aesy.glass.set(glass) { s.prefs.glass = false; s.say(s.t("Esta placa o este escritorio no dejan ver a través.", "This graphics card or desktop cannot do see-through windows.")) }
+            r.invalidate_all()
+        }
+        let dark = s.to.base.dark
+        if !s.arrived.is_empty() || dark != was_dark {
+            // Antes del primer cuadro todavía no hay ventana: esperan a la vuelta siguiente.
+            let hung = r.with_window(.Main) { mut w =>
+                if dark != was_dark { s.forget_covers(mut w) }
+                s.hang_pictures(mut w)
+            }
+            if hung {
+                was_dark = dark
+                s.ask_pictures()
+                r.invalidate_all()
             }
         }
         s.advance(std.sys.Clock.now())
@@ -239,7 +265,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Watch, aesy.drop.Sys } {
+    provide { std.sys.Host, Watch, aesy.drop.Sys, aesy.glass.Sys } {
         provide { ui.WindowHost } { run() }
     }
 }

@@ -103,6 +103,17 @@
 - **Medido:** `mobile/modules/aesy/test.sh` pasó. `:aesy:compileReleaseKotlin` no arrancó porque Gradle no encontró el Android SDK (`ANDROID_HOME`/`sdk.dir`).
 - **No probado:** no se usó el teléfono; quedan por comprobar el enfoque real del portapapeles y el mosaico en API 34+.
 
+## Etapa 2
+
+- **Imágenes:** `PictureCodec` limita a 96 px los íconos, 128 px las caras y 320 px imágenes y carátulas; usa PNG con canal alfa y JPEG 82→50 en los demás casos. `PictureMemory` valida las claves SHA-256 truncadas y limita cachés propias/recibidas a 128/6 MiB y 32/4 MiB. `PicturePlugin` valida base64, clave y dimensiones antes de conservar; solo responde claves que se mandaron a ese equipo para la función correspondiente. Los avisos se publican enseguida y luego reciben una actualización silenciosa si terminaron las imágenes. La app pide imágenes remotas bajo demanda y omite `aesy.picture` del flujo de `packet`.
+- **Multimedia:** el volumen local se escucha con `android.media.VOLUME_CHANGED_ACTION`, que cubre Android 10–16 sin depender de `onAudioInfoChanged`. El porcentaje redondea: cada paso del teléfono vuelve a ser el mismo al ir y volver. La carátula se codifica al cambiar el tema, no en cada tecla. La lista no se reordena al pausar, aunque Android sí lo haga, y nunca anuncia la sesión propia.
+- **Lo que suena en la PC:** una sola `MediaSession`, que se apaga cuando no hay nada para no quedarse con los auriculares ni las teclas. Depende del permiso Multimedia de cada equipo, no del acceso a notificaciones. `{"do":"remote_media","on"}` se guarda y viene prendido.
+- **Sonar:** `aesy.ring` prende o apaga; el pedido de KDE Connect cambia el estado. Si este teléfono suena sale `{"event":"ringing","on"}`, aparte de `aesy.ringing`, que es lo que cuenta la PC de sí misma. `{"do":"hush"}` lo corta.
+- **Sonidos:** `{"do":"cue","cue"}` toca `assets/aesy/<nombre>.wav` con `SoundPool` como sonido de interfaz: en silencio no suena.
+- **Límite conocido:** `Engine.channel` no expone las capacidades del otro equipo, así que las claves de imagen se mandan a todos; un KDE Connect las ignora.
+- **Medido:** `test.sh`, `test-touchpad.sh` y `:aesy:compileReleaseKotlin` pasan.
+- **No probado en un teléfono:** teclas de volumen, pantalla de bloqueo, auriculares, descartar la notificación, íconos e imágenes de cada fabricante, lecturas `content:` y sonidos.
+
 ## Estado para la interfaz · 2026-12-29
 
 - `snapshot` devuelve el último `devices`, los hosts manuales, los últimos paquetes de batería y tema por equipo emparejado conectado, y hasta 40 transferencias conocidas. Las cachés de batería y tema se eliminan al desconectar. El estado conserva solo eventos necesarios para la pantalla y no registra su contenido (RE-1).

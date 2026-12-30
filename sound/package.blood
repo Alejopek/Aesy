@@ -1,0 +1,5 @@
+/// Los sonidos de Aesy, sintetizados. Los usan la PC y el teléfono: suenan igual en los dos.
+Package {
+    name: "aesy.sound"
+    caps: []
+}

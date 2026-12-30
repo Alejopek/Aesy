@@ -1,0 +1,50 @@
+namespace aesy.theme
+
+/// Un color por función, para reconocerlas de un vistazo. `Good`, `Low` y `Empty` son los estados de una batería.
+@derive(Copy, Eq, Show)
+pub enum Tone { Files, Text, Ring, Ping, Screen, Media, Notices, Good, Low, Empty }
+
+pub const TONES: [Tone; 10] = [.Files, .Text, .Ring, .Ping, .Screen, .Media, .Notices, .Good, .Low, .Empty]
+
+/// En grados de OKLCH. Los archivos llevan el tono de la paleta.
+priv fn Tone.hue(t: Tone, own: f64) -> f64 {
+    let degrees: f64 = match t {
+        .Files => return own, .Text => 245.0, .Ring => 78.0, .Ping => 200.0, .Screen => 300.0, .Media => 160.0
+        .Notices => 42.0, .Good => 150.0, .Low => 80.0, .Empty => 25.0
+    }
+    let hue = degrees / 360.0 * std.f64.TAU
+    // Se acercan un poco al de la paleta: distintos entre sí, pero de la misma familia.
+    let far = hue - own
+    while far > std.f64.PI { far -= std.f64.TAU }
+    while far < -std.f64.PI { far += std.f64.TAU }
+    if t is .Good | .Low | .Empty { return hue - far * 0.06 }
+    // Pero el que cae justo en el de la paleta se corre: si no, sería igual al de los archivos.
+    if std.f64.abs(far) < 0.55 { return own + (if far < 0.0 { -0.7 } else { 0.7 }) }
+    hue - far * 0.12
+}
+
+/// El color y la tinta que se lee encima. Se distingue de cualquier superficie de la paleta (WCAG AA, 3:1 para formas).
+pub fn Palette.tone(p: Palette, t: Tone) -> (u32, u32) {
+    let (light, chroma, own) = rgb_to_oklch(p.primary)
+    let over = [p.surface, p.surface_low, p.surface_high]
+    // Un tema gris sigue siendo sobrio, pero una batería baja tiene que verse roja igual.
+    let chroma = match t { .Good | .Low | .Empty => 0.13, _ => std.f64.clamp(chroma, 0.055, 0.14) }
+    let hue = t.hue(own)
+    let fill = ensure_contrast(if p.dark { std.f64.clamp(light, 0.72, 0.84) } else { std.f64.clamp(light, 0.42, 0.55) }, chroma, hue, over, 3.4, !p.dark)
+    (fill, pick_on(fill, hue, 0.03))
+}
+
+/// Todos juntos, en el orden de `TONES`: calcularlos cuesta, así que se guardan al cambiar de paleta.
+/// `card`: el fondo de lo que es de esa función.
+@derive(Copy, Eq, Show)
+pub struct Tones { pub fill: [u32; 10], pub ink: [u32; 10], pub card: [u32; 10] }
+
+pub fn Palette.tones(p: Palette) -> Tones {
+    let out = Tones { fill: [0; 10], ink: [0; 10], card: [0; 10] }
+    for i in 0u64..10 { let (fill, ink) = p.tone(TONES[i]); out.fill[i] = fill; out.ink[i] = ink; out.card[i] = blend(p.surface_high, fill, 0.07) }
+    out
+}
+
+pub fn Tone.at(t: Tone) -> u64 {
+    match t { .Files => 0, .Text => 1, .Ring => 2, .Ping => 3, .Screen => 4, .Media => 5, .Notices => 6, .Good => 7, .Low => 8, .Empty => 9 }
+}

@@ -39,3 +39,32 @@ test "EM-1: los dos confirman el código que ven, también el que pidió" {
         assert !Ask { code: "", theirs, confirmed: false }.open()
     }
 }
+
+test "el reproductor que se mira no cambia al pausar, y cambia si allá eligen otro o si otro empieza a sonar" {
+    let m = Model {}
+    let says = "{\"event\":\"packet\",\"id\":\"a\",\"packet\":{\"type\":\"kdeconnect.mpris\",\"body\":"
+    hear(mut m, "{\"event\":\"devices\",\"devices\":[{\"id\":\"a\",\"paired\":true,\"online\":true}]}")
+    let steps: Vec<(str, str)> = [
+        ("{\"playerList\":[\"Zen\",\"Aeri\",\"mpv\"]}", "Zen"),
+        ("{\"player\":\"Aeri\",\"isPlaying\":true}", "Aeri"),
+        // En pausa sigue siendo ese, aunque no sea el primero de la lista.
+        ("{\"player\":\"Aeri\",\"isPlaying\":false}", "Aeri"),
+        ("{\"playerList\":[\"Zen\",\"Aeri\",\"mpv\"]}", "Aeri"),
+        ("{\"player\":\"mpv\",\"isPlaying\":true}", "mpv"),
+        // Los dos suenan: no salta de uno a otro.
+        ("{\"player\":\"Zen\",\"isPlaying\":true}", "mpv"),
+        ("{\"playerList\":[\"Aeri\",\"Zen\",\"mpv\"]}", "Aeri"),
+        ("{\"playerList\":[\"Zen\",\"mpv\"]}", "Zen"),
+        ("{\"player\":\"mpv\",\"isPlaying\":false}", "Zen"),
+        ("{\"player\":\"Zen\",\"isPlaying\":false}", "Zen"),
+        ("{\"player\":\"mpv\",\"isPlaying\":true}", "mpv"),
+        // Se cerró el primero, no eligieron otro.
+        ("{\"playerList\":[\"Otro\",\"mpv\"]}", "mpv"),
+    ]
+    for (body, shown) in steps {
+        hear(mut m, "$says$body}}")
+        assert m.devices[0].current() is .Some(p) && p.name == shown
+    }
+    hear(mut m, "$says{\"playerList\":[]}}}")
+    assert m.devices[0].current() is .None
+}

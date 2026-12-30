@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Daemon de mentira para dibujar cada pantalla de la ventana. Uso: daemon.py SOCKET ESCENA [DESTINO]
 Anota en DESTINO lo que la ventana le pide."""
-import json, socket, sys
+import base64, hashlib, json, subprocess, socket, sys
 
 ALL = ["battery", "ping", "find", "text", "files", "clipboard", "notifications", "input", "media", "volume", "theme"]
 PHONE = {"id": "a" * 32, "name": "Redmi Note 13", "kind": "phone", "paired": True, "online": True, "impostor": False, "allowed": ALL}
@@ -37,6 +37,32 @@ MANY = [packet("notification", id=f"{app}{i}", appName=app, title=f"{app} {i}", 
 MEDIA = [packet("mpris", playerList=["Spotify"], supportAlbumArtPayload=False),
          packet("mpris", player="Spotify", title="La grasa de las capitales", artist="Serú Girán", album="", isPlaying=True, canPause=True, canPlay=True,
                 canGoNext=True, canGoPrevious=True, canSeek=True, pos=74000, length=272000, volume=60)]
+
+
+def picture(kind, *args):
+    """Una imagen inventada con ImageMagick, y su clave."""
+    data = subprocess.run(["magick", *args, "jpg:-"], capture_output=True, check=True).stdout
+    key = hashlib.sha256(data).digest()[:16].hex()
+    PICTURES[key] = {"event": "picture", "id": PHONE["id"], "of": kind, "key": key, "data": base64.b64encode(data).decode()}
+    return key
+
+
+PICTURES = {}
+
+
+def with_pictures():
+    cover = picture("player", "-size", "320x320", "gradient:#ff2d78-#2438ff", "-fill", "#ffe14d", "-draw", "circle 160,150 160,70", "-fill", "#0b1030", "-draw", "rectangle 0,220 320,320")
+    face = picture("notice", "-size", "128x128", "radial-gradient:#ffd9a0-#7a3b1d")
+    badge = picture("notice", "-size", "96x96", "xc:#1fae54", "-fill", "white", "-draw", "circle 48,48 48,24")
+    shot = picture("notice", "-size", "320x200", "gradient:#8fd3ff-#2f7d4a")
+    return [devices(PHONE, LAPTOP), BATTERY, packet("mpris", playerList=["Spotify", "Zen"]),
+            packet("mpris", player="Spotify", title="La grasa de las capitales", artist="Serú Girán", isPlaying=True, canPause=True, canPlay=True, canGoNext=True,
+                   canGoPrevious=True, canSeek=True, pos=74000, length=272000, volume=60, aesyArt=cover),
+            NOTICES[1],
+            packet("notification", id="w1", appName="WhatsApp", title="Lu", text="Mirá esto 🌄", time="1767060000000", isClearable=True, requestReplyId="r1",
+                   aesyBadge=badge, aesyPhoto=face, aesyPicture=shot)]
+
+
 SCENES = {
     "nadie": [devices()],
     "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, BATTERY, *NOTICES, *MEDIA],
@@ -49,12 +75,17 @@ SCENES = {
     "pedido": [devices(LAPTOP, {**NEAR, "asking": {"code": "7F3A91C2", "theirs": False, "confirmed": False, "left": 24}})],
     "sinred": [devices({**PHONE, "online": False}, LAPTOP)],
     "nuevo": [devices(NEAR)],
+    "cargando": [devices(PHONE), packet("battery", currentCharge=36, isCharging=True, thresholdEvent=0), *NOTICES],
+    "baja": [devices(PHONE), packet("battery", currentCharge=9, isCharging=False, thresholdEvent=1), *NOTICES],
+    "sonando": [devices(PHONE), BATTERY, {"event": "packet", "id": PHONE["id"], "packet": {"type": "aesy.ringing", "body": {"on": True}}}],
     "impostor": [devices({**PHONE, "online": False, "impostor": True})],
 }
 
 
 def main():
     path, scene = sys.argv[1], sys.argv[2]
+    if scene == "imagenes":
+        SCENES[scene] = with_pictures()
     log = open(sys.argv[3], "a") if len(sys.argv) > 3 else None
     server = socket.socket(socket.AF_UNIX)
     server.bind(path)
@@ -65,8 +96,11 @@ def main():
             if log:
                 print(line.strip(), file=log, flush=True)
             out = [{"ok": True}]
-            if json.loads(line)["do"] == "watch":
+            asked = json.loads(line)
+            if asked["do"] == "watch":
                 out += SCENES[scene]
+            if asked["do"] == "picture":
+                out.append(PICTURES[asked["key"]])
             client.sendall("".join(json.dumps(o, ensure_ascii=False) + "\n" for o in out).encode())
 
 

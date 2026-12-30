@@ -42,3 +42,22 @@ test "una paleta viaja entera a otro equipo" {
     assert Palette.from_colours(true, p.colours()) == .Some(p)
     assert Palette.from_colours(true, [1u32, 2]) is .None
 }
+
+test "cada función tiene su color, se ve sobre las tarjetas y su tinta se lee (WCAG AA)" {
+    for s in schemes() {
+        let p = s.palette.layered()
+        let all = p.tones()
+        for t in TONES {
+            let (fill, ink) = p.tone(t)
+            assert all.fill[t.at()] == fill && all.ink[t.at()] == ink
+            let card = all.card[t.at()]
+            for bg in [p.surface, p.surface_low, p.surface_high, card] { assert contrast(fill, bg) >= 3.0 }
+            for text in [p.on_surface, p.on_surface_variant, p.error] { assert contrast(text, card) >= 4.5 }
+            assert contrast(ink, fill) >= 4.5
+        }
+        let (good, _) = p.tone(.Good)
+        let (empty, _) = p.tone(.Empty)
+        for i in 1u64..7 { assert apart(all.fill[0], all.fill[i]) > 18 }
+        assert apart(good, empty) > 60
+    }
+}

@@ -64,7 +64,26 @@ pub struct Notice {
     pub reply_id: Option<str> = .None
     pub actions: Vec<str> = []
     pub icon: Option<Payload> = .None
+    /// Propios de Aesy (`PICTURES`): el ícono de la app, la cara de quien escribe y la imagen que manda.
+    /// Vacío es que no hay.
+    pub badge: str = ""
+    pub photo: str = ""
+    pub picture: str = ""
 }
+
+/// Quien la anuncia entiende `Picture`, y los campos que llevan una clave de imagen.
+pub const PICTURES: str = "aesy.picture"
+/// LI-1: en base64. Alcanza para una miniatura de 320 puntos y entra holgada en un paquete.
+pub const MAX_PICTURE: u64 = 131072
+
+/// De qué función es una imagen: el permiso es el de esa función.
+@derive(Copy, Eq, Show)
+pub enum PictureOf { Notice, Player }
+
+/// La clave son los primeros 16 bytes del SHA-256 de la imagen, en hexadecimal. Quien la recibe lo comprueba:
+/// así una imagen viaja una sola vez y nadie puede cambiar la de otro aviso.
+@derive(Eq, Show)
+pub struct Picture { pub of: PictureOf, pub key: str, pub data: str }
 
 @derive(Copy, Eq, Show)
 pub enum Click { Left, Double, Middle, Right, Hold, Release }
@@ -110,6 +129,8 @@ pub struct Player {
     pub volume: Option<u64> = .None
     pub shuffle: Option<bool> = .None
     pub repeat: Option<Repeat> = .None
+    /// La clave de la carátula (`PICTURES`). Vacía es que no tiene.
+    pub art: Option<str> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -158,6 +179,10 @@ pub enum Message {
     Ping { text: str }
     Battery(Battery)
     Find
+    /// Propio de Aesy: hacerlo sonar o callarlo. `Find` no se puede deshacer.
+    Ring(bool)
+    /// Cuenta si está sonando, así el botón del otro lado dice la verdad.
+    Ringing(bool)
     Text(str)
     Link(str)
     File(File)
@@ -183,11 +208,15 @@ pub enum Message {
     SinksAsk
     SinkSet(SinkChange)
     Theme(Theme)
+    PictureAsk { of: PictureOf, key: str }
+    Picture(Picture)
 }
 
 priv const MAX_ID: u64 = 1024
 priv const MAX_LINE: u64 = 512
 priv const MAX_ITEMS: u64 = 64
+
+pub fn PictureOf.feature(of: PictureOf) -> Feature { match of { .Notice => .Notifications, .Player => .Media } }
 
 pub fn Message.kind(m: Message) -> str {
     match m {
@@ -209,6 +238,10 @@ pub fn Message.kind(m: Message) -> str {
         .Sinks(_) | .Sink(_) => "kdeconnect.systemvolume",
         .SinksAsk | .SinkSet(_) => "kdeconnect.systemvolume.request",
         .Theme(_) => "aesy.theme",
+        .Ring(_) => "aesy.ring",
+        .Ringing(_) => "aesy.ringing",
+        .PictureAsk { .. } => "aesy.picture.request",
+        .Picture(_) => PICTURES,
     }
 }
 
@@ -216,7 +249,7 @@ pub fn Message.feature(m: Message) -> Feature {
     match m {
         .Ping(_) => .Ping,
         .Battery(_) => .Battery,
-        .Find => .Find,
+        .Find | .Ring(_) | .Ringing(_) => .Find,
         .Text(_) | .Link(_) => .Text,
         .File(_) | .Batch { .. } => .Files,
         .Clipboard { .. } => .Clipboard,
@@ -225,5 +258,7 @@ pub fn Message.feature(m: Message) -> Feature {
         .Players(_) | .Player(_) | .PlayersAsk | .PlayerAsk(_) | .PlayerDo { .. } => .Media,
         .Sinks(_) | .Sink(_) | .SinksAsk | .SinkSet(_) => .Volume,
         .Theme(_) => .Theme,
+        .PictureAsk { of, .. } => of.feature(),
+        .Picture(p) => p.of.feature(),
     }
 }

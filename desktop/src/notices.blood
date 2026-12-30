@@ -1,0 +1,155 @@
+namespace aesy.desktop
+
+// Los avisos del otro equipo: uno por app con lo último, y se abren de a una. Cien avisos no empujan el resto fuera de la
+// vista.
+
+priv const APPS: u64 = 4
+/// Cuánto hay que mantener apretado para descartar todas.
+const HOLD: u64 = 850000000
+
+fn notices(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
+    let dye = k.dye(.Notices)
+    let apps = apps_of(d.notices)
+    let loose: u64 = 0
+    for n in d.notices { if n.clearable { loose += 1 } }
+    let tight = w < 460.0
+    pool(mut v, "notices", .Bell, if tight { s.t("Avisos · ${d.notices.len()}", "Notices · ${d.notices.len()}") } else { s.t("Notificaciones · ${d.notices.len()}", "Notifications · ${d.notices.len()}") }, .Notices, k, 14.0, { v =>
+        if loose > 1 { sweep(s, d, k, mut v) }
+        round(mut v, "fold", if s.folded { .Down } else { .Up }, if s.folded { s.t("Mostrar los avisos", "Show notifications") } else { s.t("Plegar los avisos", "Fold notifications") }, 36.0, k.quiet(), .Fold)
+        v.describe(if s.folded { 0u8 } else { ui.EXPANDED }, "")
+    }) { v =>
+        if s.folded { summary(s, d, apps, k, dye, w, mut v); return }
+        // Si sobra una sola, el botón para verla ocuparía lo mismo que ella.
+        let many = apps.len() > APPS + 1
+        for i in 0..apps.len() {
+            let open = s.app == .Some(apps[i].clone())
+            if many && !s.all_apps && i >= APPS && !open { continue }
+            app_group(s, d, apps[i], open, k, dye, mut v)
+        }
+        if many { pill(mut v, "apps", .Some(if s.all_apps { .Up } else { .Down }), if s.all_apps { s.t("Ver menos", "Show less") } else { s.t("Ver las ${apps.len()} apps", "Show all ${apps.len()} apps") }, k.inside(dye), .Apps) }
+    }
+}
+
+/// Plegadas: quiénes avisaron, en un renglón.
+priv fn summary(s: State, d: aesy.model.Device, apps: Vec<str>, k: Look, dye: Dye, w: f32, mut v: ui.View<Msg>) {
+    let b = ui.Box { w: .Fill, h: .Fixed(44.0), gap: 8.0, align: .Center }
+    tap(mut v, "all", s.t("Mostrar los avisos", "Show notifications"), Skin { radius: 14.0, ..k.skin(dye.card, k.ink) }, b, .Fold) { v, _ =>
+        let room = ((w - 150.0) / 40.0).to_u64()
+        for i in 0..std.num.min(apps.len(), std.num.min(room, 8)) { app_badge(s, d, apps[i], 32.0, k, mut v) }
+        v.space()
+        write(mut v, "n", s.t("${apps.len()} apps", "${apps.len()} apps"), 12.5, PLAIN, k.soft)
+    }
+}
+
+/// Se mantiene apretado y se va llenando: un clic errado no borra los avisos del teléfono.
+priv fn sweep(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
+    let held: f32 = if s.hold is .Some(hold) { ui.clamp01((s.now - hold.at).to_f32() / HOLD.to_f32()) } else { 0.0 }
+    let fill = v.spring("fill", held, motion.LEAD)
+    let label = if s.armed { s.t("Enter otra vez", "Enter again") } else { s.t("Descartar todas", "Dismiss all") }
+    wet_pill(mut v, "all", .None, label, Skin { wet: ui.Color.mix_srgb(k.high, k.error, 0.36), ..k.skin(k.high, if held > 0.0 || s.armed { k.ink } else { k.soft }) }, std.num.max<f32>(fill, 0.0), .Some(d.id.clone()), .Hint)
+}
+
+/// Un color fijo por app, para la que no manda su ícono.
+priv fn app_tone(app: str) -> aesy.theme.Tone {
+    let sum: u64 = 7
+    for i in 0..app.len() { sum = (sum * 31 + app.byte(i).to_u64()) % 9973 }
+    aesy.theme.TONES[sum % 7]
+}
+
+/// El ícono de la app. Si no llegó, su inicial.
+priv fn app_badge(s: State, d: aesy.model.Device, app: str, size: f32, k: Look, mut v: ui.View<Msg>) {
+    let key = ""
+    for n in d.notices { if n.app == app && !n.badge.is_empty() { key = n.badge.clone(); break } }
+    v.stack("i$app", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { v =>
+        if s.picture(key) is .Some(art) { portrait(mut v, "p", art.small, size, size * 0.3); return }
+        let dye = k.dye(app_tone(app))
+        v.canvas_static("c", ui.Size { w: size, h: size }) { mut c => let mid = size * 0.5; paint_cookie(mut c, ui.canvas.Pt.new(mid, mid), mid - 0.5, 8.0, 0.05, 0.0, dye.fill, dye.fill) }
+        v.decorative()
+        v.row("l", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { v =>
+            let end = std.num.min(app.len(), 1)
+            while end < app.len() && app.floor_char_boundary(end) != end { end += 1 }
+            write(mut v, "t", app[..end].upper(), size * 0.44, STRONG, dye.ink)
+            v.decorative()
+        }
+    }
+}
+
+priv fn app_group(s: State, d: aesy.model.Device, app: str, open: bool, k: Look, dye: Dye, mut v: ui.View<Msg>) {
+    let count: u64 = 0
+    let loose = false
+    let last = ""
+    for n in d.notices {
+        if n.app != app { continue }
+        if count == 0 { last = (if n.title.is_empty() { n.text } else if n.text.is_empty() { n.title } else { "${n.title}: ${n.text}" }).replace("\n", " ") }
+        count += 1
+        loose = loose || n.clearable
+    }
+    let name = if count > 1 { "$app · $count" } else { app.clone() }
+    let wet = v.spring("open$app", if open { 1.0 } else { 0.0 }, HONEY)
+    let bg = k.inside(dye).bg
+    let st = v.style(ui.Style { bg: .Some(bg), radius: 18.0 + 5.0 * wet, clip_children: true, animate: true, fade_enter: true, fade_exit: true, enter_dy: 16.0, transition: .Curve(HONEY.enter) })
+    v.col("g$app", ui.Box { style: st, w: .Fill }) { v =>
+        v.row("top", ui.Box { gap: 2.0, align: .Center, pad: ui.Insets { right: 8.0 } }) { v =>
+            let b = ui.Box { w: .Fill, h: .Fixed(56.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
+            tap(mut v, "open", "$name. $last", Skin { radius: 16.0, ..k.skin(bg, k.ink) }, b, .App(app.clone())) { v, near =>
+                app_badge(s, d, app, 34.0 + 1.5 * near, k, mut v)
+                v.col("c", ui.Box { w: .Fill, gap: 1.0 }) { v =>
+                    write(mut v, "a", name, if open { 13.5 } else { 12.0 }, if open { MEDIUM } else { PLAIN }, if open { k.ink } else { k.soft })
+                    if !open { v.text_box("t", last, .Fill, .Fixed(18.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(13.5, MEDIUM), fade_enter: true })) }
+                }
+                // Un solo trazo que se cruza o se acuesta: más y menos son la misma forma.
+                v.canvas("d", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ => paint_fold(mut c, 16.0, wet, near, k.soft) }
+            }
+            if open { v.describe(ui.EXPANDED, "") }
+            if loose { round(mut v, "x", .Close, s.t("Descartar lo de $app", "Dismiss everything from $app"), 34.0, k.bare(), .Sweep { id: d.id.clone(), app: .Some(app.clone()) }) }
+        }
+        if !open { return }
+        for n in d.notices { if n.app == app { notice(s, d, n, k, dye, mut v) } }
+        v.spacer("low", .Fill, .Fixed(6.0))
+    }
+}
+
+/// De más a menos: el trazo parado gira hasta acostarse sobre el otro.
+priv fn paint_fold(mut c: ui.canvas.Ctx, size: f32, open: f32, near: f32, ink: ui.Color) {
+    let (mid, r) = (size * 0.5, size * 0.34 * (1.0 + 0.15 * near))
+    let a = 1.571 * open
+    let (x, y) = (r * std.f32.sin(a), r * std.f32.cos(a))
+    c.line(ui.canvas.Pt.new(mid - r, mid), ui.canvas.Pt.new(mid + r, mid), stroke(2.0, ink))
+    c.line(ui.canvas.Pt.new(mid - x, mid - y), ui.canvas.Pt.new(mid + x, mid + y), stroke(2.0, ink))
+}
+
+priv fn notice(s: State, d: aesy.model.Device, n: aesy.core.Notice, k: Look, dye: Dye, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: -18.0, transition: .Curve(HONEY.enter), pad: ui.Insets { left: 14.0, right: 8.0, top: 6.0, bottom: 8.0 } })
+    v.col("n${n.id}", ui.Box { style: st, w: .Fill, gap: 8.0 }) { v =>
+        v.row("r", ui.Box { gap: 12.0 }) { v =>
+            if s.picture(n.photo) is .Some(face) { portrait(mut v, "face", face.small, 36.0, 18.0) }
+            v.col("c", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                write(mut v, "t", if n.title.is_empty() { n.text } else { n.title }, 14.0, MEDIUM, k.ink)
+                if !n.title.is_empty() && !n.text.is_empty() { write(mut v, "x", n.text, 13.0, PLAIN, k.ink) }
+            }
+            if n.clearable { round(mut v, "x", .Close, s.t("Descartar", "Dismiss"), 34.0, k.bare(), .Send { id: d.id.clone(), message: .NoticeDismiss(n.id.clone()) }) }
+        }
+        if s.picture(n.picture) is .Some(shot) { shot_of(mut v, shot) }
+        if s.typing is .Reply { notice, .. } && notice == n.id {
+            v.row("reply", ui.Box { gap: 10.0, align: .Center }) { v =>
+                input(mut v, "text", s.t("Responder", "Reply"), s.draft, k, .Submit)
+                pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
+            }
+        } else if n.reply_id is .Some(_) || !n.actions.is_empty() {
+            v.row("acts", ui.Box { gap: 8.0 }) { v =>
+                if n.reply_id is .Some(to) { pill(mut v, "reply", .Some(.Reply), s.t("Responder", "Reply"), k.skin(dye.fill, dye.ink), .Type(.Reply { device: d.id.clone(), notice: n.id.clone(), to: to.clone() })) }
+                for name in n.actions { pill(mut v, "a$name", .None, name, k.quiet(), .Send { id: d.id.clone(), message: .NoticeAct { id: n.id.clone(), action: name.clone() } }) }
+            }
+        }
+    }
+}
+
+/// Entera y de buen tamaño: es lo que mandaron.
+priv fn shot_of(mut v: ui.View<Msg>, a: Art) {
+    let h = std.num.min<f32>(190.0, 280.0 / a.ratio)
+    v.stack("shot", ui.Box { style: v.style(ui.Style { radius: 16.0, clip_children: true, fade_enter: true }), w: .Fixed(h * a.ratio), h: .Fixed(h) }) { v => v.image("p", ui.Size { w: h * a.ratio, h }, a.whole); v.decorative() }
+}
+
+priv fn portrait(mut v: ui.View<Msg>, key: str, image: ui.ImageId, size: f32, radius: f32) {
+    v.stack(key, ui.Box { style: v.style(ui.Style { radius, clip_children: true, fade_enter: true }), w: .Fixed(size), h: .Fixed(size) }) { v => v.image("p", ui.Size { w: size, h: size }, image); v.decorative() }
+}

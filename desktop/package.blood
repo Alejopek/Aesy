@@ -8,7 +8,9 @@ Package {
         Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }
         Dep { name: "aesy.dbus", source: .Path { path: "../linux/dbus" }, caps: [] }
         Dep { name: "aesy.drop", source: .Path { path: "../native/drop" }, caps: [], allow_ffi: true }
+        Dep { name: "aesy.glass", source: .Path { path: "../native/glass" }, caps: [], allow_ffi: true }
         Dep { name: "aesy.model", source: .Path { path: "../model" }, caps: [] }
+        Dep { name: "aesy.sound", source: .Path { path: "../sound" }, caps: [] }
         Dep { name: "aesy.theme", source: .Path { path: "../theme" }, caps: [] }
         Dep { name: "image", source: .Blood }
         Dep { name: "motion", source: .Blood }

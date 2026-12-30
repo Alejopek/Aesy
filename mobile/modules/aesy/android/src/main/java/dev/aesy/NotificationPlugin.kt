@@ -8,19 +8,30 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 class NotificationPlugin(private val context: Context) : FeaturePlugin {
     private val listener get() = AesyNotificationListener.active
     private val policy = NotificationPolicy(context.packageName, PreferencesStore(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)))
     private val active = ConcurrentHashMap<String, StatusBarNotification>()
+    private val main = Handler(Looper.getMainLooper())
+    private val pictureWorker = ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(NotificationPolicy.MAX_NOTIFICATIONS), { r -> Thread(r, "aesy-notice-picture").apply { isDaemon = true } }, ThreadPoolExecutor.DiscardPolicy())
+    private val imageKeys = ConcurrentHashMap<String, Map<String, String>>()
+    private val processedPostTimes = ConcurrentHashMap<String, Long>()
+    private val appBadgeKeys = ConcurrentHashMap<String, String>()
 
     fun posted(sbn: StatusBarNotification) {
         val n = sbn.notification
@@ -57,16 +68,22 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
                     actions = actions.filter(::plain).mapNotNull { it.title?.toString() },
                     canReply = actions.any { action -> action.remoteInputs?.any { it.allowFreeFormInput } == true },
                     conversation = conversation(n, title),
+                    badgeKey = imageKeys[sbn.key]?.get("badge"),
+                    photoKey = imageKeys[sbn.key]?.get("photo"),
+                    pictureKey = imageKeys[sbn.key]?.get("picture"),
                 ),
             ).also { active[sbn.key] = sbn }
         }
         sendCancellations(result.cancellations)
         pruneActive()
         result.payload?.let(::broadcast)
+        schedulePictures(sbn)
     }
 
     fun removed(sbn: StatusBarNotification) {
         active.remove(sbn.key)
+        imageKeys.remove(sbn.key)
+        processedPostTimes.remove(sbn.key)
         sendCancellations(policy.removed(sbn.key))
     }
 
@@ -98,6 +115,7 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
     override fun onDeviceConnected(deviceId: String, send: (String, JsonObj) -> Unit) = policy.connected(deviceId)
 
     override fun stop() {
+        pictureWorker.shutdownNow()
         active.clear()
     }
 
@@ -112,14 +130,14 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
     }
 
     private fun broadcast(payload: NotificationPayload) {
-        for ((deviceId, _) in AesyService.active?.onlinePairedDevices().orEmpty()) {
-            val sent = AesyService.active?.sendPacket(deviceId, payload.toPacket()) ?: continue
-            if (sent) policy.markSent(deviceId, payload.key)
-        }
+        for ((deviceId, _) in AesyService.active?.onlinePairedDevices().orEmpty()) sendNotice(deviceId, payload)
     }
 
     private fun sendNotice(deviceId: String, payload: NotificationPayload) {
-        if (AesyService.active?.sendPacket(deviceId, payload.toPacket()) == true) policy.markSent(deviceId, payload.key)
+        val service = AesyService.active ?: return
+        // Antes de mandarla: la respuesta con el pedido puede llegar enseguida.
+        for (key in listOfNotNull(payload.badgeKey, payload.photoKey, payload.pictureKey)) service.markPictureSent(deviceId, "notice", key)
+        if (service.sendPacket(deviceId, payload.toPacket())) policy.markSent(deviceId, payload.key)
     }
 
     private fun sendCancellations(cancellations: Map<String, Set<String>>) {
@@ -129,9 +147,113 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
         }
     }
 
+    private fun schedulePictures(sbn: StatusBarNotification) {
+        // De lo que no se manda tampoco se guarda la imagen.
+        if (!active.containsKey(sbn.key) || processedPostTimes.put(sbn.key, sbn.postTime) == sbn.postTime) return
+        imageKeys.remove(sbn.key)
+        pictureWorker.execute {
+            val keys = LinkedHashMap<String, String>()
+            appBadgeKeys[badgeCacheKey(sbn.packageName)]?.takeIf { AesyService.active?.hasOwnPicture(it) == true }?.let { keys["badge"] = it }
+            if ("badge" !in keys) encodeBadge(sbn)?.let { encoded ->
+                val kept = AesyService.active?.storePicture("notice", encoded.key, encoded.bytes, imageKeys.values.flatMap { it.values }.toSet() + encoded.key) == true
+                if (kept) {
+                    keys["badge"] = encoded.key
+                    appBadgeKeys[badgeCacheKey(sbn.packageName)] = encoded.key
+                    while (appBadgeKeys.size > MAX_OWN_IMAGES) appBadgeKeys.keys.firstOrNull()?.let(appBadgeKeys::remove) ?: break
+                }
+            }
+
+            val notification = sbn.notification
+            val (lastPersonIcon, lastImageUri, lastMime) = lastMessage(notification)
+            val photo = lastPersonIcon?.let(::loadIcon) ?: notification.getLargeIcon()?.let(::loadIcon)
+            photo?.let { PictureCodec.encode(it, MAX_PHOTO_SIDE) }?.let { encoded ->
+                if (AesyService.active?.storePicture("notice", encoded.key, encoded.bytes, imageKeys.values.flatMap { it.values }.toSet() + encoded.key) == true) keys["photo"] = encoded.key
+            }
+
+            val direct = pictureBitmap(notification) ?: pictureIcon(notification)?.let { loadIcon(it, MAX_PICTURE_SIDE) }
+            val image = direct ?: if (lastMime?.startsWith("image/") == true) {
+                lastImageUri?.let { PictureCodec.readContentBitmap(context.contentResolver, it, MAX_PICTURE_SIDE) }
+            } else null
+            image?.let { PictureCodec.encode(it, MAX_PICTURE_SIDE) }?.let { encoded ->
+                if (AesyService.active?.storePicture("notice", encoded.key, encoded.bytes, imageKeys.values.flatMap { it.values }.toSet() + encoded.key) == true) keys["picture"] = encoded.key
+            }
+            main.post {
+                val current = active[sbn.key]
+                if (current?.postTime != sbn.postTime) return@post
+                if (keys.isNotEmpty()) {
+                    imageKeys[sbn.key] = keys
+                    posted(sbn)
+                }
+            }
+        }
+    }
+
+    private fun encodeBadge(sbn: StatusBarNotification): EncodedPicture? {
+        val drawable = try {
+            context.packageManager.getApplicationIcon(sbn.packageName)
+        } catch (_: Exception) {
+            val builder = builderApplicationInfo(sbn.notification)
+            val fromBuilder = builder?.let { try { context.packageManager.getApplicationIcon(it) } catch (_: Exception) { null } }
+            fromBuilder ?: sbn.notification.smallIcon?.let(::loadDrawable)?.apply {
+                if (sbn.notification.color != 0) setTint(sbn.notification.color)
+            }
+        } ?: return null
+        val bitmap = PictureCodec.drawable(drawable, MAX_BADGE_SIDE)
+        val encoded = bitmap?.let { PictureCodec.encode(it, MAX_BADGE_SIDE) }
+        bitmap?.recycle()
+        return encoded
+    }
+
+    private fun loadIcon(icon: Icon, maxSide: Int = MAX_PHOTO_SIDE): Bitmap? = try {
+        icon.loadDrawable(context)?.let { PictureCodec.drawable(it, maxSide) }
+    } catch (_: Exception) { null }
+
+    private fun loadDrawable(icon: Icon): android.graphics.drawable.Drawable? = try { icon.loadDrawable(context) } catch (_: Exception) { null }
+
+    private fun pictureBitmap(notification: Notification): Bitmap? = try {
+        if (android.os.Build.VERSION.SDK_INT >= 33) notification.extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap::class.java)
+        else {
+            @Suppress("DEPRECATION")
+            notification.extras.getParcelable(Notification.EXTRA_PICTURE)
+        }
+    } catch (_: Exception) { null }
+
+    private fun pictureIcon(notification: Notification): Icon? = try {
+        if (android.os.Build.VERSION.SDK_INT >= 33) notification.extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon::class.java)
+        else {
+            @Suppress("DEPRECATION")
+            notification.extras.getParcelable(Notification.EXTRA_PICTURE_ICON)
+        }
+    } catch (_: Exception) { null }
+
+    private fun builderApplicationInfo(notification: Notification): android.content.pm.ApplicationInfo? = try {
+        if (android.os.Build.VERSION.SDK_INT >= 33) notification.extras.getParcelable(EXTRA_BUILDER_APPLICATION_INFO, android.content.pm.ApplicationInfo::class.java)
+        else {
+            @Suppress("DEPRECATION")
+            notification.extras.getParcelable(EXTRA_BUILDER_APPLICATION_INFO)
+        }
+    } catch (_: Exception) { null }
+
+    private fun lastMessage(notification: Notification): Triple<Icon?, android.net.Uri?, String?> {
+        if (android.os.Build.VERSION.SDK_INT < 24) return Triple(null, null, null)
+        val bundles = notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return Triple(null, null, null)
+        val last = Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles).lastOrNull() ?: return Triple(null, null, null)
+        return Triple(last.senderPerson?.icon, last.dataUri, last.dataMimeType)
+    }
+
+    private fun badgeCacheKey(packageName: String): String {
+        val version = try {
+            val info = context.packageManager.getPackageInfo(packageName, 0)
+            if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        } catch (_: Exception) { 0L }
+        return "$packageName:$version"
+    }
+
     private fun pruneActive() {
         val kept = policy.current().mapTo(HashSet()) { it.key }
         active.keys.removeIf { it !in kept }
+        imageKeys.keys.removeIf { it !in kept }
+        processedPostTimes.keys.removeIf { it !in kept }
     }
 
     /**
@@ -175,6 +297,9 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
             .put("isClearable", clearable)
             .put("silent", silent)
             .put("actions", JsonArray(actions.map { JsonStr(it) }.toMutableList()))
+        badgeKey?.let { body.put("aesyBadge", it) }
+        photoKey?.let { body.put("aesyPhoto", it) }
+        pictureKey?.let { body.put("aesyPicture", it) }
         replyId?.let { body.put("requestReplyId", it) }
         return JsonObj().put("type", "kdeconnect.notification").put("body", body)
     }
@@ -204,6 +329,11 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
     companion object {
         private const val PREFS_NAME = "aesy_notification_filter"
         private const val KEY_APPS = "apps"
+        private const val MAX_BADGE_SIDE = 96
+        private const val MAX_PHOTO_SIDE = 128
+        private const val MAX_PICTURE_SIDE = 320
+        private const val MAX_OWN_IMAGES = 128
+        private const val EXTRA_BUILDER_APPLICATION_INFO = "android.appInfo"
     }
 }
 

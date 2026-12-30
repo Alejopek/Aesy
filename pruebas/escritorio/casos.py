@@ -1,5 +1,5 @@
 """Los casos de pruebas/escritorio.sh. Los servicios arrancan después que el daemon, que tiene que encontrarlos solo."""
-import json, os, re, socket, statistics, subprocess, sys, threading, time
+import base64, glob, hashlib, json, os, re, socket, struct, statistics, subprocess, sys, threading, time
 
 tmp = sys.argv[1]
 fallas = 0
@@ -69,7 +69,7 @@ class Daemon:
         return json.loads(self.lee.readline())
 
     def manda(self, tipo, **cuerpo):
-        r = self.pedir("send", packet={"type": f"kdeconnect.{tipo}", "body": cuerpo})
+        r = self.pedir("send", packet={"type": tipo if tipo.startswith("aesy.") else f"kdeconnect.{tipo}", "body": cuerpo})
         if not r["ok"]:
             print(f"      (no salió {tipo}: {r})")
         return r["ok"]
@@ -78,7 +78,7 @@ class Daemon:
         """Espera un paquete recibido con al menos esos campos."""
         def cumple(linea):
             e = json.loads(linea)
-            if e.get("event") != "packet" or e["packet"]["type"] != f"kdeconnect.{tipo}":
+            if e.get("event") != "packet" or e["packet"]["type"] not in (tipo, f"kdeconnect.{tipo}"):
                 return False
             return all(e["packet"]["body"].get(k) == v for k, v in cuerpo.items())
         return self.cinta.espera(cumple, desde, plazo)
@@ -135,6 +135,7 @@ while not os.path.exists(f"{tmp}/a/bus"):
     time.sleep(0.02)
 os.makedirs(f"{tmp}/a/pulse", exist_ok=True)
 
+subprocess.run(["magick", "-size", "900x450", "plasma:red-blue", f"{tmp}/caratula.jpg"], check=True)
 pc, tel = Daemon("a"), Daemon("b")
 comp, comp_tel, bus, sonido = [Servicio(n) for n in ("compositor", "compositor del teléfono", "bus", "sonido")]
 raton = "mousepad.request"
@@ -287,6 +288,47 @@ prueba("qué suena", tel.paquete("mpris", desde, title="Fake Track", isPlaying=T
 desde = tel.cinta.marca()
 tel.manda("mpris.request", player="Fake Player", action="Pause")
 prueba("pausar, y se entera el teléfono", bus.cinta.espera("mpris_pause") is not None and tel.paquete("mpris", desde, isPlaying=False) is not None)
+
+# Imágenes: la clave va con lo que suena, y la imagen solo si se la piden.
+def clave(datos):
+    return hashlib.sha256(datos).digest()[:16].hex()
+
+
+hallada = tel.cinta.espera(lambda l: '"aesyArt":"' in l and '"aesyArt":""' not in l)
+arte = hallada and json.loads(hallada[1])["packet"]["body"]["aesyArt"]
+prueba("el teléfono recibe la clave de la carátula", bool(arte), vital=True)
+tel.pedir("picture", of="player", key="0" * 32)
+tel.pedir("picture", of="notice", key=arte)
+prueba("no se piden claves que el otro no nombró", tel.evento(event="picture", plazo=0.4) is None)
+tel.pedir("picture", of="player", key=arte)
+llego = tel.evento(event="picture", key=arte)
+datos = base64.b64decode(json.loads(llego[1])["data"]) if llego else b""
+prueba("la carátula llega y es la de esa clave", clave(datos) == arte)
+medidas = subprocess.run(["magick", "identify", "-format", "%m %wx%h", "-"], input=datos, capture_output=True, text=False).stdout.decode()
+prueba("achicada y entera", medidas == "JPEG 320x160", medidas)
+prueba("la segunda vez no viaja", tel.pedir("picture", of="player", key=arte).get("key") == arte)
+
+# El elegido en Caelestia pasa al frente aunque no sea el primero.
+shell = socket.socket(socket.AF_UNIX)
+os.makedirs(f"{tmp}/a/quickshell/by-id/muerto")
+os.makedirs(f"{tmp}/a/quickshell/by-id/vivo")
+shell.bind(f"{tmp}/a/quickshell/by-id/vivo/ipc.sock")
+shell.listen(4)
+
+
+def caelestia():
+    nombre = "org.mpris.MediaPlayer2.otro".encode("utf-16-be")
+    while True:
+        s, _ = shell.accept()
+        s.recv(4096)
+        s.sendall(b"\x05\x00" + struct.pack(">I", len(nombre)) + nombre)
+        s.close()
+
+
+threading.Thread(target=caelestia, daemon=True).start()
+desde = tel.cinta.marca()
+bus.orden("otro")
+prueba("el reproductor elegido en Caelestia va primero", tel.paquete("mpris", desde, 8, playerList=["Fake Player (2)", "Fake Player"]) is not None)
 tel.manda("systemvolume.request", requestSinks=True)
 prueba("lista de salidas", tel.cinta.espera(lambda l: '"sinkList"' in l and "speakers" in l, desde) is not None)
 tel.manda("systemvolume.request", name="speakers", volume=50000)
@@ -296,10 +338,17 @@ sonido.orden("setvol speakers 44000")
 prueba("el volumen cambiado en la PC llega solo", tel.paquete("systemvolume", desde, name="speakers", volume=44000) is not None)
 
 # Encontrar la PC.
+desde, desde_t = sonido.cinta.marca(), tel.cinta.marca()
 tel.manda("findmyphone.request")
-prueba("encontrar la PC suena", sonido.cinta.espera("play ") is not None)
+prueba("encontrar la PC suena", sonido.cinta.espera("play ", desde) is not None)
+prueba("y el teléfono sabe que está sonando", tel.paquete("aesy.ringing", desde_t, on=True) is not None)
 bus.orden(f"act {nota('busca esta PC')} stop")
-prueba("se detiene desde la notificación", sonido.cinta.espera("hush ") is not None)
+prueba("se detiene desde la notificación", sonido.cinta.espera("hush ", desde) is not None and tel.paquete("aesy.ringing", desde_t, on=False) is not None)
+desde, desde_t = sonido.cinta.marca(), tel.cinta.marca()
+tel.manda("aesy.ring", on=True)
+sono = sonido.cinta.espera("play ", desde)
+tel.manda("aesy.ring", on=False)
+prueba("el mismo botón la prende y la apaga", sono is not None and sonido.cinta.espera("hush ", desde) is not None and tel.paquete("aesy.ringing", desde_t, on=False) is not None)
 
 # Notificaciones.
 tel.manda("ping", message="hola <b>vos</b>")
@@ -324,6 +373,21 @@ bus.orden(f"close {numero}")
 prueba("su acción vuelve al teléfono", tel.paquete("notification.action", desde, key="n1", action="Marcar leído") is not None)
 prueba("la respuesta también", tel.paquete("notification.reply", desde, requestReplyId="r1", message="voy") is not None)
 prueba("cerrarlo lo descarta en el teléfono", tel.paquete("notification.request", desde, cancel="n1") is not None)
+cara = subprocess.run(["magick", "-size", "120x90", "plasma:", "jpg:-"], capture_output=True).stdout
+falsa, desde_p = clave(b"otra cosa"), pc.cinta.marca()
+tel.manda("aesy.picture", of="notice", key=clave(cara), data=base64.b64encode(cara).decode())
+prueba("una imagen que nadie pidió se tira", pc.evento(desde_p, 0.3, event="picture") is None)
+for ident, llave in (("f1", clave(cara)), ("f2", falsa)):
+    tel.manda("notification", id=ident, appName="Mensajes", title=f"Con cara {ident}", text="x", aesyPhoto=llave)
+    nota(f"Con cara {ident}")
+    tel.manda("aesy.picture", of="notice", key=llave, data=base64.b64encode(cara).decode())
+    if ident == "f1":
+        prueba("la cara de un aviso se pide sola y la notificación se actualiza", bus.cinta.espera(lambda l: "Con cara f1" in l and "[imagen 24300]" in l) is not None)
+prueba("LI-1: una imagen que no es la de su clave se tira", pc.evento(desde_p, 0.4, event="picture", key=falsa) is None)
+otra_cara = subprocess.run(["magick", "-size", "100x100", "plasma:red-blue", "jpg:-"], capture_output=True).stdout
+tel.manda("notification", id="f2", appName="Mensajes", title="Con cara f2", text="x", silent=True, aesyPhoto=clave(otra_cara))
+tel.manda("aesy.picture", of="notice", key=clave(otra_cara), data=base64.b64encode(otra_cara).decode())
+prueba("una cara que llega después actualiza el cartel que está a la vista", bus.cinta.espera(lambda l: "Con cara f2" in l and "[imagen 27648]" in l) is not None)
 tel.manda("notification", id="n2", appName="Sistema", title="Callado", text="x", silent=True)
 prueba("uno silencioso no salta", nota("Callado", plazo=0.4) is None)
 tel.manda("notification", id="n3", appName="Mensajes", title="Beto", text="x")

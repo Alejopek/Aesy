@@ -1,0 +1,141 @@
+namespace aesy.desktop
+
+// Lo que suena en el otro equipo.
+
+fn State.position(s: State, d: aesy.model.Device, p: aesy.core.Player) -> u64 {
+    let at = p.position ?? return 0
+    let now = if p.playing == .Some(true) && s.now > d.heard { at + (s.now - d.heard) / 1000000 } else { at }
+    if p.length is .Some(len) && len > 0 { std.num.min(now, len) } else { now }
+}
+
+priv fn control(d: aesy.model.Device, p: aesy.core.Player, what: aesy.core.Control) -> Msg {
+    .Send { id: d.id.clone(), message: .PlayerDo { player: p.name.clone(), control: what } }
+}
+
+priv const THUMB: f32 = 60.0
+
+fn media(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
+    if !d.allows("media") { return }
+    let p = d.current() ?? return
+    let title = p.title ?? ""
+    let playing = p.playing == .Some(true)
+    if title.is_empty() && !playing { return }
+    let dye = k.dye(.Media)
+    let timed = p.length is .Some(len) && len > 0
+    let loud = p.volume is .Some(_)
+    let tight = w < 420.0
+    let many = d.players.len() > 1
+    let h = 32.0 + THUMB + (if tight { 66.0 } else { 0.0 }) + (if timed { 40.0 } else { 0.0 }) + (if loud { 40.0 } else { 0.0 }) + (if many { 46.0 } else { 0.0 })
+    pool(mut v, "media", .Play, s.t("Sonando en ${p.name}", "Playing on ${p.name}"), .Media, k, 0.0, { _v => }) { v =>
+        let art = s.picture(p.art ?? "")
+        // Sobre la carátula, todo con la tinta que más contrasta.
+        let k = if s.spilled && art is .Some(_) { Look { soft: k.ink, ..k.clone() } } else { k.clone() }
+        v.stack("all", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { v =>
+            let part = v.spring("spill", if s.spilled && art is .Some(_) { 1.0 } else { 0.0 }, motion.Token { enter: motion.Spring { duration: 0.95, bounce: 0.0 }, exit: motion.Spring { duration: 0.6, bounce: 0.0 } })
+            if part > 0.002 && art is .Some(a) {
+                // Cubre la tarjeta sin deformarse, y respira apenas para que no parezca una foto pegada.
+                let side = std.num.max<f32>(w / a.ratio, h) * (1.06 + 0.02 * std.f32.sin(k.time * 0.4))
+                v.col("art", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center, align: .Center }) { v => v.image("wide", ui.Size { w: side * a.ratio, h: side }, a.dim) }
+                v.decorative()
+                v.canvas("ink", ui.Size { w, h }) { mut c, _ => paint_spill(mut c, w, h, ui.canvas.Pt.new(16.0 + THUMB * 0.5, 16.0 + THUMB * 0.5), part, dye.card) }
+                v.decorative()
+            }
+            v.col("on", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 12.0, pad: ui.Insets.all(16.0) }) { v =>
+                v.row("top", ui.Box { h: .Fixed(THUMB), gap: 14.0, align: .Center }) { v =>
+                    thumb(s, art, playing, k, dye, mut v)
+                    v.col("c", ui.Box { w: .Fill, gap: 3.0 }) { v =>
+                        v.text_box("t", if title.is_empty() { p.name } else { title }, .Fill, .Fixed(21.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(16.0, MEDIUM) }))
+                        if p.artist is .Some(artist) && !artist.is_empty() { v.text_box("a", artist, .Fill, .Fixed(18.0), v.style(ui.Style { color: .Some(k.soft), font: ui.Font.sized(13.0, PLAIN) })) }
+                    }
+                    if !tight { controls(s, d, p, playing, k, dye, mut v) }
+                }
+                if tight { v.row("keys", ui.Box { w: .Fill, h: .Fixed(54.0), gap: 14.0, align: .Center, justify: .Center }) { v => controls(s, d, p, playing, k, dye, mut v) } }
+                if p.length is .Some(len) && len > 0 {
+                    let at = s.position(d, p)
+                    let seek = p.can_seek != .Some(false)
+                    let swell = v.spring("swell", if playing { 3.6 } else { 0.0 }, motion.REFLOW)
+                    v.row("bar", ui.Box { gap: 10.0, align: .Center }) { v =>
+                        write(mut v, "from", aesy.model.time_text(at / 1000), 12.0, PLAIN, k.soft)
+                        slide(mut v, "seek", s.t("Posición", "Position"), at.to_f32() / len.to_f32(), std.num.max<f32>(w - 118.0, 60.0), swell, k.time * 0.45, seek, dye.fill, k) { part =>
+                            control(d, p, .Position((len.to_f64() * part.to_f64()).to_u64()))
+                        }
+                        write(mut v, "to", aesy.model.time_text(len / 1000), 12.0, PLAIN, k.soft)
+                    }
+                }
+                if p.volume is .Some(volume) {
+                    v.row("vol", ui.Box { gap: 10.0, align: .Center }) { v =>
+                        draw_icon(mut v, "i", if volume == 0 { .Mute } else { .Volume }, 20.0, k.soft)
+                        v.decorative()
+                        let shown = v.spring("volume", volume.to_f32() / 100.0, motion.SNAP)
+                        slide(mut v, "volume", s.t("Volumen", "Volume"), shown, std.num.max<f32>(w - 62.0, 60.0), 0.0, 0.0, true, dye.fill, k) { part =>
+                            control(d, p, .Volume((part * 100.0 + 0.5).to_u64()))
+                        }
+                    }
+                }
+                if many {
+                    v.row("who", ui.Box { gap: 8.0 }) { v =>
+                        for i in 0..std.num.min(d.players.len(), 4) {
+                            let name = d.players[i].name
+                            pill(mut v, "w$name", .None, if name.len() > 14 { "${name[..name.floor_char_boundary(12)]}…" } else { name }, if name == p.name { k.skin(dye.fill, dye.ink) } else { k.inside(dye) }, .Player { id: d.id.clone(), name: name.clone() })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn controls(s: State, d: aesy.model.Device, p: aesy.core.Player, playing: bool, k: Look, dye: Dye, mut v: ui.View<Msg>) {
+    if p.can_previous != .Some(false) { round(mut v, "prev", .Previous, s.t("Anterior", "Previous"), 40.0, k.bare(), control(d, p, .Previous)) }
+    // Suena: cuadrado blando. En pausa: círculo.
+    let shape = v.spring("shape", if playing { 17.0 } else { 27.0 }, HONEY)
+    round(mut v, "play", if playing { .Pause } else { .Play }, if playing { s.t("Pausar", "Pause") } else { s.t("Reproducir", "Play") }, 54.0, Skin { radius: shape, ..k.skin(dye.fill, dye.ink) }, control(d, p, .Toggle))
+    if p.can_next != .Some(false) { round(mut v, "next", .Next, s.t("Siguiente", "Next"), 40.0, k.bare(), control(d, p, .Next)) }
+}
+
+/// La carátula. Al tocarla se derrama sobre la tarjeta y en su lugar queda la música.
+priv fn thumb(s: State, art: Option<Art>, playing: bool, k: Look, dye: Dye, mut v: ui.View<Msg>) {
+    let still = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(dye.card, dye.fill, 0.22)), radius: 16.0, clip_children: true })
+    v.stack("thumb", ui.Box { style: still, w: .Fixed(THUMB), h: .Fixed(THUMB) }) { v =>
+        let clear = k.ink.with_alpha(0.0)
+        if art is .Some(a) && !s.spilled { v.image("small", ui.Size { w: THUMB, h: THUMB }, a.small); v.decorative() }
+        else {
+            let swell = v.spring("swell", if playing { 1.0 } else { 0.0 }, motion.REFLOW)
+            v.canvas("bars", ui.Size { w: THUMB, h: THUMB }) { mut c, _ => paint_bars(mut c, THUMB, k.time, swell, dye.fill) }
+            v.decorative()
+        }
+        if art is .Some(_) {
+            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(k.ink.with_alpha(0.12)), pressed_bg: .Some(k.ink.with_alpha(0.24)), radius: 16.0, pad: ui.Insets.zero() }), .Spill)
+            v.describe_label(if s.spilled { s.t("Achicar la carátula", "Shrink the cover") } else { s.t("Agrandar la carátula", "Enlarge the cover") })
+        }
+    }
+}
+
+/// La música cuando no hay carátula: barras que bailan mientras suena y se acuestan en pausa.
+priv fn paint_bars(mut c: ui.canvas.Ctx, size: f32, time: f32, swell: f32, ink: ui.Color) {
+    for i in 0u64..4 {
+        let f = i.to_f32()
+        let dance = 0.5 + 0.28 * std.f32.sin(time * (4.1 + f * 0.9) + f * 1.7) + 0.22 * std.f32.sin(time * (6.7 - f * 0.6) + f)
+        let tall = size * mix(0.05, 0.10 + 0.26 * dance, swell)
+        let x = size * (0.26 + 0.16 * f)
+        c.line(ui.canvas.Pt.new(x, size * 0.5 - tall), ui.canvas.Pt.new(x, size * 0.5 + tall), stroke(size * 0.085, ink))
+    }
+}
+
+/// Se arrastra con el mouse y con las flechas.
+fn slide(mut v: ui.View<Msg>, key: str, label: str, value: f32, w: f32, swell: f32, phase: f32, on: bool, ink: ui.Color, k: Look, send: |f32| -> Msg) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(28.0) }) { v =>
+        let clear = v.style(ui.Style { bg: .Some(k.high.with_alpha(0.0)), hover_bg: .Some(k.high.with_alpha(0.0)), pressed_bg: .Some(k.high.with_alpha(0.0)), radius: 10.0, pad: ui.Insets.zero() })
+        v.button_box("hit", "", .Fill, .Fill, clear, send(value))
+        v.describe_label(label)
+        v.describe_range(value * 100.0, 0.0, 100.0, on, true)
+        if on {
+            v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(send(ui.clamp01(ev.ratio_x()))) } }
+            v.on_key(.Left, ui.Mods {}, send(ui.clamp01(value - 0.05)))
+            v.on_key(.Right, ui.Mods {}, send(ui.clamp01(value + 0.05)))
+        }
+        v.canvas("w", ui.Size { w, h: 28.0 }) { mut c, _ => paint_wave(mut c, w, 28.0, value, swell, phase, ink, k.line) }
+        v.decorative()
+    }
+}
+

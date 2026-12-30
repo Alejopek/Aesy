@@ -1,0 +1,116 @@
+namespace aesy.desktop
+
+// Caras, íconos y carátulas. Llegan del daemon en base64, se piden una vez y viven en la placa de video.
+
+/// Una imagen ya en la placa: el cuadrado del medio, entera, y entera pero apagada para que se lea lo que va encima.
+@derive(Copy, Eq)
+struct Art { small: ui.ImageId, whole: ui.ImageId, dim: ui.ImageId, ratio: f32 }
+
+struct Picture { key: str, art: Art }
+struct Arrived { key: str, player: bool, data: str }
+
+/// Entran las de una lista llena de avisos. Las que nadie nombra se sueltan antes.
+priv const MAX_PICTURES: u64 = 160
+priv const MAX_PIXELS: u64 = 1 << 20
+
+fn State.picture(s: State, key: str) -> Option<Art> {
+    if key.is_empty() { return .None }
+    for p in s.pictures { if p.key == key { return .Some(p.art) } }
+    .None
+}
+
+/// Lo que está a la vista o puede estarlo, con el equipo que lo tiene.
+fn State.named(s: State) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for d in s.model.devices {
+        if d.current() is .Some(p) && p.art is .Some(key) { out.push((d.id.clone(), "player", key.clone())) }
+        for n in d.notices { for key in [n.badge.clone(), n.photo.clone(), n.picture.clone()] { out.push((d.id.clone(), "notice", key.clone())) } }
+    }
+    out.retain { x => !x.2.is_empty() }
+    out
+}
+
+/// Pide lo que falta. Una vez por conexión: si no llega, queda el dibujo.
+fn State.ask_pictures(mut s: State) {
+    let named = s.named()
+    if s.asked.len() >= MAX_PICTURES { s.asked.retain { k => named.any({ x => x.2 == k }) } }
+    for (id, of, key) in named {
+        if s.picture(key) is .Some(_) || s.asked.contains(key) || s.asked.len() >= MAX_PICTURES { continue }
+        s.asked.push(key.clone())
+        s.orders.push(order("picture", { mut o => o.field_str("id", id); o.field_str("of", of); o.field_str("key", key) }))
+    }
+}
+
+fn State.hear_picture(mut s: State, root: std.json.Value) {
+    let key = aesy.core.text(root, "key") ?? return
+    let data = aesy.core.text(root, "data") ?? return
+    if s.picture(key) is .None { s.arrived.push(Arrived { key, player: aesy.core.text(root, "of") == .Some("player"), data }) }
+}
+
+/// Cambió entre claro y oscuro: las carátulas apagadas ya no sirven.
+fn State.forget_covers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    for p in s.pictures { if p.art.dim != p.art.whole { release(p.art, mut w); s.asked.retain { k => k != p.key } } }
+    s.pictures.retain { p => p.art.dim == p.art.whole }
+}
+
+fn State.hang_pictures(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    if s.pictures.len() + s.arrived.len() > MAX_PICTURES {
+        let used = [x.2.clone() for x in s.named()]
+        for p in s.pictures { if !used.contains(p.key) { release(p.art, mut w) } }
+        s.pictures.retain { p => used.contains(p.key) }
+        s.asked.retain { k => used.contains(k) }
+    }
+    for a in std.mem.take(mut s.arrived) {
+        if s.pictures.len() >= MAX_PICTURES || s.picture(a.key) is .Some(_) { continue }
+        let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(a.data), .Standard, .Strict) ?? continue
+        let whole = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS }) ?? continue
+        s.pictures.push(Picture { key: a.key.clone(), art: hang(whole, a.player, s.to.base.dark, mut w) })
+    }
+}
+
+priv fn hang(p: image.Image, cover: bool, dark: bool, mut w: ui.Window) -> Art needs { ui.WindowHost } {
+    let whole = w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
+    let square = middle(p)
+    let small = if p.w == p.h { whole } else { w.upload_image(square.pixels, square.w.to_u64(), square.h.to_u64()) }
+    let dim = if cover { w.upload_image(dimmed(p.pixels, dark), p.w.to_u64(), p.h.to_u64()) } else { whole }
+    Art { small, whole, dim, ratio: p.w.to_f32() / p.h.to_f32() }
+}
+
+priv fn release(art: Art, mut w: ui.Window) needs { ui.WindowHost } {
+    w.release_image(art.whole)
+    if art.small != art.whole { w.release_image(art.small) }
+    if art.dim != art.whole { w.release_image(art.dim) }
+}
+
+priv fn middle(p: image.Image) -> image.Image {
+    let side = std.num.min(p.w, p.h)
+    let (x0, y0) = ((p.w - side).to_u64() / 2, (p.h - side).to_u64() / 2)
+    let pixels: Vec<u8> = Vec.with_capacity((side * side * 4).to_u64())
+    for y in 0..side.to_u64() {
+        let at = ((y0 + y) * p.w.to_u64() + x0) * 4
+        pixels.append_copy(p.pixels[at..at + side.to_u64() * 4].to_vec())
+    }
+    image.Image { w: side, h: side, pixels }
+}
+
+/// Lo más claro que puede quedar un punto sobre fondo oscuro, y lo más oscuro sobre fondo claro: así el texto
+/// siempre contrasta 4,5 a 1, sea cual sea la imagen.
+priv const DARK_TOP: f32 = 0.11
+priv const LIGHT_LOW: f32 = 0.5
+
+/// Aplasta las luces y deja los colores: no es un velo gris, es la misma imagen de noche.
+fn dimmed(pixels: [u8], dark: bool) -> Vec<u8> {
+    let linear: Vec<f32> = [std.f32.pow(i.to_f32() / 255.0, 2.2) for i in 0u64..256]
+    let out: Vec<u8> = Vec.with_capacity(pixels.len)
+    for i in 0..pixels.len / 4 {
+        let at = i * 4
+        let (r, g, b) = (linear[pixels[at].to_u64()], linear[pixels[at + 1].to_u64()], linear[pixels[at + 2].to_u64()])
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        for c in [r, g, b] {
+            let v = if dark { c * DARK_TOP * 1.3 / (y + 0.3) } else { 1.0 - (1.0 - c) * (1.0 - LIGHT_LOW) }
+            out.push((std.f32.pow(ui.clamp01(v), 1.0 / 2.2) * 255.0).to_u8())
+        }
+        out.push(255)
+    }
+    out
+}

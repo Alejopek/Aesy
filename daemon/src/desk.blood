@@ -6,6 +6,7 @@ namespace aesy.daemon
 priv const BUS: u64 = 0
 priv const SOUND: u64 = 1
 priv const SEAT: u64 = 2
+priv const SHELL: u64 = 3
 priv const RETRY_MS: u64 = 5000
 
 linear struct Desk {
@@ -17,6 +18,10 @@ linear struct Desk {
     sound_wire: Vec<Wire>
     sound: aesy.pulse.Pulse
     seat: Vec<aesy.wayland.Seat>
+    shell_wire: Vec<Wire>
+    /// Los sockets donde puede estar Caelestia. El último es el que se usa.
+    shells: Vec<str> = []
+    shell_at: u64 = 0
     /// Se le pidió algo al asiento en esta vuelta.
     seat_busy: bool = false
     /// Quién tiene apretado el botón. Si se va o pierde el permiso, se lo suelta.
@@ -28,17 +33,19 @@ fn Desk.new(uid: u32) -> Desk {
     Desk {
         bus_wire: Vec.new_linear<Wire>(), bus: aesy.dbus.Bus.new(uid), players: aesy.mpris.Mpris.new(), notes: aesy.notify.Notify.new()
         sound_wire: Vec.new_linear<Wire>(), sound: aesy.pulse.Pulse.new([], ""), seat: Vec.new_linear<aesy.wayland.Seat>()
+        shell_wire: Vec.new_linear<Wire>()
     }
 }
 
 fn Desk.free(move k: Desk, mut poller: std.sys.Poller) needs { World } {
-    let Desk { bus_wire, sound_wire, seat, .. } = move k
+    let Desk { bus_wire, sound_wire, seat, shell_wire, .. } = move k
+    shell_wire.drain_with { move w => w.free(mut poller) }
     bus_wire.drain_with { move w => w.free(mut poller) }
     sound_wire.drain_with { move w => w.free(mut poller) }
     seat.drain_with { move s => { let _ = try std.sys.Poll.deregister(mut poller, s.fd()); s.free() } }
 }
 
-priv fn runtime(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/$name" }
+fn runtime(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/$name" }
 
 priv fn bus_path() -> str needs { std.sys.Env } {
     for address in std.text.split(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", ";") {
@@ -48,7 +55,7 @@ priv fn bus_path() -> str needs { std.sys.Env } {
     runtime("bus")
 }
 
-priv fn Daemon.plug(mut d: Daemon, path: str, no: u64) -> Wire needs { World } fails { std.sys.IoError } {
+fn Daemon.plug(mut d: Daemon, path: str, no: u64) -> Wire needs { World } fails { std.sys.IoError } {
     let fd = std.sys.Unix.connect(path)?
     // Si falla, la primera lectura esperaría: mejor quedarse sin esto.
     if move (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) { std.sys.Net.close_quiet(move fd); fail e }
@@ -126,6 +133,7 @@ fn Daemon.settle(mut d: Daemon) needs { World } {
 fn Daemon.side_ready(mut d: Daemon, no: u64, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
     match no {
         BUS => if !d.desk.bus_wire.is_empty_linear() { d.bus_ready(event, at, mut queue) },
+        SHELL => if !d.desk.shell_wire.is_empty_linear() { d.shell_ready(at, mut queue) },
         SOUND => if !d.desk.sound_wire.is_empty_linear() { d.sound_ready(event, at, mut queue) },
         _ => if !d.desk.seat.is_empty_linear() { d.seat_ready(at, mut queue) },
     }
@@ -147,13 +155,32 @@ priv fn Daemon.bus_ready(mut d: Daemon, event: std.sys.PollEvent, at: aesy.core.
         let _ = d.desk.notes.feed(mut d.desk.bus, m, mut touched)
     }
     for event in touched { d.note_event(at, event, mut queue) }
+    d.tell_players(at, changes, mut queue)
+}
+
+fn Daemon.tell_players(mut d: Daemon, at: aesy.core.Now, changes: Vec<aesy.mpris.Event>, mut queue: Vec<aesy.core.Action>) needs { World } {
     for change in changes {
         match change {
             .Players(names) => d.tell_all(at, .Players(names.clone()), mut queue),
             // Va el estado entero: con cambios sueltos, el teléfono no sabría a qué momento corresponde la posición.
-            .Changed(p) => if d.desk.players.player(p.name, at.mono) is .Some(whole) { d.tell_all(at, .Player(whole), mut queue) },
+            .Changed(p) => if !d.remotes.is_empty() && d.whole_player(at, p.name) is .Some(whole) {
+                for id in [r.id.clone() for r in d.remotes] { d.send_player(at, id, whole, mut queue) }
+            },
         }
     }
+}
+
+fn Daemon.whole_player(mut d: Daemon, at: aesy.core.Now, name: str) -> Option<aesy.core.Player> needs { World } {
+    let p = d.desk.players.player(name, at.mono)?
+    p.art = .Some(d.cover(name, p.title ?? ""))
+    .Some(p)
+}
+
+/// A quien no entiende las imágenes no se le manda ni su clave.
+fn Daemon.send_player(mut d: Daemon, at: aesy.core.Now, id: str, p: aesy.core.Player, mut queue: Vec<aesy.core.Action>) {
+    let p = p.clone()
+    if !d.core.accepts(id, aesy.core.PICTURES) { p.art = .None }
+    let _ = d.core.send(at, id, .Player(p), mut queue)
 }
 
 priv fn Daemon.sound_ready(mut d: Daemon, event: std.sys.PollEvent, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {

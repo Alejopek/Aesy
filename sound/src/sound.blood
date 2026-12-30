@@ -1,0 +1,217 @@
+namespace aesy.sound
+
+// Agua y vidrio: lo que se manda sube, lo que se cierra baja, lo que se descarta gotea. Todo afinado en una pentatónica,
+// así dos sonidos que se pisan no desentonan.
+
+/// Muestras por segundo, en un solo canal.
+pub const RATE: u64 = 48000
+priv const HZ: f32 = 48000.0
+priv const TAU: f32 = 6.2831855
+
+/// Lo que se hizo, o lo que pasó.
+@derive(Copy, Eq, Show)
+pub enum Cue { Page, Open, Close, On, Off, Send, Text, Ping, Ring, Hush, Drop, Drain, Spill, Join, Leave, Done, Fail }
+
+pub const CUES: [Cue; 17] = [.Page, .Open, .Close, .On, .Off, .Send, .Text, .Ping, .Ring, .Hush, .Drop, .Drain, .Spill, .Join, .Leave, .Done, .Fail]
+
+pub fn Cue.name(c: Cue) -> str {
+    match c {
+        .Page => "page", .Open => "open", .Close => "close", .On => "on", .Off => "off", .Send => "send", .Text => "text", .Ping => "ping", .Ring => "ring", .Hush => "hush"
+        .Drop => "drop", .Drain => "drain", .Spill => "spill", .Join => "join", .Leave => "leave", .Done => "done", .Fail => "fail"
+    }
+}
+
+pub fn Cue.parse(name: str) -> Option<Cue> {
+    for c in CUES { if c.name() == name { return .Some(c) } }
+    .None
+}
+
+/// Re mayor pentatónica desde Re5. `step` puede ser negativo.
+priv fn note(step: i64) -> f32 {
+    let scale: [f32; 5] = [0.0, 2.0, 4.0, 7.0, 9.0]
+    let octave = if step >= 0 { step / 5 } else { (step - 4) / 5 }
+    let semitones = octave.to_f32() * 12.0 + scale[(step - octave * 5).to_u64()]
+    587.33 * std.f32.pow(2.0, semitones / 12.0)
+}
+
+/// Los parciales de lo que se golpea: cuántas veces la nota, y cuánto. El par casi igual del vidrio late despacio.
+priv const WOOD: [(f32, f32); 3] = [(1.0, 1.0), (3.93, 0.24), (9.4, 0.07)]
+priv const GLASS: [(f32, f32); 5] = [(1.0, 0.8), (1.004, 0.45), (2.003, 0.22), (4.21, 0.13), (6.83, 0.05)]
+
+/// Hace lugar para una voz y devuelve dónde empieza y cuánto dura.
+priv fn room_for(mut m: Vec<f32>, at: f32, length: f32) -> (u64, u64) {
+    let (start, count) = ((at * HZ).to_u64(), (length * HZ).to_u64())
+    while m.len() < start + count { m.push(0.0) }
+    (start, count)
+}
+
+/// Un golpe chico. Los parciales altos mueren primero, como en la realidad.
+priv fn strike(mut m: Vec<f32>, at: f32, hz: f32, gain: f32, decay: f32, body: [(f32, f32)]) {
+    for (ratio, level) in body {
+        let fall = decay / std.f32.pow(ratio, 0.7)
+        let (start, count) = room_for(mut m, at, fall * 7.0)
+        for i in 0..count {
+            let t = i.to_f32() / HZ
+            let env = (1.0 - std.f32.exp(-t * 1100.0)) * std.f32.exp(-t / fall) * (1.0 - i.to_f32() / count.to_f32())
+            m[start + i] += std.f32.sin(TAU * hz * ratio * t) * env * level * gain
+        }
+    }
+}
+
+/// Una gota: el tono resbala y se apaga blando en las dos puntas.
+priv fn drop(mut m: Vec<f32>, at: f32, length: f32, from: f32, to: f32, gain: f32) {
+    let (start, count) = room_for(mut m, at, length)
+    let phase: f32 = 0.0
+    for i in 0..count {
+        let u = i.to_f32() / count.to_f32()
+        phase += TAU * from * std.f32.pow(to / from, u) / HZ
+        if phase > TAU { phase -= TAU }
+        let env = (1.0 - std.f32.exp(-i.to_f32() / HZ * 500.0)) * std.f32.pow(1.0 - u, 1.6)
+        m[start + i] += (std.f32.sin(phase) + 0.14 * std.f32.sin(2.0 * phase)) * env * gain
+    }
+}
+
+/// Aire: ruido por una banda que se mueve.
+priv fn air(mut m: Vec<f32>, at: f32, length: f32, from: f32, to: f32, gain: f32) {
+    let (start, count) = room_for(mut m, at, length)
+    let (low, band, seed) = (0.0f32, 0.0f32, 0x9E3779B9u32)
+    for i in 0..count {
+        let u = i.to_f32() / count.to_f32()
+        seed ^= seed << 13
+        seed ^= seed >> 17
+        seed ^= seed << 5
+        let noise = seed.to_f32() / 4294967295.0 * 2.0 - 1.0
+        let f = 2.0 * std.f32.sin(TAU * 0.5 * from * std.f32.pow(to / from, u) / HZ)
+        low += f * band
+        band += f * (noise - low - 0.7 * band)
+        let env = std.f32.sin(TAU * 0.5 * std.f32.pow(u, 0.7))
+        m[start + i] += band * env * env * gain
+    }
+}
+
+/// Un cuarto chico y claro alrededor.
+priv fn echo(mut m: Vec<f32>, amount: f32) {
+    let dry = m.len()
+    let (_, _) = room_for(mut m, dry.to_f32() / HZ, 0.18)
+    let wet: Vec<f32> = [0.0 for _ in 0..m.len()]
+    for delay in [887u64, 1153, 1459] {
+        let line: Vec<f32> = [0.0 for _ in 0..delay]
+        let dull: f32 = 0.0
+        for i in 0..m.len() {
+            let back = line[i % delay]
+            dull += 0.55 * (back - dull)
+            line[i % delay] = m[i] + dull * 0.6
+            wet[i] += back
+        }
+    }
+    for i in 0..m.len() { m[i] += wet[i] * amount }
+}
+
+/// Al volumen pedido, sin la cola que nadie oye y con el final en silencio.
+priv fn master(m: Vec<f32>, peak: f32) -> Vec<i16> {
+    let loudest: f32 = 0.000001
+    for x in m { loudest = std.num.max<f32>(loudest, std.f32.abs(x)) }
+    let count = m.len()
+    while count > 0 && std.f32.abs(m[count - 1]) < loudest * 0.0018 { count -= 1 }
+    let fade = HZ * 0.03
+    [(m[i] / loudest * peak * std.num.min<f32>((count - 1 - i).to_f32() / fade, 1.0) * 32767.0).to_i16() for i in 0..count]
+}
+
+pub fn render(cue: Cue) -> Vec<i16> {
+    let m: Vec<f32> = []
+    let (wet, peak): (f32, f32) = match cue {
+        .Page => {
+            drop(mut m, 0.0, 0.07, note(0), note(3), 0.7)
+            strike(mut m, 0.035, note(5), 0.22, 0.08, GLASS)
+            (0.12, 0.12)
+        }
+        .Open => {
+            strike(mut m, 0.0, note(0), 0.6, 0.05, WOOD)
+            drop(mut m, 0.03, 0.10, note(1), note(5), 0.6)
+            (0.14, 0.11)
+        }
+        .Close => {
+            drop(mut m, 0.0, 0.10, note(5), note(1), 0.6)
+            strike(mut m, 0.07, note(-2), 0.6, 0.05, WOOD)
+            (0.14, 0.11)
+        }
+        .On => {
+            strike(mut m, 0.0, note(2), 0.8, 0.045, WOOD)
+            strike(mut m, 0.055, note(6), 0.5, 0.10, GLASS)
+            (0.14, 0.13)
+        }
+        .Off => {
+            strike(mut m, 0.0, note(4), 0.6, 0.05, WOOD)
+            strike(mut m, 0.055, note(-1), 0.8, 0.06, WOOD)
+            (0.10, 0.12)
+        }
+        // Algo sale despedido por el hilo.
+        .Send => {
+            air(mut m, 0.0, 0.34, 500.0, 5200.0, 1.0)
+            drop(mut m, 0.02, 0.26, note(-3), note(7), 0.8)
+            strike(mut m, 0.27, note(10), 0.25, 0.14, GLASS)
+            (0.20, 0.15)
+        }
+        // Tres teclas y se va.
+        .Text => {
+            for (at, step) in [(0.0f32, 1i64), (0.055, 3), (0.10, 2)] { strike(mut m, at, note(step), 0.6, 0.022, WOOD) }
+            drop(mut m, 0.15, 0.13, note(3), note(8), 0.7)
+            (0.14, 0.13)
+        }
+        // Un sonar: el pulso y lo que vuelve.
+        .Ping => {
+            strike(mut m, 0.0, note(5), 0.9, 0.17, GLASS)
+            drop(mut m, 0.0, 0.05, note(2), note(5), 0.5)
+            strike(mut m, 0.24, note(5), 0.28, 0.20, GLASS)
+            (0.34, 0.15)
+        }
+        .Ring => {
+            for (at, step) in [(0.0f32, 5i64), (0.09, 7), (0.18, 5), (0.27, 7)] { strike(mut m, at, note(step), 0.8, 0.13, GLASS) }
+            (0.22, 0.17)
+        }
+        .Hush => {
+            drop(mut m, 0.0, 0.22, note(6), note(-2), 0.8)
+            strike(mut m, 0.17, note(-5), 0.7, 0.06, WOOD)
+            (0.12, 0.13)
+        }
+        .Drop => {
+            drop(mut m, 0.0, 0.075, note(1), note(8), 0.9)
+            (0.26, 0.12)
+        }
+        // Se vacía: gotas cada vez más juntas y más graves.
+        .Drain => {
+            air(mut m, 0.0, 0.62, 2600.0, 220.0, 0.8)
+            for (at, step) in [(0.0f32, 9i64), (0.12, 7), (0.22, 5), (0.30, 3), (0.37, 1), (0.43, -2)] { drop(mut m, at, 0.09, note(step - 4), note(step), 0.75) }
+            (0.24, 0.15)
+        }
+        // Tinta que se derrama: dos borbotones y el líquido que corre.
+        .Spill => {
+            air(mut m, 0.04, 0.60, 260.0, 1500.0, 0.9)
+            drop(mut m, 0.0, 0.13, note(-8), note(-3), 0.9)
+            drop(mut m, 0.11, 0.15, note(-6), note(0), 0.7)
+            strike(mut m, 0.34, note(5), 0.16, 0.22, GLASS)
+            (0.22, 0.14)
+        }
+        .Join => {
+            for (at, step) in [(0.0f32, 0i64), (0.08, 2), (0.16, 5)] { strike(mut m, at, note(step), 0.7, 0.16, GLASS) }
+            (0.26, 0.14)
+        }
+        .Leave => {
+            for (at, step) in [(0.0f32, 5i64), (0.09, 2), (0.18, -1)] { strike(mut m, at, note(step), 0.6, 0.11, GLASS) }
+            (0.18, 0.10)
+        }
+        .Done => {
+            drop(mut m, 0.0, 0.08, note(0), note(4), 0.5)
+            strike(mut m, 0.06, note(4), 0.6, 0.14, GLASS)
+            strike(mut m, 0.16, note(7), 0.8, 0.22, GLASS)
+            (0.26, 0.15)
+        }
+        .Fail => {
+            strike(mut m, 0.0, note(-4), 0.9, 0.09, WOOD)
+            strike(mut m, 0.13, note(-7), 1.0, 0.13, WOOD)
+            (0.12, 0.16)
+        }
+    }
+    echo(mut m, wet)
+    master(m, peak)
+}

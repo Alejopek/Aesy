@@ -1,0 +1,211 @@
+namespace aesy.desktop
+
+// Las formas líquidas: superficies rellenas con triángulos. No saben qué muestran; eso está en `hero` y `view`.
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// Rebota al llegar, como algo que tiene peso y es blando.
+const JELLY: motion.Token = motion.Token { enter: motion.Spring { duration: 0.42, bounce: 0.42 }, exit: motion.Spring { duration: 0.38, bounce: 0.28 } }
+/// Más lento y más elástico: para lo grande.
+const HONEY: motion.Token = motion.Token { enter: motion.Spring { duration: 0.62, bounce: 0.34 }, exit: motion.Spring { duration: 0.52, bounce: 0.22 } }
+/// La punta y la cola de lo que se estira al moverse: llegan juntas, pero no viajan juntas.
+const HEAD: motion.Token = motion.Token { enter: motion.Spring { duration: 0.30, bounce: 0.18 }, exit: motion.Spring { duration: 0.30, bounce: 0.18 } }
+const TAIL: motion.Token = motion.Token { enter: motion.Spring { duration: 0.56, bounce: 0.24 }, exit: motion.Spring { duration: 0.56, bounce: 0.24 } }
+
+/// Un vaivén que nace y muere en cero mientras `x` va de 0 a 1 y rebota: sirve para que algo se balancee y se calme.
+fn swing(x: f32) -> f32 { 4.0 * x * (1.0 - x) }
+
+/// El borde de un relleno. Los triángulos salen con dientes; un trazo fino encima los tapa.
+priv fn hem(ink: ui.Color) -> ui.canvas.StrokeStyle { stroke(1.5, ink) }
+
+/// Rellena una forma que se ve entera desde su centro. `reach` da el radio en cada ángulo.
+fn fill_round(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, steps: u64, ink: ui.Color, rim: ui.Color, reach: |f32| -> f32) {
+    let was = pt(at.x + reach(0.0), at.y)
+    for i in 1..(steps + 1) {
+        let a = TAU * i.to_f32() / steps.to_f32()
+        let r = reach(if i == steps { 0.0 } else { a })
+        let here = pt(at.x + r * std.f32.cos(a), at.y + r * std.f32.sin(a))
+        c.tri(at, was, here, ink, rim, rim, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+        c.line(was, here, hem(rim))
+        was = here
+    }
+}
+
+/// Un pedazo de cinta: `ab` y `ed` son sus bordes, y los otros dos lados los comparte con los pedazos vecinos. Lo
+/// compartido no lleva suavizado: si no, se ven rayas. `joined`: el borde `ed` también toca otra superficie.
+priv fn strip(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, e: ui.canvas.Pt, d: ui.canvas.Pt, near: ui.Color, far: ui.Color, joined: bool) {
+    let (ab, bc, ca) = (ui.engine.TRI_SHARP_AB, ui.engine.TRI_SHARP_BC, ui.engine.TRI_SHARP_CA)
+    c.tri(a, b, e, near, near, far, bc | ca)
+    c.tri(a, e, d, near, far, far, if joined { ab | bc | ca } else { ab | ca })
+}
+
+/// Radio de un cuadrado blando de medio ancho `a` y medio alto `b`.
+fn soft_reach(angle: f32, a: f32, b: f32) -> f32 {
+    let (x, y) = (std.f32.cos(angle) / a, std.f32.sin(angle) / b)
+    let (xx, yy) = (x * x, y * y)
+    1.0 / std.f32.sqrt(std.f32.sqrt(xx * xx + yy * yy))
+}
+
+/// La forma de un recipiente: un cuadrado blando, o uno con las esquinas en arco.
+@derive(Copy)
+enum Vessel { Soft, Round(f32) }
+
+/// Medio alto del recipiente a `x` del centro.
+priv fn Vessel.half(vessel: Vessel, x: f32, a: f32, b: f32) -> f32 {
+    match vessel {
+        .Soft => {
+            let q = ui.clamp01(std.f32.abs(x) / a)
+            let qq = q * q
+            b * std.f32.sqrt(std.f32.sqrt(1.0 - qq * qq))
+        }
+        .Round(r) => {
+            let r = std.num.min<f32>(r, std.num.min<f32>(a, b))
+            let over = std.num.clamp<f32>(std.f32.abs(x) - (a - r), 0.0, r)
+            b - r + std.f32.sqrt(r * r - over * over)
+        }
+    }
+}
+
+/// Una galleta de borde ondulado. `depth`: cuánto se marcan los pétalos.
+fn paint_cookie(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, petals: f32, depth: f32, turn: f32, ink: ui.Color, rim: ui.Color) {
+    fill_round(mut c, at, 60, ink, rim) { a => r * (1.0 - depth + depth * std.f32.cos(petals * (a - turn))) }
+}
+
+/// Un cuerpo que respira: cuadrado blando con el borde apenas vivo. `ball` de 0 a 1 lo vuelve una gota redonda.
+fn paint_body(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, a: f32, b: f32, ball: f32, live: f32, time: f32, ink: ui.Color, rim: ui.Color) {
+    fill_round(mut c, at, 50, ink, rim) { t => mix(soft_reach(t, a, b), (a + b) * 0.5, ball) + live * (std.f32.sin(3.0 * t + time * 1.3) + 0.6 * std.f32.sin(2.0 * t - time * 0.9)) }
+}
+
+/// La ola a `x` del centro, de -1 a 1 sobre el ancho.
+priv fn ripple(x: f32, time: f32) -> f32 { std.f32.sin(x * 3.4 + time * 2.2) + 0.45 * std.f32.sin(x * 6.1 - time * 3.1) }
+
+/// Cómo está el líquido de un recipiente.
+@derive(Copy)
+struct Fill { level: f32, crest: f32, time: f32, charging: bool, ink: ui.Color, edge: ui.Color }
+
+/// El líquido adentro de un cuerpo de medio ancho `a` y medio alto `b`, con olas arriba y burbujas si se está cargando.
+fn paint_fill(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, a: f32, b: f32, vessel: Vessel, f: Fill) {
+    if f.level <= 0.005 { return }
+    let n: u64 = 30
+    let surface = at.y + b - ui.clamp01(f.level) * b * 2.0
+    // Lleno o vacío no hay olas: se saldrían.
+    let crest = f.crest * ui.clamp01(swing(ui.clamp01(f.level)) * 2.5)
+    let solid = f.ink.a >= 1.0
+    for i in 0..n {
+        // Más juntas en los costados, donde el borde cae a pique.
+        let x0 = -a * std.f32.cos(TAU * 0.5 * i.to_f32() / n.to_f32())
+        let x1 = -a * std.f32.cos(TAU * 0.5 * (i + 1).to_f32() / n.to_f32())
+        let (h0, h1) = (vessel.half(x0, a, b), vessel.half(x1, a, b))
+        let (t0, t1) = (std.num.max<f32>(surface + crest * ripple(x0 / a, f.time), at.y - h0), std.num.max<f32>(surface + crest * ripple(x1 / a, f.time), at.y - h1))
+        let (b0, b1) = (at.y + h0, at.y + h1)
+        if t0 >= b0 && t1 >= b1 { continue }
+        strip(mut c, pt(at.x + x0, std.num.min<f32>(t0, b0)), pt(at.x + x1, std.num.min<f32>(t1, b1)), pt(at.x + x1, b1), pt(at.x + x0, b0), f.edge, f.ink, false)
+        if !solid { continue }
+        c.line(pt(at.x + x0, std.num.min<f32>(t0, b0)), pt(at.x + x1, std.num.min<f32>(t1, b1)), hem(f.edge))
+        c.line(pt(at.x + x0, b0), pt(at.x + x1, b1), hem(f.ink))
+    }
+    if !f.charging { return }
+    for i in 0u64..6 {
+        let seed = i.to_f32() * 0.37
+        let up = seed + f.time * (0.16 + 0.05 * (i % 3).to_f32())
+        let part = up - std.f32.floor(up)
+        let y = mix(at.y + b * 0.82, surface + crest + 3.0, part)
+        if y <= surface + crest + 2.0 { continue }
+        let x = at.x + a * 0.62 * std.f32.sin(i.to_f32() * 2.4) + 2.0 * std.f32.sin(f.time * 2.0 + i.to_f32())
+        c.line(pt(x, y), pt(x + 0.1, y), stroke(mix(2.0, 5.0, part), f.edge.with_alpha(0.75 * (1.0 - part * part))))
+    }
+}
+
+/// Une dos puntos con un cuello: en las puntas mide casi `rp` y `rq`, y en el medio `waist`.
+fn paint_neck_between(mut c: ui.canvas.Ctx, p: ui.canvas.Pt, rp: f32, q: ui.canvas.Pt, rq: f32, waist: f32, ink: ui.Color) {
+    let (dx, dy) = (q.x - p.x, q.y - p.y)
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 1.0 || waist <= 0.4 { return }
+    let (nx, ny) = (-dy / len, dx / len)
+    let n: u64 = 12
+    let was: f32 = 0.0
+    for i in 0..(n + 1) {
+        let t = i.to_f32() / n.to_f32()
+        let near = 1.0 - swing(t)
+        let half = mix(waist, mix(rp, rq, t) * 1.64, near * near * near) * 0.5
+        if i > 0 {
+            let s = (i - 1).to_f32() / n.to_f32()
+            let (ax, ay, bx, by) = (p.x + dx * s, p.y + dy * s, p.x + dx * t, p.y + dy * t)
+            strip(mut c, pt(ax + nx * was, ay + ny * was), pt(bx + nx * half, by + ny * half), pt(bx - nx * half, by - ny * half), pt(ax - nx * was, ay - ny * was), ink, ink, false)
+            c.line(pt(ax + nx * was, ay + ny * was), pt(bx + nx * half, by + ny * half), hem(ink))
+            c.line(pt(ax - nx * was, ay - ny * was), pt(bx - nx * half, by - ny * half), hem(ink))
+        }
+        was = half
+    }
+}
+
+/// Un pedazo de cordón de `a` a `b`, con su ancho en cada punta.
+fn paint_cord(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, wa: f32, b: ui.canvas.Pt, wb: f32, ink: ui.Color, next: ui.Color) {
+    // Los dos bordes van en vertical: el cordón es casi horizontal y así cada pedazo calza justo con el que sigue.
+    let (p, q, r, s) = (pt(a.x, a.y - wa * 0.5), pt(b.x, b.y - wb * 0.5), pt(b.x, b.y + wb * 0.5), pt(a.x, a.y + wa * 0.5))
+    let (ab, bc, ca) = (ui.engine.TRI_SHARP_AB, ui.engine.TRI_SHARP_BC, ui.engine.TRI_SHARP_CA)
+    c.tri(p, q, r, ink, next, next, bc | ca)
+    c.tri(p, r, s, ink, next, ink, ab | ca)
+    c.line(p, q, hem(ink))
+    c.line(s, r, hem(ink))
+}
+
+/// La esquina para adentro que une una pestaña con lo que tiene al lado. Ocupa `r` por `r`, con el relleno abajo a la izquierda.
+fn paint_fillet(mut c: ui.canvas.Ctx, r: f32, mirrored: bool, ink: ui.Color) {
+    let corner = pt(if mirrored { r } else { 0.0 }, r)
+    let was = corner
+    for i in 0u64..11 {
+        let a = TAU * 0.25 * (1.0 + i.to_f32() / 10.0)
+        let x = r + r * std.f32.cos(a)
+        let here = pt(if mirrored { r - x } else { x }, r * std.f32.sin(a))
+        if i > 0 {
+            c.tri_solid(corner, was, here, ink, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+            c.line(was, here, stroke(1.0, ink))
+        }
+        was = here
+    }
+}
+
+/// La gota que sale del panel y abraza al equipo elegido, vista con el panel a la derecha: `edge` es su borde y `from` y
+/// `to` son la punta y la cola del que viaja. `flip` la dibuja con el panel abajo.
+fn paint_bay(mut c: ui.canvas.Ctx, edge: f32, deep: f32, from: f32, to: f32, half: f32, flip: bool, ink: ui.Color) {
+    let bend = std.num.min<f32>(16.0, deep * 0.4)
+    let r = std.num.min<f32>(half * 0.82, deep - bend)
+    let top = std.num.min<f32>(from, to) - half
+    let low = std.num.max<f32>(from, to) + half
+    // Lo que se estira también se angosta: el volumen es el mismo.
+    let x0 = edge - deep + std.num.min<f32>((low - top - half * 2.0) * 0.16, deep * 0.3)
+    let n: u64 = 9
+    let spots: Vec<ui.canvas.Pt> = []
+    for i in 0..(n + 1) { let a = TAU * 0.25 * i.to_f32() / n.to_f32(); spots.push(pt(edge - bend + bend * std.f32.cos(a), top - bend + bend * std.f32.sin(a))) }
+    for i in 0..(n + 1) { let a = TAU * 0.25 * i.to_f32() / n.to_f32(); spots.push(pt(x0 + r - r * std.f32.sin(a), top + r - r * std.f32.cos(a))) }
+    for i in 0..(n + 1) { let a = TAU * 0.25 * i.to_f32() / n.to_f32(); spots.push(pt(x0 + r - r * std.f32.cos(a), low - r + r * std.f32.sin(a))) }
+    for i in 0..(n + 1) { let a = TAU * 0.25 * i.to_f32() / n.to_f32(); spots.push(pt(edge - bend + bend * std.f32.sin(a), low + bend - bend * std.f32.cos(a))) }
+    for i in 1..spots.len() {
+        let (a, b) = (spots[i - 1], spots[i])
+        if b.y - a.y < 0.01 { continue }
+        c.line(if flip { pt(a.y, a.x) } else { a }, if flip { pt(b.y, b.x) } else { b }, hem(ink))
+        if flip { strip(mut c, pt(a.y, a.x), pt(b.y, b.x), pt(b.y, edge), pt(a.y, edge), ink, ink, true) }
+        else { strip(mut c, a, b, pt(edge, b.y), pt(edge, a.y), ink, ink, true) }
+    }
+}
+
+/// Hasta dónde llegó la mancha en cada ángulo: lóbulos que se adelantan y después se alcanzan.
+fn spill_reach(a: f32, far: f32, part: f32) -> f32 {
+    let lobes = 0.16 * std.f32.sin(3.0 * a + 0.7) + 0.10 * std.f32.sin(5.0 * a + 2.1) + 0.06 * std.f32.sin(9.0 * a)
+    far * part * (1.0 + lobes * swing(ui.clamp01(part)) * 1.4)
+}
+
+priv fn polar(at: ui.canvas.Pt, r: f32, a: f32) -> ui.canvas.Pt { pt(at.x + r * std.f32.cos(a), at.y + r * std.f32.sin(a)) }
+
+/// Tinta que se derrama desde `at` y destapa lo de atrás: pinta todo menos una mancha que crece. `part` de 0 a 1.
+fn paint_spill(mut c: ui.canvas.Ctx, w: f32, h: f32, at: ui.canvas.Pt, part: f32, cover: ui.Color) {
+    let far = std.f32.sqrt(w * w + h * h) * 1.15
+    let out = far * 1.6
+    let n: u64 = 60
+    for i in 0..n {
+        let (a, b) = (TAU * i.to_f32() / n.to_f32(), TAU * ((i + 1) % n).to_f32() / n.to_f32())
+        c.line(polar(at, spill_reach(a, far, part), a), polar(at, spill_reach(b, far, part), b), hem(cover))
+        strip(mut c, polar(at, spill_reach(a, far, part), a), polar(at, spill_reach(b, far, part), b), polar(at, out, b), polar(at, out, a), cover, cover, true)
+    }
+}

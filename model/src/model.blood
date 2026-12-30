@@ -27,6 +27,10 @@ pub struct Device {
     pub notices: Vec<aesy.core.Notice> = []
     pub players: Vec<aesy.core.Player> = []
     pub player: str = ""
+    /// El primero de la lista que mandó: es el que eligió la persona allá.
+    pub lead: str = ""
+    /// Está sonando porque se lo pidieron.
+    pub ringing: bool = false
     /// Cuándo dijo la posición de lo que suena.
     pub heard: u64 = 0
     pub sinks: Vec<aesy.core.Sink> = []
@@ -74,7 +78,16 @@ pub fn Model.at(m: Model, id: str) -> Option<u64> {
 
 pub fn Device.allows(d: Device, feature: str) -> bool { d.allowed.contains(feature) }
 
-/// El reproductor elegido, o el primero que esté sonando.
+/// Si allá eligieron otro, acá también. El que se está mirando se olvida solo cuando deja de existir.
+priv fn Device.follow(mut d: Device, names: Vec<str>) {
+    let first: str = if names.is_empty() { "" } else { names[0].clone() }
+    // Que cambie el primero es que lo eligieron allá, salvo que el de antes se haya cerrado.
+    let chosen = first != d.lead && (d.lead.is_empty() || names.contains(d.lead))
+    d.lead = first.clone()
+    if chosen || !names.contains(d.player) { d.player = first }
+}
+
+/// El que se está mirando: sigue siendo el mismo en pausa. Si todavía no hay, el primero que esté sonando.
 pub fn Device.current(d: Device) -> Option<aesy.core.Player> {
     for p in d.players { if p.name == d.player { return .Some(p.clone()) } }
     for p in d.players { if p.playing == .Some(true) { return .Some(p.clone()) } }
@@ -93,6 +106,7 @@ pub fn Model.apply(mut m: Model, e: std.json.Value, now: u64) -> Option<News> {
             if message is .Theme(theme) { return .Some(.Theme(theme.clone())) }
             if message is .Players(names) {
                 let i = m.at(id)?
+                m.devices[i].follow(names)
                 return .Some(.Players { id, fresh: list_players(mut m.devices[i].players, names) })
             }
             m.put_message(id, message, now)
@@ -128,6 +142,8 @@ priv fn Model.put_devices(mut m: Model, list: std.json.Value) {
                 d.notices = was.notices.clone()
                 d.players = was.players.clone()
                 d.player = was.player.clone()
+                d.lead = was.lead.clone()
+                d.ringing = was.ringing
                 d.heard = was.heard
                 d.sinks = was.sinks.clone()
             }
@@ -173,7 +189,10 @@ priv fn Model.put_message(mut m: Model, id: str, message: aesy.core.Message, now
         .Player(p) => {
             if p.position is .Some(_) { m.devices[i].heard = now }
             put_player(mut m.devices[i].players, p)
+            // Otro empezó a sonar y el que se miraba está callado: se pasa a ese.
+            if p.playing == .Some(true) && !(m.devices[i].current() is .Some(now) && now.playing == .Some(true)) { m.devices[i].player = p.name.clone() }
         }
+        .Ringing(on) => m.devices[i].ringing = on,
         .Sinks(sinks) => m.devices[i].sinks = sinks.clone(),
         .Sink(change) => for k in 0..m.devices[i].sinks.len() {
             if m.devices[i].sinks[k].name == change.name {
@@ -222,6 +241,7 @@ priv fn merge(mut into: aesy.core.Player, p: aesy.core.Player) {
     keep(mut into.volume, p.volume)
     keep(mut into.shuffle, p.shuffle)
     keep(mut into.repeat, p.repeat)
+    keep(mut into.art, p.art)
 }
 
 /// La que se muestra en la línea: la más nueva en curso con ese equipo.

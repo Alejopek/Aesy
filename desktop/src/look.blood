@@ -17,12 +17,56 @@ struct Look {
     on_tint: ui.Color
     error: ui.Color
     on_error: ui.Color
+    tones: Dyes
+    /// Cuánto tapan la ventana y el panel que va encima. En vidrio, menos de 1.
+    pane: f32 = 1.0
+    sheet: f32 = 1.0
+    /// Segundos de vida de la ventana: mueve lo que nunca se queda quieto. Con el movimiento apagado no avanza.
+    time: f32
 }
 
+/// Los colores de cada función, en el orden de `aesy.theme.TONES`.
+@derive(Copy)
+struct Dyes { fill: [ui.Color; 10], ink: [ui.Color; 10], card: [ui.Color; 10] }
+
+@derive(Copy)
+struct Dye { fill: ui.Color, ink: ui.Color, card: ui.Color }
+
+/// Una paleta con todo calculado: sacar un color por función cuesta, y la ventana se dibuja muchas veces por segundo.
+@derive(Copy, Eq)
+struct Paint { base: aesy.theme.Palette, tones: aesy.theme.Tones }
+
+fn Paint.of(p: aesy.theme.Palette) -> Paint { Paint { base: p, tones: p.tones() } }
+
 /// Un cambio de paleta pasa por todos los tonos del medio, sin reiniciar nada.
-fn Look.between(a: aesy.theme.Palette, b: aesy.theme.Palette, t: f32) -> Look {
+/// Lo que tapa el fondo de vidrio si Caelestia no dice otra cosa, y lo que suma el panel.
+const PANE: f32 = 0.8
+priv const SHEET: f32 = 0.45
+/// Con menos, un fondo de pantalla cualquiera se come el texto.
+const CLEAREST: f32 = 0.72
+
+/// La opacidad de la base en `shell.json`, la misma que usan los paneles de Caelestia.
+fn pane_of(shell: str) -> f32 {
+    let doc = std.json.Value.parse(shell) catch { _ => return PANE }
+    if doc.get_view("appearance") is .Some(a) && a.get_view("transparency") is .Some(t) && t.get_view("base") is .Some(b) && b.as_f64() is .Some(base) && base == base {
+        return std.num.clamp<f32>(base.to_f32(), CLEAREST, 0.98)
+    }
+    PANE
+}
+
+fn Look.glass(k: Look, pane: f32, part: f32) -> Look { Look { pane: mix(1.0, pane, ui.clamp01(part)), sheet: mix(1.0, SHEET, ui.clamp01(part)), ..k } }
+
+fn Look.between(from: Paint, to: Paint, t: f32, time: f32) -> Look {
+    let (a, b) = (from.base, to.base)
+    let none = ui.Color.clear()
+    let tones = Dyes { fill: [none; 10], ink: [none; 10], card: [none; 10] }
+    for i in 0u64..10 {
+        tones.fill[i] = blend(from.tones.fill[i], to.tones.fill[i], t)
+        tones.ink[i] = blend(from.tones.ink[i], to.tones.ink[i], t)
+        tones.card[i] = blend(from.tones.card[i], to.tones.card[i], t)
+    }
     Look {
-        dark: b.dark
+        dark: b.dark, tones, time
         surface: blend(a.surface, b.surface, t), low: blend(a.surface_low, b.surface_low, t), high: blend(a.surface_high, b.surface_high, t)
         ink: blend(a.on_surface, b.on_surface, t), soft: blend(a.on_surface_variant, b.on_surface_variant, t), line: blend(a.outline, b.outline, t)
         primary: blend(a.primary, b.primary, t), on_primary: blend(a.on_primary, b.on_primary, t)
@@ -30,6 +74,8 @@ fn Look.between(a: aesy.theme.Palette, b: aesy.theme.Palette, t: f32) -> Look {
         error: blend(a.error, b.error, t), on_error: blend(a.on_error, b.on_error, t)
     }
 }
+
+fn Look.dye(k: Look, tone: aesy.theme.Tone) -> Dye { let i = tone.at(); Dye { fill: k.tones.fill[i], ink: k.tones.ink[i], card: k.tones.card[i] } }
 
 priv fn blend(a: u32, b: u32, t: f32) -> ui.Color { ui.Color.mix_srgb(ui.Color.from_rgb(a, 1.0), ui.Color.from_rgb(b, 1.0), t) }
 
@@ -45,43 +91,76 @@ fn draw_icon(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, in
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_icon(mut c, icon, 0.0, 0.0, size, ink) }
 }
 
+/// Un ícono que hace su gesto al acercarse: la campana se balancea, el engranaje gira. `near` rebota de 0 a 1.
+fn live_icon(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, ink: ui.Color, near: f32) {
+    if near == 0.0 { draw_icon(mut v, key, icon, size, ink); return }
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ => paint_posed(mut c, icon, 0.0, 0.0, size, ink, gesture(icon, near)) }
+}
+
+/// `wet`: de qué color es el líquido que lo llena, si no es un velo de su tinta.
 @derive(Copy)
-struct Skin { bg: ui.Color, ink: ui.Color, radius: f32 = 16.0 }
+struct Skin { bg: ui.Color, ink: ui.Color, radius: f32 = 16.0, time: f32 = 0.0, wet: ui.Color = ui.Color.clear() }
 
-fn Look.filled(k: Look) -> Skin { Skin { bg: k.primary, ink: k.on_primary } }
-fn Look.tonal(k: Look) -> Skin { Skin { bg: k.tint, ink: k.on_tint } }
-fn Look.quiet(k: Look) -> Skin { Skin { bg: k.high, ink: k.ink } }
-fn Look.bare(k: Look) -> Skin { Skin { bg: k.ink.with_alpha(0.0), ink: k.soft } }
-fn Look.danger(k: Look) -> Skin { Skin { bg: k.error, ink: k.on_error } }
+fn Look.filled(k: Look) -> Skin { k.skin(k.primary, k.on_primary) }
+fn Look.tonal(k: Look) -> Skin { k.skin(k.tint, k.on_tint) }
+fn Look.quiet(k: Look) -> Skin { k.skin(k.high, k.ink) }
+fn Look.bare(k: Look) -> Skin { k.skin(k.ink.with_alpha(0.0), k.soft) }
+fn Look.danger(k: Look) -> Skin { k.skin(k.error, k.on_error) }
+fn Look.skin(k: Look, bg: ui.Color, ink: ui.Color) -> Skin { Skin { bg, ink, time: k.time } }
+/// Un botón adentro de una tarjeta de esa función.
+fn Look.inside(k: Look, dye: Dye) -> Skin { k.skin(ui.Color.mix_srgb(dye.card, dye.fill, 0.13), k.ink) }
 
-/// Todo lo que se toca pasa por acá: nombre para el lector de pantalla, foco, y una forma que se redondea al acercarse.
-fn tap(mut v: ui.View<Msg>, key: str, label: str, skin: Skin, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+/// Todo lo que se toca pasa por acá: nombre para el lector de pantalla, foco, y una forma blanda que se hincha al
+/// acercarse. `body` recibe cuánto se acercó, de 0 a 1 y con rebote.
+fn tap(mut v: ui.View<Msg>, key: str, label: str, skin: Skin, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
     v.stack(key, ui.Box { w: b.w, h: b.h, min_w: b.min_w, min_h: b.min_h, max_w: b.max_w }) { v =>
-        let near = v.spring("near", if v.is_hovered(v.scope_id().child("hit")) { 1.0 } else { 0.0 }, motion.POP)
-        let hit = v.style(ui.Style {
-            bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.07 * near)), hover_bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.07 * near))
-            pressed_bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.16)), radius: skin.radius + 6.0 * near, pad: ui.Insets.zero()
-        })
+        let near = v.spring("near", if v.is_hovered(v.scope_id().child("hit")) { 1.0 } else { 0.0 }, JELLY)
+        let bg = ui.Color.over_srgb(skin.bg, skin.ink, 0.07 * ui.clamp01(near))
+        let hit = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.18)), radius: skin.radius + 6.0 * near, pad: ui.Insets.zero() })
         v.button_box("hit", "", .Fill, .Fill, hit, move msg)
         v.describe_label(label)
         v.row("in", ui.Box { style: b.style, w: b.w, h: b.h, gap: b.gap, align: b.align, justify: b.justify, pad: b.pad }) { v =>
             v.decorative()
-            body(mut v)
+            body(mut v, near)
         }
     }
 }
 
-fn pill(mut v: ui.View<Msg>, key: str, icon: Option<aesy.model.Icon>, label: str, skin: Skin, move msg: Msg) {
-    let b = ui.Box { w: .Hug, h: .Fixed(40.0), gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(18.0, 0.0) }
-    tap(mut v, key, label, Skin { radius: 14.0, ..skin }, b, move msg) { v =>
-        if icon is .Some(i) { draw_icon(mut v, "i", i, 18.0, skin.ink) }
-        write(mut v, "t", label, 13.5, MEDIUM, skin.ink)
+/// Al acercarse se llena de líquido desde abajo. Con `grip` no alcanza un clic: hay que mantenerlo hasta que `fill`
+/// llegue a 1, y con el teclado, Enter dos veces.
+fn wet_pill(mut v: ui.View<Msg>, key: str, icon: Option<aesy.model.Icon>, label: str, skin: Skin, fill: f32, grip: Option<str>, move msg: Msg) {
+    let h: f32 = 40.0
+    let w = std.f32.ceil(v.measure_text(label, ui.Font.sized(13.5, MEDIUM))) + 38.0 + (if icon is .Some(_) { 26.0 } else { 0.0 })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { v =>
+        let near = v.spring("near", if v.is_hovered(v.scope_id().child("hit")) { 1.0 } else { 0.0 }, JELLY)
+        let hit = v.style(ui.Style { bg: .Some(skin.bg), hover_bg: .Some(skin.bg), pressed_bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.2)), radius: 14.0 + 6.0 * near, pad: ui.Insets.zero() })
+        v.button_box("hit", "", .Fill, .Fill, hit, move msg)
+        v.describe_label(label)
+        if grip is .Some(id) {
+            v.on_drag { ev => match ev.kind { .Start => .Some(.Hold(id.clone())), .Move => .None, .End | .Cancel => .Some(.LetGo) } }
+            v.on_key(.Enter, ui.Mods {}, .Arm(id.clone()))
+        }
+        let level = if grip is .Some(_) { fill } else { ui.clamp01(near) }
+        if level > 0.01 {
+            let wet = if skin.wet.a > 0.0 { skin.wet } else { skin.ink.with_alpha(0.10) }
+            v.canvas("wet", ui.Size { w, h }) { mut c, _ =>
+                paint_fill(mut c, ui.canvas.Pt.new(w * 0.5, h * 0.5), w * 0.5, h * 0.5, .Round(14.0 + 6.0 * near), Fill { level, crest: 2.6, time: skin.time * 1.6, charging: false, ink: wet, edge: wet })
+            }
+            v.decorative()
+        }
+        v.row("in", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 8.0, align: .Center, justify: .Center }) { v =>
+            v.decorative()
+            if icon is .Some(i) { live_icon(mut v, "i", i, 18.0, skin.ink, near) }
+            write(mut v, "t", label, 13.5, MEDIUM, skin.ink)
+        }
     }
 }
 
+fn pill(mut v: ui.View<Msg>, key: str, icon: Option<aesy.model.Icon>, label: str, skin: Skin, move msg: Msg) { wet_pill(mut v, key, icon, label, skin, 0.0, .None, move msg) }
+
 fn round(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, label: str, size: f32, skin: Skin, move msg: Msg) {
     let b = ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }
-    tap(mut v, key, label, skin, b, move msg) { v => draw_icon(mut v, "i", icon, size * 0.5, skin.ink) }
+    tap(mut v, key, label, skin, b, move msg) { v, near => live_icon(mut v, "i", icon, size * 0.5, skin.ink, near) }
 }
 
 /// La perilla crece al encenderse, como una gota.
@@ -105,9 +184,37 @@ fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg
     }
 }
 
-/// Un grupo con título. Superficies tonales, sin sombras ni desenfoque.
+/// Una tarjeta con pestaña: las dos son un solo cuerpo, unido por una esquina para adentro. El color dice de qué
+/// función es. `tools`: lo que va al lado de la pestaña, sobre el fondo.
+fn pool(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, title: str, tone: aesy.theme.Tone, k: Look, pad: f32, tools: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    let dye = k.dye(tone)
+    let st = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: 22.0, transition: .Curve(HONEY.enter) })
+    v.col(key, ui.Box { style: st, w: .Fill }) { v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(42.0), align: .End }) { v =>
+            let tab = v.style(ui.Style { bg: .Some(dye.card), radii: .Some(ui.CornerRadii { tl: 21.0, tr: 21.0 }) })
+            v.row("tab", ui.Box { style: tab, w: .Hug, h: .Fixed(42.0), gap: 9.0, align: .Center, pad: ui.Insets { left: 12.0, right: 18.0 } }) { v =>
+                let near = v.spring("near", if v.hover_within(v.scope_id()) { 1.0 } else { 0.0 }, JELLY)
+                v.canvas("i", ui.Size { w: 28.0, h: 28.0 }) { mut c, _ =>
+                    paint_cookie(mut c, ui.canvas.Pt.new(14.0, 14.0), 13.0 + near, 8.0, 0.07, k.time * 0.25 + near * 0.8, dye.fill, dye.fill)
+                    paint_posed(mut c, icon, 6.5, 6.5, 15.0, dye.ink, gesture(icon, near))
+                }
+                v.decorative()
+                write(mut v, "title", title, 13.5, MEDIUM, k.ink)
+                v.describe_heading()
+            }
+            v.canvas_static("bend", ui.Size { w: 18.0, h: 18.0 }) { mut c => paint_fillet(mut c, 18.0, false, dye.card) }
+            v.decorative()
+            v.space()
+            v.row("tools", ui.Box { w: .Hug, h: .Fixed(42.0), gap: 6.0, align: .Center }) { v => tools(mut v) }
+        }
+        let st = v.style(ui.Style { bg: .Some(dye.card), radii: .Some(ui.CornerRadii { tr: 24.0, br: 24.0, bl: 24.0 }), clip_children: true })
+        v.col("body", ui.Box { style: st, w: .Fill, gap: 12.0, pad: ui.Insets.all(pad) }) { v => body(mut v) }
+    }
+}
+
+/// Un grupo sin función propia. Superficies tonales, sin sombras ni desenfoque.
 fn card(mut v: ui.View<Msg>, key: str, title: str, k: Look, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { bg: .Some(k.high), radius: 24.0, pad: ui.Insets.all(18.0) })
+    let st = v.style(ui.Style { bg: .Some(k.high), radius: 24.0, pad: ui.Insets.all(18.0), animate: true, fade_enter: true, enter_dy: 22.0, transition: .Curve(HONEY.enter) })
     v.col(key, ui.Box { style: st, gap: 12.0 }) { v =>
         if !title.is_empty() {
             write(mut v, "title", title, 13.5, MEDIUM, k.soft)

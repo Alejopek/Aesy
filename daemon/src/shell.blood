@@ -1,0 +1,96 @@
+namespace aesy.daemon
+
+// Qué reproductor eligió la persona en Caelestia. MPRIS no lo dice: lo sabe el shell, que lo contesta por su socket.
+// shortcut: es el protocolo interno de `qs ipc` (Quickshell 0.3), sin promesa de no cambiar. Si cambia, no se entiende
+// la respuesta y queda la regla de siempre: el que suena. Usar una interfaz pública si Quickshell ofrece una.
+
+priv const SHELL_MS: u64 = 2000
+/// Sin Caelestia no hay a quién preguntarle, y Quickshell deja una carpeta por cada vez que arrancó.
+priv const NO_SHELL_MS: u64 = 60000
+priv const MAX_ANSWER: u64 = 2048
+priv const CALL: u8 = 3
+priv const DONE: u8 = 5
+
+/// Un texto de Qt: el largo en bytes y UTF-16, todo con el byte alto primero. Acá solo pasan nombres en ASCII.
+priv fn put_text(mut out: Vec<u8>, s: str) {
+    put_len(mut out, s.len() * 2)
+    for b in std.bytes.of_str(s) { out.push(0); out.push(b) }
+}
+
+priv fn put_len(mut out: Vec<u8>, n: u64) { for shift in [24u64, 16, 8, 0] { out.push(((n >> shift) & 255).to_u8()) } }
+
+/// `mpris getActive dbusName`: solo pregunta.
+fn shell_question() -> Vec<u8> {
+    let out: Vec<u8> = [CALL]
+    put_text(mut out, "mpris")
+    put_text(mut out, "getActive")
+    put_len(mut out, 1)
+    put_text(mut out, "dbusName")
+    out
+}
+
+/// El nombre en el bus. `.None` si no lo sabe o si ese shell no es Caelestia.
+fn shell_answer(b: [u8]) -> Option<str> {
+    if b.len < 6 || b[0] != DONE || b[1] != 0 { return .None }
+    let n = (b[2].to_u64() << 24) | (b[3].to_u64() << 16) | (b[4].to_u64() << 8) | b[5].to_u64()
+    if n % 2 != 0 || n + 6 != b.len { return .None }
+    let name = ""
+    let i: u64 = 6
+    while i < b.len {
+        let c = b[i + 1]
+        if b[i] != 0 || c <= 32 || c > 126 { return .None }
+        name.push_byte(c)
+        i += 2
+    }
+    .Some(name)
+}
+
+fn Daemon.ask_shell(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    if at.mono < d.desk.shell_at { return }
+    d.desk.shell_at = at.mono + SHELL_MS
+    // Si no contestó a la anterior está colgado: se la corta y se prueba de nuevo.
+    d.drop_shell()
+    if d.desk.players.players().len() < 2 || !d.core.views(at).any({ v => v.paired && v.online && v.allowed.contains(.Media) }) { return }
+    if d.desk.shells.is_empty() {
+        let dir = runtime("quickshell/by-id")
+        for entry in std.sys.Fs.list(dir) ?? [] { d.desk.shells.push("$dir/${entry.name}/ipc.sock") }
+        d.desk.shell_at = at.mono + NO_SHELL_MS
+    }
+    d.knock()
+    if !d.desk.shell_wire.is_empty_linear() { d.desk.shell_at = at.mono + SHELL_MS }
+}
+
+fn Daemon.drop_shell(mut d: Daemon) needs { World } {
+    let wire = d.desk.shell_wire.pop_linear() ?? return
+    wire.free(mut d.poller)
+}
+
+/// Le pregunta al primero que atienda, y descarta a los que no.
+priv fn Daemon.knock(mut d: Daemon) needs { World } {
+    while !d.desk.shells.is_empty() {
+        let path = d.desk.shells[d.desk.shells.len() - 1].clone()
+        let sent: Option<()> = try {
+            d.desk.shell_wire.push_linear(d.plug(path, SHELL)?)
+            d.desk.shell_wire[0].push(shell_question())?
+            d.desk.shell_wire[0].flush(mut d.poller)?
+        }
+        if sent is .Some(_) { return }
+        d.drop_shell()
+        d.desk.shells.truncate(d.desk.shells.len() - 1)
+    }
+}
+
+fn Daemon.shell_ready(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let fresh = std.bytes.Bytes.new()
+    let heard: Option<()> = try d.desk.shell_wire[0].receive(mut fresh)
+    d.drop_shell()
+    // La respuesta entra de sobra en una lectura.
+    if heard is .Some(_) && fresh.len() <= MAX_ANSWER && shell_answer(fresh) is .Some(name) {
+        let changes: Vec<aesy.mpris.Event> = []
+        d.desk.players.prefer(name, mut changes)
+        d.tell_players(at, changes, mut queue)
+        return
+    }
+    d.desk.shells.truncate(d.desk.shells.len() - 1)
+    d.knock()
+}
