@@ -143,6 +143,21 @@ priv fn swatch(mut v: ui.View<Msg>, scheme: aesy.theme.Scheme, on: bool, k: Look
     }
 }
 
+/// Dónde cae lo que llega. Cambiarla reinicia el servicio, que solo puede escribir en la que tenía al arrancar.
+priv fn landing(s: State, k: Look, mut v: ui.View<Msg>) {
+    let now = s.model.folder
+    card(mut v, "folder", s.t("Archivos recibidos", "Received files"), k) { v =>
+        if now.is_empty() { write(mut v, "wait", s.t("Esperando al servicio…", "Waiting for the service…"), 13.5, PLAIN, k.soft); return }
+        write(mut v, "now", s.t("Se guardan en $now", "They are saved in $now"), 13.5, PLAIN, k.ink)
+        if s.settling { write(mut v, "soon", s.t("Cuando el servicio vuelva a arrancar, en ${s.folder}", "Once the service starts again, in ${s.folder}"), 13.0, PLAIN, k.soft) }
+        else if !s.folder.is_empty() && s.folder != now {
+            write(mut v, "lost", s.t("Elegiste ${s.folder}, pero no se está usando. Tiene que existir, y no puede ser tu carpeta personal entera, una oculta ni una temporal.", "You chose ${s.folder}, but it is not in use. It has to exist, and it cannot be your whole home folder, a hidden one or a temporary one."), 13.0, PLAIN, k.error)
+        }
+        if s.passing() { write(mut v, "busy", s.t("Se puede cambiar cuando termine lo que se está pasando.", "You can change it once the current transfer ends."), 13.0, PLAIN, k.soft) }
+        else { v.row("go", ui.Box {}) { v => pill(mut v, "b", .Some(.Folder), s.t("Cambiar carpeta", "Change folder"), Skin { bg: k.low, ink: k.ink }, .Wish(.Folder)) } }
+    }
+}
+
 fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
     head(mut v, s.t("Ajustes", "Settings"), "", k)
     card(mut v, "colours", s.t("Colores", "Colours"), k) { v =>
@@ -182,6 +197,7 @@ fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
         }
     }
     icons(s, k, w, mut v)
+    landing(s, k, mut v)
     card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
         v.row("m", ui.Box { gap: 8.0 }) { v =>
             choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))

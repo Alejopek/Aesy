@@ -28,7 +28,10 @@ head -c 400M /dev/zero > "$o/enorme"
 a send Dos "$o/enorme" >/dev/null & s=$!; hasta 200 bash -c "eza -a $d | rg -q part"; a cancel Dos; wait $s || true
 # Quien recibe termina de leer lo que ya le había llegado: medido, hasta 0,2 s.
 prueba "cancelar no deja restos" hasta 40 bash -c "! eza -a $d | rg -q 'part|enorme'"
-( a send Dos "$o/enorme" >/dev/null || true ) & s=$!; hasta 200 bash -c "eza -a $d | rg -q part"; b allow Uno files off; wait $s || true; sleep 0.2
+( a send Dos "$o/enorme" >/dev/null || true ) & s=$!; hasta 200 bash -c "eza -a $d | rg -q part"
+kill -STOP $pa; sleep 0.3; XDG_RUNTIME_DIR=$tmp/b timeout 0.5 aesy watch > "$tmp/trabado.txt" || true; kill -CONT $pa
+prueba "quien empieza a mirar se entera de un envío trabado" rg -q '"event":"transfer".*"name":"enorme".*"state":"active"' "$tmp/trabado.txt"
+b allow Uno files off; wait $s || true; sleep 0.2
 prueba "PE-2: apagar el permiso corta lo que está en curso" bash -c "! eza -a $d | rg -q 'part|enorme'"
 b allow Uno files on
 t=$(date +%s%N); a send Dos "$o/enorme" >/dev/null; t=$(( ($(date +%s%N) - t) / 1000000 ))

@@ -112,6 +112,8 @@ priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
                 let root = aesy.core.parse_json(line, aesy.core.MAX_PACKET * 2) ?? continue
                 if s.hear_tilt(root) { continue }
                 changed = true
+                // Lo dice al arrancar.
+                if aesy.core.text(root, "event") == .Some("folder") { s.settling = false }
                 if aesy.core.text(root, "event") == .Some("picture") { s.hear_picture(root); continue }
                 if aesy.core.flag(root, "ok") == .Some(false) { s.refused(aesy.core.text(root, "why") ?? "") }
                 if !first { s.see_arrive(root) }
@@ -128,7 +130,7 @@ priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
     changed
 }
 
-priv fn hear_bus(mut s: State, mut links: Links, mut o: Outside) needs { World } {
+priv fn hear_bus(mut s: State, mut links: Links, mut o: Outside, p: aesy.theme.Places) needs { World } {
     if links.bus.is_empty_linear() { return }
     links.bus[0].fill()
     let heard: Vec<aesy.dbus.Message> = []
@@ -141,6 +143,11 @@ priv fn hear_bus(mut s: State, mut links: Links, mut o: Outside) needs { World }
                 .Some(rgb) => { s.source = .Seed { rgb, dark: s.to.base.dark }; s.wishes.push(.Source) }
                 .None => s.say(s.t("De esa imagen no se pudo sacar un color.", "No colour could be taken from that image.")),
             },
+            // Pudo empezar con el diálogo abierto, y reiniciar el servicio lo cortaría.
+            .Folder(path) => if s.passing() { s.say(s.t("Se está pasando un archivo. Cambiala cuando termine.", "A file is on its way. Change it once it ends.")) }
+                // La unidad lee un solo renglón.
+                else if path.contains("\n") || !save(p, "carpeta", path) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) }
+                else { s.folder = path.clone(); s.settling = true; o.start_service("TryRestartUnit") },
             .NoService => s.say(s.t("El servicio no está instalado. El README explica cómo.", "The service is not installed. The README explains how.")),
             .NoDialog => s.say(s.t("Falta el portal del escritorio para elegir archivos (xdg-desktop-portal).", "The desktop portal for choosing files is missing (xdg-desktop-portal).")),
         }
@@ -152,7 +159,8 @@ priv fn grant(mut s: State, mut o: Outside, mut links: Links, p: aesy.theme.Plac
         match wish {
             .Files { folder, .. } => o.choose(wish, if folder { s.t("Elegí carpetas para enviar", "Choose folders to send") } else { s.t("Elegí archivos para enviar", "Choose files to send") }),
             .Image => o.choose(wish, s.t("Elegí una imagen", "Choose an image")),
-            .Start => o.start_service(),
+            .Folder => o.choose(wish, s.t("Elegí dónde guardar lo que llega", "Choose where to save what arrives")),
+            .Start => o.start_service("StartUnit"),
             .Show(path) => o.reveal(path),
             .Prefs => if !save(p, "ventana.json", s.prefs.encode()) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
             .Source => {
@@ -204,7 +212,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
     for dir in [std.path.parent(p.config) ?? "/", p.config.clone()] { let _ = try std.sys.Fs.create_dir(dir) }
     let source = aesy.theme.Source.parse(read("${p.config}/tema.json", MAX_CONFIG)) ?? .Caelestia
     let start = (source.palette(read(p.scheme, MAX_CONFIG)) ?? aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)).layered()
-    let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: Paint.of(start), to: Paint.of(start), now: std.sys.Clock.now() }
+    let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: Paint.of(start), to: Paint.of(start), now: std.sys.Clock.now(), folder: read("${p.config}/carpeta", MAX_CONFIG) }
     // Una versión nueva puede traerlo dibujado de otra manera.
     if s.prefs.icon != USUAL_ICON { let _ = wear_icon(data_home(), s.prefs.icon) }
     let o = Outside { bus: aesy.dbus.Bus.new(own_uid() ?? 0) }
@@ -227,7 +235,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
             s.wire_ready = false
             if hear_daemon(mut s, mut links) { r.invalidate_all() }
         }
-        if s.bus_ready { s.bus_ready = false; hear_bus(mut s, mut links, mut o); r.invalidate_all() }
+        if s.bus_ready { s.bus_ready = false; hear_bus(mut s, mut links, mut o, p); r.invalidate_all() }
         if s.drop_ready { s.drop_ready = false; hear_drop(mut s); r.invalidate_all() }
         if s.palette_ready {
             s.palette_ready = false

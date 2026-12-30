@@ -261,6 +261,19 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
         }
         draw_colours(s, k, w, mut v)
         if !s.icons.is_empty() { draw_icons(s, k, w, mut v) }
+        if s.status.known {
+            card(mut v, "folder", s.t("Archivos recibidos", "Received files"), k) { v =>
+                let chosen = !s.status.folder.is_empty()
+                // Antes de Android 10, sin elegir una, una app solo escribe en la suya.
+                let now = if chosen && s.status.folder_ok { s.status.folder.clone() } else if s.status.sdk > 0 && s.status.sdk < 29 { "Android/data/dev.aesy/files/Download/Aesy" } else { s.t("Descargas/Aesy", "Downloads/Aesy") }
+                v.text("now", s.t("Se guardan en $now.", "They are saved in $now."), body_type(k.ink))
+                if chosen && !s.status.folder_ok { v.text("lost", s.t("Elegiste ${s.status.folder}, pero ahora no se puede usar: quizás la borraste, sacaste la tarjeta o Android le quitó el permiso a Aesy.", "You chose ${s.status.folder}, but it cannot be used now: maybe you deleted it, took out the card, or Android withdrew Aesy's permission."), small_type(k.error)) }
+                v.row("go", WRAP) { v =>
+                    pill(mut v, "b", .Some(.Folder), s.t("Elegir carpeta", "Choose folder"), k.tonal(), .Access("folder"))
+                    if chosen { pill(mut v, "usual", .None, s.t("Volver a la de siempre", "Back to the usual one"), Skin { bg: k.low, ink: k.ink }, .UsualFolder) }
+                }
+            }
+        }
         card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
             v.row("m", WRAP) { v =>
                 choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))

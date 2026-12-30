@@ -65,6 +65,12 @@ object FilesCore {
         throw last ?: IOException("busy")
     }
 
+    /** Como lo va a escribir Android: esos signos no existen en una tarjeta. Buscarla con el nombre original no la encontraría. */
+    fun plainName(name: String): String = name.map { if (it in "\"*/:<>?\\|") '_' else it }.joinToString("")
+
+    /** `primary:Movies/Aesy` es `Movies/Aesy`. La raíz de una tarjeta se queda con su nombre. */
+    fun treeLabel(id: String): String = id.substringAfter(':').ifEmpty { id.substringBefore(':') }
+
     fun isSafeFolder(raw: String): Boolean {
         if (raw.isEmpty()) return true
         if (raw.length > 16 * 201) return false

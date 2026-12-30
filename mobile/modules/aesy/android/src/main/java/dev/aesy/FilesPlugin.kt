@@ -147,7 +147,7 @@ class FilesPlugin(
                     )
                 }
                 emit(no, deviceId, name, true, done, size ?: done, "done", null)
-                notifyDone(no, name)
+                notifyDone(no, name, elsewhere = target.elsewhere)
             } catch (e: TransferException) {
                 target?.abort()
                 emit(no, deviceId, name, true, 0, size, "failed", e.why)
@@ -336,12 +336,14 @@ class FilesPlugin(
 
     private fun saveEmptyFile(deviceId: String, name: String, folder: String) {
         val no = nextNo.getAndIncrement()
+        var target: SavedTarget? = null
         try {
-            val target = createTarget(name, folder)
+            target = createTarget(name, folder)
             target.openOutput().close()
             target.commit()
             emit(no, deviceId, name, true, 0, 0, "done", null)
         } catch (_: Exception) {
+            target?.abort()
             emit(no, deviceId, name, true, 0, 0, "failed", "io")
         }
     }
@@ -364,9 +366,28 @@ class FilesPlugin(
         fun openOutput(): OutputStream
         fun commit()
         fun abort()
+        /** No se pudo usar la carpeta que eligió la persona. */
+        val elsewhere: Boolean get() = false
+    }
+
+    private fun createChosen(name: String, folder: String): SavedTarget? {
+        val part = try {
+            Landing.root(context)?.let { Landing.enter(context, it, folder) }?.let { Landing.reserve(context, it) }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return object : SavedTarget {
+            override fun openOutput(): OutputStream = context.contentResolver.openOutputStream(part) ?: throw TransferException("io")
+            override fun commit() {
+                if (!Landing.settle(context, part, name)) throw TransferException("io")
+            }
+            override fun abort() = Landing.discard(context, part)
+        }
     }
 
     private fun createTarget(name: String, folder: String): SavedTarget {
+        createChosen(name, folder)?.let { return it }
+        val lost = Landing.label(context).isNotEmpty()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val rel = if (folder.isEmpty()) "Download/Aesy" else "Download/Aesy/$folder"
             val values = ContentValues().apply {
@@ -377,6 +398,7 @@ class FilesPlugin(
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw TransferException("io")
             return object : SavedTarget {
+                override val elsewhere = lost
                 override fun openOutput(): OutputStream =
                     resolver.openOutputStream(uri) ?: throw TransferException("io")
                 override fun commit() {
@@ -400,6 +422,7 @@ class FilesPlugin(
             }
             if (!target.createNewFile()) throw TransferException("io")
             return object : SavedTarget {
+                override val elsewhere = lost
                 override fun openOutput(): OutputStream = FileOutputStream(target)
                 override fun commit() {}
                 override fun abort() { target.delete() }
@@ -443,14 +466,14 @@ class FilesPlugin(
         }
     }
 
-    private fun notifyDone(no: Long, name: String, why: String? = null) {
+    private fun notifyDone(no: Long, name: String, why: String? = null, elsewhere: Boolean = false) {
         val ok = why == null
         // Lo que la persona puede arreglar; el resto se ve en la app.
         val hint = when (why) {
             "denied" -> R.string.aesy_share_off
             "ignored" -> R.string.aesy_transfer_ignored
             "full" -> R.string.aesy_transfer_full
-            else -> null
+            else -> if (elsewhere) R.string.aesy_transfer_elsewhere else null
         }
         val title = context.getString(if (ok) R.string.aesy_transfer_done else R.string.aesy_transfer_failed, name)
         val note = Notification.Builder(context, CHANNEL_FILES)

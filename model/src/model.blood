@@ -74,6 +74,8 @@ pub struct Model {
     pub ready: bool = false
     pub devices: Vec<Device> = []
     pub hosts: Vec<str> = []
+    /// Dónde guarda el servicio lo que llega.
+    pub folder: str = ""
     pub transfers: Vec<Transfer> = []
     /// `.None`: la PC no tiene Tailscale, o está apagado.
     pub tailnet: Option<Vec<Peer>> = .None
@@ -109,6 +111,7 @@ pub fn Model.apply(mut m: Model, e: std.json.Value, now: u64) -> Option<News> {
     match aesy.core.text(e, "event")? {
         "devices" => m.put_devices(e.get_view("devices")?),
         "hosts" => m.hosts = aesy.core.strings(e, "hosts"),
+        "folder" => m.folder = aesy.core.text(e, "path")?,
         "tailnet" => {
             let peers: Vec<Peer> = []
             let list = e.get_view("peers")?
@@ -319,7 +322,7 @@ pub fn feature_detail(spanish: bool, feature: str) -> str {
         "ping" => say(spanish, "Un aviso para probar la conexión", "A notice to test the connection"),
         "find" => say(spanish, "Sonar fuerte hasta encontrarlo", "Ring loudly until found"),
         "text" => say(spanish, "Mandar textos y abrir enlaces", "Send text and open links"),
-        "files" => say(spanish, "Mandar y recibir archivos. Llegan a Descargas", "Send and receive files, into Downloads"),
+        "files" => say(spanish, "Mandar y recibir archivos. Dónde llegan se elige en Ajustes", "Send and receive files. Where they arrive is chosen in Settings"),
         "clipboard" => say(spanish, "Copiar en uno y pegar en el otro. No comparte contraseñas marcadas", "Copy on one, paste on the other. Skips marked passwords"),
         "notifications" => say(spanish, "Ver, responder y descartar las del teléfono", "See, answer and dismiss the phone's"),
         "input" => say(spanish, "El otro equipo mueve el mouse y escribe en esta PC", "The other device moves the mouse and types on this PC"),

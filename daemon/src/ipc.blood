@@ -169,8 +169,11 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
             d.answer(i, .None)
             d.tell(i, d.devices_line(at))
             d.tell(i, d.hosts_line())
+            d.tell(i, line { mut w => w.field_str("event", "folder"); w.field_str("path", d.downloads) })
             d.tell(i, d.tailnet_line())
             d.tell(i, d.clips_line())
+            // Las que ya estaban andando: una trabada puede tardar en volver a avisar.
+            for t in 0..d.transfers.len_linear() { if !d.transfers[t].over { d.publish_transfer(t, "active", .None) } }
             d.desk.tail_at = std.num.min(d.desk.tail_at, at.mono)
             for (from, message) in d.replay() { if packet_line(at, from, message) is .Some(bytes) { d.tell(i, bytes) } }
             return

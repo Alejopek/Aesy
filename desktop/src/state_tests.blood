@@ -454,3 +454,20 @@ test "PO-1: el historial del portapapeles llega entero y tocar uno pide solo su 
     let _ = hear(mut s, "{\"event\":\"clips\",\"clips\":[]}", 0)
     assert s.model.clips.is_empty()
 }
+
+/// Lo que contesta el portal al cerrarse el diálogo número `asked`. `code` 0 es que se eligió algo.
+priv fn closed(code: u32, asked: u64) -> aesy.dbus.Message {
+    let options: Vec<(str, aesy.dbus.Value)> = [("uris", aesy.dbus.array_str(["file:///home/a/Mis%20fotos", "file:///home/a/otra"]))]
+    aesy.dbus.Message {
+        kind: .Signal, path: "/org/freedesktop/portal/desktop/request/1_2/aesy$asked", interface: "org.freedesktop.portal.Request", member: "Response"
+        body: [.U32(code), aesy.dbus.dict_sv(options)]
+    }
+}
+
+test "la carpeta para lo que llega es una sola, y cerrar el diálogo no la cambia" {
+    let o = Outside { bus: aesy.dbus.Bus.new(0) }
+    o.choose(.Folder, "")
+    assert o.heard(closed(1, 1)) is .None
+    o.choose(.Folder, "")
+    assert o.heard(closed(0, 1)) is .None && o.heard(closed(0, 2)) == .Some(.Folder("/home/a/Mis fotos"))
+}

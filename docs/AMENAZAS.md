@@ -172,6 +172,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **AR-3.** El tamaño declarado es un tope. Sobrar o faltar bytes invalida la transferencia.
 - **AR-4.** La conexión de datos usa TLS con el certificado fijado del mismo equipo, y va siempre a la
   dirección de la sesión: el paquete solo elige el puerto, entre 1739 y 1764.
+- **AR-5.** Dónde se guarda lo elige la persona en ese mismo equipo: ningún mensaje lo cambia, y en la PC tampoco el servicio.
+  Nunca la carpeta personal entera ni una oculta. Si la elegida no se puede usar, va a Descargas y se avisa.
 
 ### Equipo local
 

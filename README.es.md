@@ -31,14 +31,14 @@ Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Li
 |  |  |
 |---|---|
 | **Notificaciones** | Las ves en la PC, agrupadas por app y con sus imágenes. Respondé, usá sus botones o descartalas. |
-| **Archivos y carpetas** | Arrastralos a la ventana o compartilos desde Android. Entre dos Aesy, las carpetas conservan su estructura y quien manda sabe qué llegó entero. |
-| **Portapapeles y texto** | Copiás de un lado y pegás del otro. Los enlaces se abren en el navegador. |
+| **Archivos y carpetas** | Arrastralos a la ventana o compartilos desde Android. Entre dos Aesy, las carpetas conservan su estructura y quien manda sabe qué llegó entero. En los dos elegís en qué carpeta se guarda. |
+| **Portapapeles y texto** | Copiás de un lado y pegás del otro, y desde los dos ves lo último que copiaste en la PC. Los enlaces se abren en el navegador. |
 | **Touchpad y teclado** | El teléfono mueve el puntero, con gestos de dos y tres dedos, y escribe en cualquier idioma. |
 | **Música y volumen** | Manejás lo que suena, en los dos sentidos y con su carátula. |
 | **Pantalla y cámaras** | Ves la pantalla del teléfono en la PC y, desde Android 12, también sus cámaras. En Hyprland la imagen gira con el teléfono. Usa [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 o más nuevo, que necesita la depuración USB. |
 | **Encontrar el teléfono** | Suena aunque esté en silencio, y cualquiera de los dos lados lo calla. |
 | **Fuera de casa** | Si los dos equipos usan la misma cuenta de [Tailscale](https://tailscale.com), se encuentran solos. |
-| **Una sola cara** | Colores Material You que siguen a tu escritorio, y el teléfono cambia con él. En español y en inglés. |
+| **Una sola cara** | Colores Material You que siguen a tu escritorio, y el teléfono cambia con él. Ocho íconos para elegir. En español y en inglés. |
 
 Habla el protocolo 8 de KDE Connect con código propio: también se empareja con el KDE Connect de otra PC. Todavía faltan SMS,
 llamadas, comandos remotos, diapositivas y ver los archivos del teléfono. [Qué anda y cómo se comprobó](docs/PARIDAD.md).
@@ -56,12 +56,12 @@ Se instala en los dos lados. Todo está en la [página de versiones](https://git
 
 | Sistema | |
 |---|---|
-| **Android 9 o posterior** (arm64) | `Aesy-0.1.1-arm64.apk` |
+| **Android 9 o posterior** (arm64) | `Aesy-0.2.0-arm64.apk` |
 | **Arch Linux** | `yay -S aesy-bin` |
-| **Debian 13, Ubuntu 24.04** o posterior | `sudo apt install ./aesy_0.1.1_amd64.deb` |
-| **Fedora 40** o posterior | `sudo dnf install ./aesy-0.1.1-1.x86_64.rpm` |
-| **Cualquier otro** con systemd, glibc 2.39 y OpenSSL 3 | `Aesy-0.1.1-x86_64.AppImage` |
-| **Solo los binarios**, para cualquier carpeta | `aesy-0.1.1-linux-x86_64.tar.gz` |
+| **Debian 13, Ubuntu 24.04** o posterior | `sudo apt install ./aesy_0.2.0_amd64.deb` |
+| **Fedora 40** o posterior | `sudo dnf install ./aesy-0.2.0-1.x86_64.rpm` |
+| **Cualquier otro** con systemd, glibc 2.39 y OpenSSL 3 | `Aesy-0.2.0-x86_64.AppImage` |
+| **Solo los binarios**, para cualquier carpeta | `aesy-0.2.0-linux-x86_64.tar.gz` |
 
 Hace falta Wayland y una placa con Vulkan u OpenGL. El touchpad, el teclado y el portapapeles le piden al compositor
 protocolos que tienen Hyprland, Sway, niri y otros, y GNOME no. Por ahora solo se usó en Hyprland.
@@ -84,7 +84,7 @@ firewall en la PC, abrí UDP 1716 y TCP 1716 a 1764. Aesy puede convivir con KDE
 - Lo que mandás va por TLS, directo de un equipo al otro. Cada uno recuerda el certificado del otro, y si cambia se corta la
   conexión. Solo el saludo con el que se encuentran, que lleva el nombre del equipo, va sin cifrar.
 - Los permisos son por equipo y por función. Archivos, portapapeles, touchpad y teclado empiezan apagados.
-- El servicio corre sin root, encerrado por systemd: de tu carpeta personal solo puede escribir en la suya y en Descargas.
+- El servicio corre sin root, encerrado por systemd: de tu carpeta personal solo puede escribir en la suya y en la que elegiste para lo que llega.
 - Sin telemetría. Hay dos cosas que usan internet, y las dos se ven en Ajustes: las carátulas que un reproductor solo da
   como dirección web, y **Buscar actualización**, solo cuando lo tocás.
 

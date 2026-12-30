@@ -124,6 +124,10 @@ fn downloads_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { Setup } {
     }
     let .Some(home) = std.sys.Env.var("HOME") else { fail Setup.NoHome }
     let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    // Sin la unidad, la que eligió la persona en la ventana se lee acá.
+    let chosen = ((std.sys.Fs.read_regular_bounded_nofollow("$config/aesy/carpeta", 4096) ?? std.bytes.Bytes.new()).to_str() ?? "").clone()
+    // Con `/.`, un archivo no cuenta como que está.
+    if chosen.starts_with("/") && (try std.sys.Fs.exists("$chosen/.")).ok() == .Some(true) { return chosen }
     let text = (std.sys.Fs.read_regular_bounded_nofollow("$config/user-dirs.dirs", 65536) ?? std.bytes.Bytes.new()).to_str() ?? ""
     for raw in std.text.split(text, "\n") {
         let line = raw.trim()

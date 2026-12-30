@@ -60,5 +60,22 @@ sin_descargas() {
     una_vez
 }
 prueba "sin carpeta de descargas no se abre la personal" sin_descargas
+# AR-5: la carpeta que eligió la persona en la ventana. Si no sirve, todo sigue llegando a Descargas.
+elegida() { # CARPETA ORDEN
+    printf %s "$1" >"$dir/cfg/aesy/carpeta"
+    echo "$2" >"$dir/orden"
+    unidad aesy-prueba-adentro "/bin/sh $dir/orden"
+    sed -i "/ExecPaths=/d; s|^Environment=|&HOME=$sola |" "$unidades/aesy-prueba-adentro.service"
+    una_vez
+}
+mkdir -p "$sola/Mis cosas ñ" "$sola/.oculta" "$sola/Fotos"; ln -s "$sola" "$sola/Fotos/vuelta"
+a_descargas="[ \"\$(readlink '$dir/cfg/aesy/descargas')\" = '$sola/Downloads' ] && touch '$sola/Downloads/si'"
+prueba "escribe en la carpeta elegida" elegida "$sola/Mis cosas ñ" "touch '$sola/Mis cosas ñ/si' && ! touch '$sola/Downloads/no' && ! touch '$sola/no'"
+prueba "y no puede elegir otra" elegida "$sola/Mis cosas ñ" "! touch '$dir/cfg/aesy/carpeta'"
+for mala in "$sola" "$sola/" / /home "$sola/Fotos/vuelta" "$sola/.oculta" "$sola/no está" "" "Fotos" /tmp /usr; do
+    prueba "elegir «$mala» no abre nada" elegida "$mala" "$a_descargas && ! touch '$sola/no' && ! touch '$sola/.oculta/no'"
+done
+rm "$dir/cfg/aesy/carpeta"
+
 if compgen -G "$HOME/.ssh/*" >/dev/null; then prueba "no ve las claves SSH" adentro "! ls '$HOME'/.ssh/*"; fi
 exit $fallas

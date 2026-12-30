@@ -13,13 +13,13 @@ struct Outside {
 }
 
 @derive(Eq, Show)
-enum Answer { Files { id: str, paths: Vec<str> }, Image(str), NoService, NoDialog }
+enum Answer { Files { id: str, paths: Vec<str> }, Image(str), Folder(str), NoService, NoDialog }
 
 fn Outside.choose(mut o: Outside, wish: Wish, title: str) {
     o.asked += 1
-    let folder = wish is .Files { folder: true, .. }
+    let folder = wish is .Files { folder: true, .. } | .Folder
     let options: Vec<(str, aesy.dbus.Value)> = [
-        ("handle_token", .Str("aesy${o.asked}")), ("multiple", .Bool(!(wish is .Image))), ("directory", .Bool(folder))
+        ("handle_token", .Str("aesy${o.asked}")), ("multiple", .Bool(wish is .Files { .. })), ("directory", .Bool(folder))
     ]
     o.dialog = .Some(wish.clone())
     let _ = try o.bus.call(aesy.dbus.Message {
@@ -43,10 +43,11 @@ fn Outside.browse(mut o: Outside, address: str) {
     })
 }
 
-fn Outside.start_service(mut o: Outside) {
+/// `member`: `StartUnit`, o `TryRestartUnit` para que vuelva a mirar dónde guardar. Ese no lo enciende si estaba apagado.
+fn Outside.start_service(mut o: Outside, member: str) {
     o.start = (try o.bus.call(aesy.dbus.Message {
         kind: .Call, destination: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1"
-        interface: "org.freedesktop.systemd1.Manager", member: "StartUnit", body: [.Str("aesy.service"), .Str("replace")]
+        interface: "org.freedesktop.systemd1.Manager", member: member.clone(), body: [.Str("aesy.service"), .Str("replace")]
     })).ok()
 }
 
@@ -67,6 +68,7 @@ fn Outside.heard(mut o: Outside, m: aesy.dbus.Message) -> Option<Answer> {
     match wish {
         .Files { id, .. } => .Some(.Files { id: id.clone(), paths }),
         .Image => .Some(.Image(paths[0].clone())),
+        .Folder => .Some(.Folder(paths[0].clone())),
         _ => .None,
     }
 }

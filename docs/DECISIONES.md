@@ -431,3 +431,23 @@ la pantalla que se abrió desde la entrada apagada (visto en el emulador). Las n
 que después del cambio ya no existe. El acceso directo de la pantalla de inicio puede perderse al cambiar, y la app lo avisa.
 
 La marca viva de la ventana y la de la barra de estado no cambian con el ícono.
+
+## 2026-12-30 · Elegir dónde se guarda lo que llega
+
+En la PC la elige la ventana, con el diálogo del portal, y queda escrita en `~/.config/aesy/carpeta`, que el servicio no puede
+tocar. Quien decide si sirve es la unidad, antes de arrancar y fuera del encierro: el servicio solo puede escribir en esa, y por
+eso cambiarla lo reinicia. No valen la carpeta personal entera ni las que la contienen, las ocultas (desde un teléfono se podría
+dejar algo que arranque solo) ni las temporales, que el servicio tiene aparte. Si no sirve o no está, como un disco sin montar,
+todo sigue llegando a Descargas y la ventana lo dice.
+
+Se descartó pedírselo al servicio por el IPC: sería el encerrado eligiendo su encierro. Mientras se pasa un archivo no se puede
+cambiar, porque reiniciar lo cortaría. El historial del portapapeles también se pierde, porque vive en memoria.
+
+En Android la elige la persona en el selector del sistema, que le da a Aesy permiso sobre esa sola carpeta. Android no deja elegir
+Descargas entera, así que hay un botón para volver a Descargas/Aesy. Lo que baja lleva otro nombre hasta que está completo. El
+permiso de la anterior se devuelve cuando el servicio vuelve a arrancar, porque algo que esté bajando todavía lo necesita.
+
+La revisión encontró que Android puede dar el mismo nombre a dos archivos iguales que terminan juntos, y que cambia signos como `:`
+en los nombres de carpeta: buscándola con el original se hacía una por archivo. Queda sin resolver, por raro: si se saca la tarjeta
+en medio de una bajada, el pedazo queda ahí con nombre oculto. Y si en la carpeta elegida ya hay un archivo llamado como la que
+llega, cada archivo cae en una carpeta numerada; no se pierde nada.

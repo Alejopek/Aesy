@@ -46,4 +46,5 @@
     <string name="aesy_transfer_failed">Failed: %1$s</string>
     <string name="aesy_transfer_ignored">The other device did not take it. Check that it allows files.</string>
     <string name="aesy_transfer_full">No space left</string>
+    <string name="aesy_transfer_elsewhere">The folder you chose could not be used: it is in the usual one.</string>
 </resources>

@@ -5,13 +5,16 @@ priv const HEAD: str = "root/nav/home/page/body/head/title"
 priv const DETAIL: str = "root/nav/home/page/body/head/detail"
 priv const NO_ICONS: str = "{\"ok\":true,\"icons\":[]}"
 
+/// Cómo dice Android que está todo. `more`: lo que además cuenta.
+priv fn status(more: str) -> str { "{\"ok\":true,\"notifications\":true,\"post\":true,\"battery\":true,\"maker\":\"xiaomi\",\"language\":\"es\",\"accent\":8421504$more}" }
+
 /// Abierta, con los ajustes leídos y el servicio en marcha. Sin sonidos: también son pedidos al servicio, y taparían los otros.
 priv fn open(events: str) -> native.Test<State, Msg> {
     let t = native.Test.open<State, Msg>(init(), draw, on)
     t.reply("storage", 200, "{\"sound\":false}")
     t.reply("Aesy", 200, "true")
     t.reply("Aesy", 200, "{\"ok\":true,\"events\":[$events]}")
-    t.reply("Aesy", 200, "{\"ok\":true,\"notifications\":true,\"post\":true,\"battery\":true,\"maker\":\"xiaomi\",\"language\":\"es\",\"accent\":8421504}")
+    t.reply("Aesy", 200, status(""))
     t
 }
 
@@ -295,6 +298,7 @@ test "todas las pantallas se dibujan en los dos idiomas" {
         let nord = (aesy.theme.Source.Scheme("nord")).palette("") ?? aesy.theme.Palette.from_seed(0, true)
         assert t.app.state.to == nord.layered()
         t.tap("root/nav/settings/page/body/filter/go/b")
+        t.reply("Aesy", 200, status(""))
         t.reply("Aesy", 200, NO_ICONS)
         t.reply("Aesy", 200, "{\"ok\":true,\"apps\":[{\"package\":\"org.x\",\"name\":\"Equis\",\"on\":true}]}")
         assert t.prop("root/nav/apps/page/body/list/org.x", "accessibilityLabel") == (if language == "es" { "Equis, encendido" } else { "Equis, on" })
@@ -386,6 +390,7 @@ test "al apagar las portadas de internet, la que venía en camino no se muestra"
     // La primera respuesta es la del pedido viejo; con la última, el servicio ya las apagó.
     t.reply("Aesy", 200, "{\"ok\":true}")
     assert covers_asked(t) == 0
+    t.reply("Aesy", 200, status(",\"web_covers\":true"))
     t.reply("Aesy", 200, NO_ICONS)
     assert covers_asked(t) == 0
     t.reply("Aesy", 200, "{\"ok\":true}")
@@ -440,10 +445,28 @@ test "el ícono se elige entre los que dibuja Android, y queda marcado" {
     let t = open(devices(PC))
     t.tap("root/nav/home/page/body/top/settings")
     assert t.called("Aesy", "request").contains("icons")
+    t.reply("Aesy", 200, status(""))
     t.reply("Aesy", 200, "{\"ok\":true,\"icons\":[{\"id\":\"colibri\",\"data\":\"AA==\"},{\"id\":\"hilo_plano\",\"data\":\"AA==\"}]}")
     let one = "root/nav/settings/page/body/icon/rtrue/hilo_plano"
     assert t.prop(one, "accessibilityLabel") == "Hilo, Clásico"
     t.tap(one)
     assert t.called("Aesy", "request") == argument("{\"do\":\"icon\",\"id\":\"hilo_plano\"}")
     assert t.prop(one, "accessibilityLabel") == "Hilo, Clásico, elegido"
+}
+
+test "la carpeta para lo que llega se elige en Android, y si no se puede usar lo dice" {
+    let card = "root/nav/settings/page/body/folder"
+    for (folder, ok, now) in [("", false, "Se guardan en Descargas/Aesy."), ("Movies/Cosas", true, "Se guardan en Movies/Cosas."), ("Movies/Cosas", false, "Se guardan en Descargas/Aesy.")] {
+        let t = open(devices(PC))
+        t.tap("root/nav/home/page/body/top/settings")
+        // Se vuelve a preguntar cada vez que se abre: la carpeta pudo haberse borrado.
+        t.reply("Aesy", 200, status(",\"folder\":\"$folder\",\"folder_ok\":$ok"))
+        assert t.text("$card/now") == now
+        assert t.has("$card/lost") == (!folder.is_empty() && !ok) && t.has("$card/go/usual") == !folder.is_empty()
+        t.tap("$card/go/b")
+        assert t.called("Aesy", "request") == argument("{\"do\":\"open\",\"what\":\"folder\"}")
+        if folder.is_empty() { continue }
+        t.tap("$card/go/usual")
+        assert t.called("Aesy", "request") == argument("{\"do\":\"folder_usual\"}") && !t.has("$card/go/usual")
+    }
 }

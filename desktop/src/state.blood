@@ -50,7 +50,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon }
+enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -151,6 +151,10 @@ struct State {
     clipping: bool = false
     mirror: Mirror = .Idle
     release: aesy.model.Release = .Idle
+    /// La que eligió la persona. La que de verdad se usa la dice el servicio.
+    folder: str = ""
+    /// Recién elegida: falta que el servicio vuelva a arrancar.
+    settling: bool = false
     news_due: bool = false
     /// De qué equipo es.
     mirror_of: str = ""
@@ -196,6 +200,9 @@ struct State {
 }
 
 fn State.t(s: State, es: str, en: str) -> str { if s.prefs.spanish { es.clone() } else { en.clone() } }
+
+/// Hay un archivo yendo o viniendo.
+fn State.passing(s: State) -> bool { s.model.transfers.any({ t => t.progress is .Active }) }
 
 fn State.set_palette(mut s: State, p: aesy.theme.Palette) {
     let p = Paint.of(p.layered())

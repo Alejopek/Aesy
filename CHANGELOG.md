@@ -1,10 +1,12 @@
 # Changelog
 
-## 0.2.0 · sin publicar
+## 0.2.0 · 2026-12-30
 
 - Clipboard history of the PC, in the window and on the phone: the last 30 texts of the day, kept only in memory. Android does not
   let any app read the phone's own history. *Historial del portapapeles de la PC, en la ventana y en el teléfono: los últimos 30
   textos del día, solo en memoria. Android no deja leer el del teléfono.*
+- Choose the folder where received files are saved, on the PC and on the phone. *Elegir en qué carpeta se guarda lo que llega, en
+  la PC y en el teléfono.*
 - A new icon, and eight to choose from in Settings, on the PC and on the phone. *Ícono nuevo, y ocho para elegir en Ajustes, en la
   PC y en el teléfono.*
 - Glass is more transparent, and stays readable with every palette. *El vidrio es más transparente, y se lee con todas las

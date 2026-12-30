@@ -45,6 +45,10 @@ struct Status {
     web_covers: bool = false
     /// El ícono del lanzador.
     icon: str = ""
+    /// Dónde guardar lo que llega, si la persona eligió otra carpeta, y si ahora se puede usar.
+    folder: str = ""
+    folder_ok: bool = false
+    sdk: u64 = 0
     maker: str = ""
     language: str = ""
     accent: Option<u32> = .None
@@ -160,6 +164,8 @@ pub enum Msg {
     Key(u64)
     Filter { id: str, on: bool }
     Access(str)
+    /// Lo que llega vuelve a Descargas/Aesy.
+    UsualFolder
     Hush(u64)
     Spill
     Sound(bool)
@@ -467,7 +473,7 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
         }
         .Status => {
             s.status = Status {
-                known: true, remote_media: aesy.core.yes(o, "remote_media"), web_covers: aesy.core.yes(o, "web_covers"), icon: aesy.core.text(o, "icon") ?? "", notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
+                known: true, remote_media: aesy.core.yes(o, "remote_media"), web_covers: aesy.core.yes(o, "web_covers"), icon: aesy.core.text(o, "icon") ?? "", folder: aesy.core.text(o, "folder") ?? "", folder_ok: aesy.core.yes(o, "folder_ok"), sdk: aesy.core.count(o, "sdk") ?? 0, notifications: aesy.core.yes(o, "notifications"), post: aesy.core.yes(o, "post"), battery: aesy.core.yes(o, "battery")
                 maker: aesy.core.text(o, "maker") ?? "", language: aesy.core.text(o, "language") ?? ""
                 accent: if aesy.core.count(o, "accent") is .Some(rgb) && rgb <= 0xffffff { .Some(rgb.to_u32()) } else { .None }
             }
@@ -634,6 +640,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             // Anunciarse de nuevo hace que los demás contesten.
             if page is .Add { cmds.call("Aesy", "start", "[]") }
             if page is .Apps { s.ask(.Apps, request("apps", { mut _ => })) }
+            // Un permiso o la carpeta elegida pueden haberse ido mientras tanto.
+            if page is .Settings { s.ask(.Status, request("status", { mut _ => })) }
             if page is .Settings && s.icons.is_empty() { s.ask(.Icons, request("icons", { mut _ => })) }
             s.ask_clips()
         }
@@ -722,6 +730,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.ask(.Order, request("app", { mut o => o.field_str("package", id); o.field_bool("on", on) }))
         }
         .Access(what) => s.ask(.Order, request("open", { mut o => o.field_str("what", what) })),
+        .UsualFolder => { s.status.folder = ""; s.ask(.Order, request("folder_usual", { mut _ => })) }
         .Hush(no) => if no == s.toast_no { s.toast = "" }
         .Spill => s.spilled = !s.spilled,
         .Sound(on) => { s.prefs.sound = on; cmds.save("prefs", s.prefs.encode()); if on { s.cue(.On, mut cmds) } }
@@ -742,7 +751,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
 /// Lo que se deja hacer, dicho desde el teléfono.
 fn permit_detail(s: State, feature: str) -> str {
     match feature {
-        "files" => s.t("Mandar y recibir archivos. Llegan a Descargas", "Send and receive files, into Downloads"),
+        "files" => s.t("Mandar y recibir archivos. Dónde llegan se elige en Ajustes", "Send and receive files. Where they arrive is chosen in Settings"),
         "notifications" => s.t("La PC ve, responde y descarta tus avisos", "The PC sees, answers and dismisses your notifications"),
         "input" => s.t("Usar el teléfono como mouse y teclado de la PC", "Use the phone as the PC's mouse and keyboard"),
         "theme" => s.t("Usar en el teléfono los colores de la PC", "Use the PC's colours on the phone"),

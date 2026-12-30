@@ -502,6 +502,8 @@ with open(f"{tmp}/a ñ.txt", "w") as f:
     f.write("hola")
 tel.pedir("file", paths=[f"{tmp}/a ñ.txt"])
 archivo = nota("Archivo recibido")
+carpeta = json.loads(pc.evento(event="folder")[1])["path"]
+prueba("el servicio guarda en la que eligió la persona, y lo dice", carpeta == f"{tmp}/a/bajadas" and os.path.isfile(f"{carpeta}/a ñ.txt"))
 bus.orden(f"act {archivo} show")
 prueba("mostrar un archivo recibido en su carpeta", bus.cinta.espera(lambda l: l.startswith("ShowItems file://") and l.endswith("/a%20%C3%B1.txt")) is not None)
 

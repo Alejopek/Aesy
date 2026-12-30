@@ -31,14 +31,14 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 |  |  |
 |---|---|
 | **Notifications** | See them on the PC grouped by app, with their pictures. Reply, use their buttons or dismiss them. |
-| **Files and folders** | Drag them onto the window, or share them from Android. Between two Aesy, folders keep their structure and the sender knows what arrived whole. |
-| **Clipboard and text** | Copy on one side, paste on the other. Links open in the browser. |
+| **Files and folders** | Drag them onto the window, or share them from Android. Between two Aesy, folders keep their structure and the sender knows what arrived whole. On both you choose the folder they land in. |
+| **Clipboard and text** | Copy on one side, paste on the other, and see the last things you copied on the PC from either one. Links open in the browser. |
 | **Touchpad and keyboard** | The phone moves the pointer, with two and three finger gestures, and types in any language. |
 | **Music and volume** | Control what is playing, in both directions, with its cover. |
 | **Screen and cameras** | See the phone's screen and, from Android 12, its cameras on the PC. On Hyprland the picture turns with the phone. It uses [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 or later, which needs USB debugging. |
 | **Find my phone** | It rings even when silenced, and either side can stop it. |
 | **Away from home** | If both devices use the same [Tailscale](https://tailscale.com) account, they find each other. |
-| **One look** | Material You colours that follow your desktop, and the phone changes with it. English and Spanish. |
+| **One look** | Material You colours that follow your desktop, and the phone changes with it. Eight icons to choose from. English and Spanish. |
 
 It speaks KDE Connect's protocol, version 8, with its own code: it also pairs with KDE Connect on another PC. SMS, calls,
 remote commands, slides and browsing the phone's files are not there yet. [What works, and how it was checked](docs/PARIDAD.md).
@@ -56,12 +56,12 @@ Install it on both sides. Every file is on the [releases page](https://github.co
 
 | System | |
 |---|---|
-| **Android 9 or later** (arm64) | `Aesy-0.1.1-arm64.apk` |
+| **Android 9 or later** (arm64) | `Aesy-0.2.0-arm64.apk` |
 | **Arch Linux** | `yay -S aesy-bin` |
-| **Debian 13, Ubuntu 24.04** or later | `sudo apt install ./aesy_0.1.1_amd64.deb` |
-| **Fedora 40** or later | `sudo dnf install ./aesy-0.1.1-1.x86_64.rpm` |
-| **Any other** with systemd, glibc 2.39 and OpenSSL 3 | `Aesy-0.1.1-x86_64.AppImage` |
-| **Just the binaries**, for any folder | `aesy-0.1.1-linux-x86_64.tar.gz` |
+| **Debian 13, Ubuntu 24.04** or later | `sudo apt install ./aesy_0.2.0_amd64.deb` |
+| **Fedora 40** or later | `sudo dnf install ./aesy-0.2.0-1.x86_64.rpm` |
+| **Any other** with systemd, glibc 2.39 and OpenSSL 3 | `Aesy-0.2.0-x86_64.AppImage` |
+| **Just the binaries**, for any folder | `aesy-0.2.0-linux-x86_64.tar.gz` |
 
 You need Wayland and a graphics card with Vulkan or OpenGL. The touchpad, the keyboard and the clipboard ask the
 compositor for protocols that Hyprland, Sway, niri and others have, and GNOME does not. So far it has only been used on Hyprland.
@@ -84,7 +84,7 @@ PC, open UDP 1716 and TCP 1716 to 1764. Aesy can live next to KDE Connect.
 - What you send goes over TLS, straight from one device to the other. Each one remembers the other's certificate, and if it
   changes the connection is refused. Only the greeting that lets them find each other, with the device's name, is in the clear.
 - Permissions are set per device and per feature. Files, clipboard, touchpad and keyboard start off.
-- The service runs without root, inside a systemd sandbox: in your home it can only write to its own folder and to Downloads.
+- The service runs without root, inside a systemd sandbox: in your home it can only write to its own folder and to the one where files arrive.
 - No telemetry. Two things use the internet, and you can see both in Settings: covers that a player only gives as a web
   address, and **Check for updates**, only when you tap it.
 

@@ -144,6 +144,7 @@ class AesyService : Service() {
         serverSocket = tcp
 
         batteryPlugin = BatteryPlugin(this)
+        Landing.tidy(this)
         filesPlugin = FilesPlugin(
             context = this,
             identity = identity,
@@ -380,6 +381,10 @@ class AesyService : Service() {
             remoteMediaPlugin.recover()
             return JsonObj().put("ok", true).toJson()
         }
+        if (parsed.str("do") == "folder_usual") {
+            Landing.choose(this, null)
+            return JsonObj().put("ok", true).toJson()
+        }
         // Solo cuando la persona toca el botón. Se entera GitHub, que ve la dirección de internet del teléfono y nada más.
         if (parsed.str("do") == "release") {
             // De a una: si ya se está preguntando, esa respuesta vale para los dos toques.
@@ -391,7 +396,7 @@ class AesyService : Service() {
         }
         if (parsed.str("do") == "open") {
             val what = parsed.str("what") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
-            if (what !in setOf("notifications", "post", "battery", "autostart", "app", "release")) {
+            if (what !in setOf("notifications", "post", "battery", "autostart", "app", "release", "folder")) {
                 return JsonObj().put("ok", false).put("why", "bad").toJson()
             }
             startActivity(Intent(this, AccessActivity::class.java)
@@ -489,6 +494,8 @@ class AesyService : Service() {
             .put("remote_media", getSharedPreferences(PREFS_REMOTE_MEDIA, Context.MODE_PRIVATE).getBoolean(KEY_REMOTE_MEDIA, true))
             .put("web_covers", picturePlugin.webCovers)
             .put("icon", AppIcon.current(this))
+            .put("folder", Landing.label(this))
+            .put("folder_ok", Landing.root(this) != null)
         out.put("accent", accent?.let { JsonNum(it.toString()) } ?: JsonNull)
         return out.toJson()
     }

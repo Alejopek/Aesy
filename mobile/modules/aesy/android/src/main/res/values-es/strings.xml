@@ -46,4 +46,5 @@
     <string name="aesy_transfer_failed">Falló: %1$s</string>
     <string name="aesy_transfer_ignored">El otro equipo no lo aceptó. Fijate que tenga permitidos los archivos.</string>
     <string name="aesy_transfer_full">No queda lugar</string>
+    <string name="aesy_transfer_elsewhere">No se pudo usar la carpeta que elegiste: quedó en la de siempre.</string>
 </resources>

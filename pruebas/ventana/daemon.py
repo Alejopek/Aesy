@@ -23,6 +23,7 @@ def transfer(no, name, done, total, state, incoming=False, **more):
 
 
 HOSTS = {"event": "hosts", "hosts": ["192.168.1.77"]}
+FOLDER = {"event": "folder", "path": "/home/ana/Descargas"}
 TAILNET = {"event": "tailnet", "on": True, "peers": [{"name": "redmi-note-13", "kind": "phone", "ip": "100.101.7.20", "online": True},
                                                      {"name": "vps", "kind": "desktop", "ip": "100.88.3.4", "online": False}]}
 BATTERY = packet("battery", currentCharge=82, isCharging=False, thresholdEvent=0)
@@ -88,7 +89,7 @@ def showcase():
 
 SCENES = {
     "nadie": [devices()],
-    "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, TAILNET, BATTERY, *NOTICES, *MEDIA],
+    "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, FOLDER, TAILNET, BATTERY, *NOTICES, *MEDIA],
     "avisos": [devices(PHONE), BATTERY, *MANY],
     "responder": [devices(PHONE), BATTERY, *MANY, {"event": "reply", "id": PHONE["id"], "notice": "Mensajes5"}],
     "enviando": [devices(PHONE, LAPTOP), BATTERY, transfer(2, "fotos/IMG_2041.jpg", 0, 9000000, "failed", why="integrity"),

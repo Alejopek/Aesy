@@ -10,7 +10,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 
-/** Abre la pantalla de Android de cada permiso, o la página de versiones. Nunca cambia un ajuste por su cuenta. */
+/** Abre la pantalla de Android de cada permiso, la de elegir carpeta o la página de versiones. Nunca cambia un ajuste por su cuenta. */
 class AccessActivity : Activity() {
     private val self get() = Uri.parse("package:$packageName")
 
@@ -27,6 +27,12 @@ class AccessActivity : Activity() {
             "autostart" -> open(Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"))
             "app" -> open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self))
             "post" -> askToPost()
+            "folder" -> try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(Intent.EXTRA_LOCAL_ONLY, true), 1)
+            } catch (_: Exception) {
+                finish()
+            }
             "release" -> open(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)), otherwise = null)
             else -> finish()
         }
@@ -54,6 +60,13 @@ class AccessActivity : Activity() {
         }
         prefs.edit().putBoolean("post_requested", true).apply()
         requestPermissions(arrayOf(name), 1)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val tree = data?.data
+        if (resultCode == RESULT_OK && tree != null) try { Landing.choose(this, tree) } catch (_: SecurityException) {}
+        finish()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = finish()

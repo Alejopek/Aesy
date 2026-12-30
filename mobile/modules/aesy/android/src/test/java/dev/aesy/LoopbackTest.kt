@@ -814,6 +814,8 @@ object LoopbackTest {
 
     private fun testFilesCore() {
         // AR-1: carpetas relativas seguras y rechazo de rutas peligrosas.
+        check(FilesCore.plainName("Viaje: 2026 ñ?") == "Viaje_ 2026 ñ_", "folder name as Android writes it")
+        check(FilesCore.treeLabel("primary:Movies/Aesy") == "Movies/Aesy" && FilesCore.treeLabel("12AB-34CD:") == "12AB-34CD", "folder label")
         check(FilesCore.isSafeFolder(""), "AR-1: empty folder should be valid")
         check(FilesCore.isSafeFolder("viaje/dia 1"), "AR-1: relative folder should be valid")
         check(!FilesCore.isSafeFolder("../etc"), "AR-1: parent traversal must be rejected")
