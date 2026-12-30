@@ -284,6 +284,8 @@ class AesyService : Service() {
         eng.start { ok ->
             if (ok) {
                 fatalError = null
+                // Sin ningún equipo nadie más cambia el «Iniciando…».
+                nm.notify(NOTIF_ID, buildNotification(getString(R.string.aesy_status_no_devices)))
                 startTcpAccept(tcp, eng)
                 startUdpListener(eng)
                 registerNetworkCallback()
