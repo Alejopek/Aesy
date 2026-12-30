@@ -129,7 +129,8 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **IM-3.** El teléfono baja esa carátula, con un interruptor en Ajustes. La dirección la elige un programa de la PC, así
   que se trata como ajena: solo `https` en el puerto 443, con nombre y sin usuario ni IP escrita; el nombre no puede
   resolver a una red privada, local ni de Tailscale; sin proxy, sin seguir redirecciones, sin cookies; 2 MiB, 15 segundos y
-  32 MiB por hora. Quien sirve la imagen ve la IP del teléfono y qué carátula pidió. **Límite:** un equipo de la propia
+  32 MiB por hora, contando lo que se baja y no sirve. La cuenta es del proceso: si Android lo cierra, empieza de nuevo.
+  Apagar el interruptor corta la que está bajando y vacía la cola. Quien sirve la imagen ve la IP del teléfono y qué carátula pidió. **Límite:** un equipo de la propia
   red con IPv6 global no se distingue de uno de afuera; igual haría falta que tenga un certificado válido.
 
 ### Pantalla del teléfono
@@ -139,8 +140,10 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
   equipo solo llega al título de la ventana, limpio. Nada que mande un teléfono puede abrirla.
 - **SC-2.** Se lanza con `--no-clipboard-autosync`: si no, scrcpy pasaría el portapapeles aunque en Aesy esté apagado.
   Con la cámara, sin sonido: sería el micrófono.
-- **SC-3.** Mientras se ve una cámara, el teléfono cuenta si está parado o acostado (0, 90, 180 o 270 grados, nada más), y
-  solo a quien tiene el permiso de batería. Hay que pedírselo cada minuto: si la PC desaparece, el sensor se apaga.
+- **SC-3.** Mientras se ve una cámara, el teléfono cuenta si está parado o acostado (0, 90, 180 o 270 grados) y qué modelo
+  es, nada más, y solo a quien tiene el permiso de batería. Hay que pedírselo cada minuto: si la PC desaparece, el sensor se
+  apaga. También se apaga si la cámara no abrió, si se cancela, si la imagen es de otro teléfono o donde no se la puede ir
+  girando. Un teléfono que no dice cuál es no gira nada.
 
 ### Tailscale
 
@@ -170,7 +173,12 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 
 - **RE-1.** No se registran contenido de notificaciones, mensajes, portapapeles, nombres de archivo ni
   claves. Los ID se abrevian a 6 caracteres.
-- **RE-2.** Sin telemetría ni servidores externos.
+- **RE-2.** Sin telemetría ni servidores externos. Hay dos excepciones, y las dos se ven en Ajustes: las carátulas de
+  internet (IM-3) y «Buscar actualización» (RE-3).
+- **RE-3.** Aesy no busca actualizaciones por su cuenta. Al tocar el botón se hace un solo pedido de encabezados a
+  `github.com`, sin seguir a dónde manda y sin leer ningún contenido: GitHub ve la dirección de internet del equipo y nada
+  de Aesy. La respuesta tiene que ser una versión de este repositorio, con tres números; si no, se descarta. Aesy no baja
+  ni instala nada: abre la página en el navegador.
 
 ## Pruebas de regresión obligatorias
 

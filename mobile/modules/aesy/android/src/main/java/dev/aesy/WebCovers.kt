@@ -6,7 +6,10 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.UnknownHostException
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -23,6 +26,10 @@ object WebCovers {
     /** Cuánto se baja por hora como mucho: una PC comprometida no gasta los datos del teléfono. */
     const val MAX_HOUR_BYTES = 32L * 1024 * 1024
     private const val MAX_URL = 1024
+    /** Lo que cuesta preguntar, aunque no venga nada: con esto también hay un tope de pedidos. */
+    private const val MIN_COST = 64L * 1024
+    /** Lo más que se llega a leer: para saber que sobraban datos hay que pedir otro bloque. */
+    const val MAX_READ = MAX_BYTES + 8192
 
     /** La dirección si se acepta. Un número en vez de un nombre no: OkHttp no le preguntaría a `dns`. */
     fun accepted(url: String): HttpUrl? {
@@ -80,10 +87,140 @@ object WebCovers {
             .build()
     }
 
-    fun fetch(url: HttpUrl, client: OkHttpClient = this.client): ByteArray? = try {
-        client.newCall(Request.Builder().url(url).build()).execute().use { answer ->
-            val source = answer.body?.source()
-            if (answer.code != 200 || source == null || source.request(MAX_BYTES + 1)) null else source.buffer.readByteArray()
-        }
+    /** Adónde manda una dirección, sin ir. `null` si no contestó o no manda a ningún lado. */
+    fun redirect(address: HttpUrl, client: OkHttpClient = this.client): String? = try {
+        client.newCall(Request.Builder().url(address).head().build()).execute().use { it.header("Location") }?.takeIf { it.length <= MAX_URL }
     } catch (_: IOException) { null }
+
+    /**
+     * `null`: contestó, pero no con una carátula. Con `IOException` falló la red y más tarde puede andar. `took` recibe lo que
+     * se bajó, haya servido o no.
+     */
+    fun read(call: Call, took: (Long) -> Unit): ByteArray? {
+        var size = 0L
+        try {
+            call.execute().use { answer ->
+                if (answer.code >= 500) throw IOException()
+                val source = answer.body?.source()
+                if (answer.code != 200 || source == null) return null
+                val more = try { source.request(MAX_BYTES + 1) } finally { size = source.buffer.size }
+                return if (more) null else source.buffer.readByteArray()
+            }
+        } finally { took(maxOf(size, MIN_COST)) }
+    }
+}
+
+/** Lo que se lleva bajado en la hora. */
+class HourBudget(private val max: Long, private val clock: () -> Long) {
+    private var since: Long? = null
+    private var spent = 0L
+
+    /** Si entra una más, aunque resulte la más grande. */
+    @Synchronized
+    fun fits(most: Long): Boolean {
+        val now = clock()
+        if (since.let { it == null || now - it > HOUR_MS }) { since = now; spent = 0 }
+        return spent + most <= max
+    }
+
+    @Synchronized
+    fun add(bytes: Long) { spent += bytes }
+
+    companion object { const val HOUR_MS = 3_600_000L }
+}
+
+/**
+ * Las que faltan bajar: de a una, y cada dirección una sola vez aunque la pidan dos PC. Si falla la red insiste un rato: quien
+ * la muestra la pidió una vez y espera. `keep` la guarda y dice si era una imagen; `deliver` la reparte.
+ */
+class CoverLoader(
+    private val client: OkHttpClient,
+    private val budget: HourBudget,
+    private val clock: () -> Long,
+    private val retryMs: List<Long> = listOf(10_000, 60_000, 300_000),
+    private val keep: (key: String, raw: ByteArray) -> Boolean,
+    private val deliver: (key: String, device: String) -> Unit,
+) {
+    private class Job(val url: HttpUrl, val devices: LinkedHashSet<String>) {
+        var tries = 0
+        var next: Future<*>? = null
+    }
+    private val jobs = LinkedHashMap<String, Job>()
+    private val failed = LinkedHashMap<String, Long>()
+    private var running: Call? = null
+    private var on = true
+    private val pool = ScheduledThreadPoolExecutor(1).apply { setKeepAliveTime(30, TimeUnit.SECONDS); allowCoreThreadTimeOut(true); removeOnCancelPolicy = true }
+
+    @Synchronized
+    fun want(key: String, url: HttpUrl, device: String) {
+        if (!on || failed[key]?.let { clock() - it < GIVE_UP_MS } == true) return
+        jobs[key]?.let { it.devices.add(device); return }
+        // Lo que sonaba hace ocho temas ya no le importa a nadie.
+        if (jobs.size >= MAX_JOBS) jobs.remove(jobs.keys.first())?.next?.cancel(false)
+        val job = Job(url, linkedSetOf(device))
+        jobs[key] = job
+        later(key, job, 0)
+    }
+
+    /** Al apagar no empieza ninguna más, y la que se está bajando se corta. */
+    @Synchronized
+    fun turn(to: Boolean) {
+        on = to
+        failed.clear()
+        if (to) return
+        jobs.clear()
+        pool.queue.clear()
+        running?.cancel()
+    }
+
+    @Synchronized
+    fun connected(devices: Set<String>) {
+        jobs.values.forEach { it.devices.retainAll(devices) }
+        jobs.values.removeIf { it.devices.isEmpty() }
+    }
+
+    fun stop() {
+        turn(false)
+        pool.shutdownNow()
+    }
+
+    fun queued(): Int = pool.queue.size
+
+    private fun later(key: String, job: Job, ms: Long) { job.next = pool.schedule({ run(key, job) }, ms, TimeUnit.MILLISECONDS) }
+
+    private fun run(key: String, job: Job) {
+        val call = synchronized(this) {
+            if (jobs[key] !== job) return
+            if (!budget.fits(WebCovers.MAX_READ)) return giveUp(key)
+            client.newCall(Request.Builder().url(job.url).build()).also { running = it }
+        }
+        val raw = try { WebCovers.read(call, budget::add) } catch (_: Exception) {
+            synchronized(this) {
+                running = null
+                if (jobs[key] === job) retryMs.getOrNull(job.tries++)?.let { later(key, job, it) } ?: giveUp(key)
+            }
+            return
+        }
+        // Sigue anotada mientras se prepara: a la otra PC que la pida justo ahora también le llega, y si se apaga, a ninguna.
+        val good = raw != null && keep(key, raw)
+        synchronized(this) {
+            running = null
+            if (jobs[key] !== job) return
+            if (!good) return giveUp(key)
+            jobs.remove(key)
+            job.devices.forEach { deliver(key, it) }
+        }
+    }
+
+    private fun giveUp(key: String) {
+        jobs.remove(key)
+        failed[key] = clock()
+        if (failed.size > MAX_FAILED) failed.remove(failed.keys.first())
+    }
+
+    companion object {
+        private const val MAX_JOBS = 8
+        private const val MAX_FAILED = 64
+        private const val GIVE_UP_MS = 1_800_000L
+    }
 }

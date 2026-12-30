@@ -301,7 +301,15 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
     }
     if kind == "aesy.ring" { return .Some(.Ring(flag(b, "on")?)) }
     if kind == "aesy.turn.request" { return .Some(.TurnAsk(flag(b, "on")?)) }
-    if kind == "aesy.turn" { return .Some(.Turn(count(b, "turn").filter { n => n < 360 && n % 90 == 0 }?)) }
+    if kind == "aesy.turn" {
+        let model = line(b, "model")
+        // Acostado no se sabe cómo está parado, pero igual dice cuál es.
+        if b.get_view("turn") is .None { return if model.is_empty() { .None } else { .Some(.Turn { turn: .None, model }) } }
+        let turn = count(b, "turn")?
+        // `count` redondea, y acá solo hay cuatro valores buenos.
+        if turn >= 360 || turn % 90 != 0 || b.get_view("turn")?.as_f64()? != turn.to_f64() { return .None }
+        return .Some(.Turn { turn: .Some(turn), model })
+    }
     if kind == "aesy.ringing" { return .Some(.Ringing(flag(b, "on")?)) }
     if kind == "aesy.picture.request" {
         let key = picture_key(b, "key")
@@ -366,7 +374,7 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
         }
         .Find => {}
         .Ring(on) | .Ringing(on) | .TurnAsk(on) => w.field_bool("on", on),
-        .Turn(n) => w.field_u64("turn", n),
+        .Turn { turn, model } => { if turn is .Some(n) { w.field_u64("turn", n) }; if !model.is_empty() { w.field_str("model", model) } }
         .PictureAsk { of, key } => { w.field_str("of", picture_name(of)); w.field_str("key", key) }
         .Picture(p) => { w.field_str("of", picture_name(p.of)); w.field_str("key", p.key); w.field_str("data", p.data) }
         .Theme(t) => {

@@ -53,7 +53,7 @@ struct App { id: str, name: str, on: bool }
 
 /// Qué se hace con la respuesta del servicio.
 @derive(Eq)
-enum Question { Snapshot, Status, Apps, Order, Picture, Ring(str) }
+enum Question { Snapshot, Status, Apps, Order, Picture, Covers, Ring(str) }
 
 @derive(Eq)
 struct Ask { no: u64, body: str, what: Question }
@@ -103,6 +103,7 @@ pub struct State {
     /// Este teléfono está sonando porque lo buscan.
     /// Quién lo está haciendo sonar. Vacío: nadie.
     ringing: str = ""
+    release: aesy.model.Release = .Idle
     /// Quién estaba y qué se movía: lo que cambió, suena.
     present: Vec<str> = []
     moving: Vec<u64> = []
@@ -162,6 +163,8 @@ pub enum Msg {
     WebCovers(bool)
     /// Que este teléfono deje de sonar.
     HushMe
+    /// Buscar si salió otra versión.
+    Release
 }
 
 fn State.spanish(s: State) -> bool {
@@ -308,6 +311,7 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
     let running = [t.no for t in s.model.transfers if t.progress is .Active]
     match aesy.core.text(e, "event") ?? "" {
         "ringing" => { s.ringing = if aesy.core.yes(e, "on") { aesy.core.text(e, "by") ?? "?" } else { "" }; return }
+        "release" => { s.release = aesy.model.Release.of(aesy.core.text(e, "to") ?? ""); return }
         "picture" => { s.keep_art(aesy.core.text(e, "key") ?? "", aesy.core.text(e, "data") ?? ""); return }
         _ => {}
     }
@@ -414,11 +418,12 @@ priv fn State.answered(mut s: State, ask: Ask, ok: bool, body: str, mut cmds: na
         } else if ask.what.clone() is .Ring(id) && why == "unsupported" {
             // KDE Connect solo sabe empezar a sonar.
             s.ask(.Order, packet(id, .Find))
-        } else if ask.what is .Order | .Ring(_) { s.say(s.reason(why), mut cmds) }
+        } else if ask.what is .Order | .Covers | .Ring(_) { s.say(s.reason(why), mut cmds) }
         return
     }
     match ask.what {
         .Order | .Ring(_) => {}
+        .Covers => s.ask_art(),
         // Si no estaba guardada llega después, como novedad.
         .Picture => s.keep_art(aesy.core.text(o, "key") ?? "", aesy.core.text(o, "data") ?? ""),
         .Snapshot => {
@@ -673,13 +678,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Sound(on) => { s.prefs.sound = on; cmds.save("prefs", s.prefs.encode()); if on { s.cue(.On, mut cmds) } }
         .WebCovers(on) => {
             s.status.web_covers = on
-            s.ask(.Order, request("web_covers", { mut o => o.field_bool("on", on) }))
-            // La de ahora se vuelve a pedir: aparece o se va enseguida.
+            s.ask(.Covers, request("web_covers", { mut o => o.field_bool("on", on) }))
+            // La de ahora se vuelve a pedir cuando conteste: lo que venía en camino ya no se muestra.
             s.arts.clear()
             s.arts_asked.clear()
-            s.ask_art()
         }
         .RemoteMedia(on) => { s.status.remote_media = on; s.ask(.Order, request("remote_media", { mut o => o.field_bool("on", on) })) }
+        .Release => { s.release = .Asking; s.ask(.Order, request("release", { mut _ => })) }
         .HushMe => { s.ringing = ""; s.ask(.Order, request("hush", { mut _ => })) }
     }
 }

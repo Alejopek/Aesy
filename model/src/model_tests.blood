@@ -68,3 +68,13 @@ test "el reproductor que se mira no cambia al pausar, y cambia si allá eligen o
     hear(mut m, "$says{\"playerList\":[]}}}")
     assert m.devices[0].current() is .None
 }
+
+test "la versión nueva se compara por números, y lo que no es una versión no se ofrece" {
+    let at = "https://github.com/Alejopek/Aesy/releases/tag/"
+    assert Release.of("${at}v0.10.0", "0.9.9") == .New("0.10.0") && Release.of("${at}1.0.0", "0.9.9") == .New("1.0.0")
+    assert Release.of("${at}v0.1.0", "0.1.0") == .Same && Release.of("${at}v0.0.9", "0.1.0") == .Same
+    for bad in ["", "v", "0.1", "v0.2.0-rc1", "0.2.0.1", "0..2", "+1.0.0", "0.9999999.0", "<b>1.0.0"] { assert Release.of("$at$bad", "0.1.0") is .Trouble }
+    // Sin ninguna publicada manda a la lista, y otro sitio no cuenta.
+    for bad in ["", "https://github.com/Alejopek/Aesy/releases", "https://github.com/otra/cosa/releases/tag/v9.0.0", "v9.0.0"] { assert Release.of(bad) is .Trouble }
+    assert Release.of("${at}v9.9.9") == .New("9.9.9")
+}

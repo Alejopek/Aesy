@@ -319,7 +319,8 @@ que sale a internet. Usa OkHttp, que ya viene con React Native.
 scrcpy muestra lo que da el sensor, que está acostado dentro del teléfono. El teléfono le cuenta a la ventana cómo está
 parado (`aesy.turn`) y ella abre scrcpy ya derecho; si después se gira, le manda a scrcpy su propio atajo de rotar. Lo hace
 por el socket de Hyprland, que lo entrega a esa ventana sin mover el foco ni tocar lo que se está escribiendo. En otros
-escritorios se abre derecha pero no sigue el giro, y la ventana dice con qué teclas se hace. Se descartó decodificar el
+escritorios se abre derecha pero no sigue el giro, y la ventana dice con qué teclas se hace. El teléfono manda también su
+modelo: por el cable puede haber otro, y la imagen de uno no se gira con lo que cuenta el otro. Se descartó decodificar el
 video adentro de Aesy, por lo mismo que antes.
 
 Desde la 4.0 scrcpy traba la proporción de su ventana y en un escritorio de mosaicos queda contra un borde. Se le pide que
@@ -338,3 +339,16 @@ biblioteca publicada también sirve: solo gasta más.
 Al actualizar la app, HyperOS dejó el lector de avisos sin conectar aunque el permiso seguía dado: sin avisos ni música
 en la PC, y sin ninguna señal. `requestRebind` no sirve ahí. A los diez segundos de arrancar, si hay permiso y no hay lector,
 el servicio apaga y prende ese componente y Android lo conecta. Reproducido y comprobado en el Redmi.
+
+## 2026-12-30 · «Buscar actualización» pregunta y nada más
+
+Se le pide a GitHub a dónde manda `releases/latest` y de esa dirección sale la versión: un pedido de encabezados, sin API ni
+JSON. En la PC lo hace `curl` y en el teléfono el cliente que ya baja las carátulas. Solo al tocar el botón. Se descartó
+preguntar al abrir, porque le contaría a GitHub cada vez que se usa, y bajarla sola, porque Aesy tendría que comprobar
+firmas y pedir permisos para reemplazarse: de eso ya se ocupan los paquetes. Una versión marcada como preliminar en GitHub
+no aparece acá.
+
+## 2026-12-30 · Una portada que no baja se reintenta cada media hora
+
+Eran diez minutos. Con el mismo tema durante horas, eso es una tanda de cuatro pedidos cada vez. Sin límite de tiempo, un
+corte de internet dejaría ese disco sin tapa hasta reiniciar.

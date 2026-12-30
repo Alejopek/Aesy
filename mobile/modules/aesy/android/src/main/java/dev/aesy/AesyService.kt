@@ -31,6 +31,8 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArraySet
+import kotlin.concurrent.thread
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class AesyService : Service() {
     companion object {
@@ -286,7 +288,18 @@ class AesyService : Service() {
                 broadcastAnnouncement()
             }
         }
-        handler.postDelayed({ if (!shuttingDown) AesyNotificationListener.revive(this) }, LISTENER_GRACE_MS)
+        healReader()
+        handler.postDelayed({
+            if (!shuttingDown) {
+                AesyNotificationListener.revive(this)
+                healReader()
+            }
+        }, LISTENER_GRACE_MS)
+    }
+
+    /** El lector de avisos no puede quedar apagado: se insiste hasta que Android lo prenda. */
+    private fun healReader() {
+        if (!shuttingDown && !AesyNotificationListener.heal(this)) handler.postDelayed(::healReader, LISTENER_GRACE_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -358,9 +371,17 @@ class AesyService : Service() {
             remoteMediaPlugin.recover()
             return JsonObj().put("ok", true).toJson()
         }
+        // Solo cuando la persona toca el botón. Se entera GitHub, que ve la dirección de internet del teléfono y nada más.
+        if (parsed.str("do") == "release") {
+            thread {
+                val to = WebCovers.redirect(AccessActivity.RELEASES.toHttpUrl())
+                handler.post { eventSink?.invoke(JsonObj().put("event", "release").put("to", to.orEmpty()).toJson()) }
+            }
+            return JsonObj().put("ok", true).toJson()
+        }
         if (parsed.str("do") == "open") {
             val what = parsed.str("what") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
-            if (what !in setOf("notifications", "post", "battery", "autostart", "app")) {
+            if (what !in setOf("notifications", "post", "battery", "autostart", "app", "release")) {
                 return JsonObj().put("ok", false).put("why", "bad").toJson()
             }
             startActivity(Intent(this, AccessActivity::class.java)
@@ -678,8 +699,9 @@ class AesyService : Service() {
             if (!hasDisconnectedPairedDevice && multicastLock?.isHeld == true) multicastLock?.release()
         }
         filesPlugin.recheckPermissions(allowedFileDevices)
+        // Antes que la música: ella pide carátulas por la conexión nueva.
+        picturePlugin.devicesChanged(onlinePaired)
         remoteMediaPlugin.devicesChanged(mediaDevices)
-        picturePlugin.devicesChanged(onlinePaired.keys)
         val newlyConnected: List<String>
         synchronized(connectedIds) {
             // Otra conexión con el mismo equipo es empezar de nuevo, aunque acá nunca se lo haya visto irse.

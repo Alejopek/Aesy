@@ -1,0 +1,31 @@
+namespace aesy.model
+
+/// Lo que se sabe de la última versión publicada. Se pregunta solo cuando la persona toca el botón.
+@derive(Eq, Show)
+pub enum Release { Idle, Asking, Same, New(str), Trouble }
+
+/// La página que se abre para bajarla: Aesy no se actualiza sola ni baja nada.
+pub const RELEASES: str = "https://github.com/Alejopek/Aesy/releases/latest"
+
+priv const TAG: str = "https://github.com/Alejopek/Aesy/releases/tag/"
+
+/// `v1.20.3` o `1.20.3`. Otra cosa no es una versión de Aesy.
+priv fn version_of(tag: str) -> Option<(u64, u64, u64)> {
+    let parts = std.text.split(if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }, ".")
+    if tag.len() > 24 || parts.len() != 3 { return .None }
+    let n: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || p.len() > 6 { return .None }
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return .None } }
+        n.push((try std.num.parse_u64(p)).ok()?)
+    }
+    .Some((n[0], n[1], n[2]))
+}
+
+/// `address`: adónde manda GitHub al pedirle la última. Vacía si no contestó.
+pub fn Release.of(address: str, mine: str = aesy.core.RELEASE) -> Release {
+    if !address.starts_with(TAG) { return .Trouble }
+    let (theirs, ours) = (version_of(address[TAG.len()..].clone()) ?? return .Trouble, version_of(mine) ?? return .Trouble)
+    let newer = if theirs.0 != ours.0 { theirs.0 > ours.0 } else if theirs.1 != ours.1 { theirs.1 > ours.1 } else { theirs.2 > ours.2 }
+    if newer { .New("${theirs.0}.${theirs.1}.${theirs.2}") } else { .Same }
+}

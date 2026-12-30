@@ -326,3 +326,34 @@ test "quieta, un cuadro por latido, y en cada uno cambia solo lo que se mueve" {
     }
     assert contours >= 12
 }
+
+test "buscar una actualización pregunta solo al tocarlo, y ofrece verla si salió otra" {
+    let t = open(devices(PC))
+    let about = "root/nav/settings/page/body/about"
+    t.tap("root/nav/home/page/body/top/settings")
+    assert !t.has("$about/news") && t.app.state.release is .Idle
+    t.tap("$about/release/ask")
+    assert t.app.state.release is .Asking && t.app.state.asks.any({ a => a.body.contains("\"do\":\"release\"") })
+    hear(mut t, "{\"event\":\"release\",\"to\":\"https://github.com/Alejopek/Aesy/releases/tag/v99.0.0\"}")
+    assert t.app.state.release == .New("99.0.0") && t.has("$about/news") && !t.has("$about/release/ask")
+    t.tap("$about/release/see")
+    assert t.app.state.asks.any({ a => a.body.contains("\"what\":\"release\"") })
+    hear(mut t, "{\"event\":\"release\",\"to\":\"\"}")
+    assert t.app.state.release is .Trouble && t.has("$about/release/ask")
+}
+
+test "al apagar las portadas de internet, la que venía en camino no se muestra" {
+    let t = open(devices(PC))
+    let key = "ab".repeat(16)
+    hear(mut t, packet_event("pc", "mpris", "{\"player\":\"Radio\",\"title\":\"Tema\",\"isPlaying\":true,\"aesyArt\":\"$key\"}"))
+    t.tap("root/nav/home/page/body/top/settings")
+    t.tap("root/nav/settings/page/body/sound/covers")
+    assert covers_asked(t) == 1 && [a.no for a in t.app.state.asks if a.what is .Covers].len() == 1
+    hear(mut t, "{\"event\":\"picture\",\"id\":\"pc\",\"of\":\"player\",\"key\":\"$key\",\"data\":\"AAAA\"}")
+    assert t.app.state.arts.is_empty()
+    // La primera respuesta es la del pedido viejo; con la segunda, el servicio ya las apagó.
+    t.reply("Aesy", 200, "{\"ok\":true}")
+    assert covers_asked(t) == 0
+    t.reply("Aesy", 200, "{\"ok\":true}")
+    assert covers_asked(t) == 1
+}

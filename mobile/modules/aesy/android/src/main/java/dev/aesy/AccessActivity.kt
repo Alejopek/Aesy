@@ -10,7 +10,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 
-/** Abre la pantalla de Android de cada permiso. Nunca cambia un ajuste por su cuenta. */
+/** Abre la pantalla de Android de cada permiso, o la página de versiones. Nunca cambia un ajuste por su cuenta. */
 class AccessActivity : Activity() {
     private val self get() = Uri.parse("package:$packageName")
 
@@ -27,6 +27,7 @@ class AccessActivity : Activity() {
             "autostart" -> open(Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"))
             "app" -> open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self))
             "post" -> askToPost()
+            "release" -> open(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)))
             else -> finish()
         }
     }
@@ -56,4 +57,9 @@ class AccessActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = finish()
+
+    companion object {
+        /** La misma que `RELEASES` en `model/`. */
+        const val RELEASES = "https://github.com/Alejopek/Aesy/releases/latest"
+    }
 }

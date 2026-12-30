@@ -25,7 +25,9 @@ PARCHE
 # La versión de Rust que fija el proyecto es la mínima; con esto `rustup` no descarga otra.
 rm -f -- "$arma/fuente/rust-toolchain.toml"
 (cd "$arma/fuente" && CARGO_TARGET_DIR="$arma/target" cargo build --release --locked)
-# `install` reemplaza el archivo en vez de escribir adentro: una ventana abierta sigue con el que tenía.
-install -D -m 755 "$arma/target/release/libwgpu_native.so" "$destino/lib/libwgpu_native.so"
-install -D -m 644 -t "$destino/include/webgpu" "$arma/webgpu.h" "$arma/fuente/ffi/wgpu.h"
-install -D -m 755 wgpu-clang "$destino/bin/wgpu-clang"
+# Se copia al lado y se cambia de una vez: si se corta o no hay lugar, queda la que estaba.
+poner() { install -D -m "$1" -- "$2" "$3.nuevo" && mv -f -- "$3.nuevo" "$3"; }
+poner 644 "$arma/webgpu.h" "$destino/include/webgpu/webgpu.h"
+poner 644 "$arma/fuente/ffi/wgpu.h" "$destino/include/webgpu/wgpu.h"
+poner 755 wgpu-clang "$destino/bin/wgpu-clang"
+poner 755 "$arma/target/release/libwgpu_native.so" "$destino/lib/libwgpu_native.so"

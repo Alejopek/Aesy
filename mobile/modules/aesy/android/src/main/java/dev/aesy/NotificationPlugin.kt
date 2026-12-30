@@ -53,7 +53,8 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
         val ticker = n.tickerText?.toString().orEmpty()
         val media = n.category == Notification.CATEGORY_TRANSPORT || n.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
         val conversation = conversation(n, title)
-        val who = listOf(conversation, title, lastMessage(n)?.senderPerson?.let { it.key ?: it.name?.toString() })
+        val sender = lastMessage(n)?.senderPerson
+        val who = listOf(conversation, title, sender?.key ?: sender?.name?.toString(), sender?.icon != null, n.getLargeIcon() != null)
         // La foto es de la versión anterior, y la cara puede ser de otra persona: las nuevas salen apenas se calculen.
         if (processedPostTimes[sbn.key] != sbn.postTime) {
             val kept = if (active[sbn.key]?.who == who) setOf("badge", "photo") else setOf("badge")
@@ -191,7 +192,7 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
             main.post {
                 val current = active[sbn.key]
                 if (current?.time != sbn.postTime) return@post
-                if (keys.isNotEmpty()) {
+                if (keys.isNotEmpty() || imageKeys.containsKey(sbn.key)) {
                     imageKeys[sbn.key] = keys
                     posted(sbn)
                 }
@@ -245,8 +246,9 @@ class NotificationPlugin(private val context: Context) : FeaturePlugin {
         }
     } catch (_: Exception) { null }
 
+    /** Antes de Android 11 leerlos no es público, y pedirlo cerraría la app: el aviso va sin la cara de quien escribe. */
     @Suppress("DEPRECATION")
-    private fun lastMessage(notification: Notification): Notification.MessagingStyle.Message? =
+    private fun lastMessage(notification: Notification): Notification.MessagingStyle.Message? = if (android.os.Build.VERSION.SDK_INT < 30) null else
         notification.extras?.getParcelableArray(Notification.EXTRA_MESSAGES)?.let(Notification.MessagingStyle.Message::getMessagesFromBundleArray)?.lastOrNull()
 
     private fun badgeCacheKey(packageName: String): String {
@@ -392,11 +394,23 @@ class AesyNotificationListener : NotificationListenerService() {
          */
         fun revive(context: Context) {
             if (active != null || !allowed(context)) return
-            val me = ComponentName(context, AesyNotificationListener::class.java)
-            for (state in listOf(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.COMPONENT_ENABLED_STATE_ENABLED)) {
-                context.packageManager.setComponentEnabledSetting(me, state, PackageManager.DONT_KILL_APP)
-            }
+            if (enable(context, false)) enable(context, true)
         }
+
+        /** Si algo se cortó justo en el medio, quedó apagado. `false` si Android no dejó prenderlo. */
+        fun heal(context: Context): Boolean = try {
+            val state = context.packageManager.getComponentEnabledSetting(ComponentName(context, AesyNotificationListener::class.java))
+            state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED || enable(context, true)
+        } catch (_: RuntimeException) { false }
+
+        private fun enable(context: Context, on: Boolean): Boolean = try {
+            context.packageManager.setComponentEnabledSetting(
+                ComponentName(context, AesyNotificationListener::class.java),
+                if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            true
+        } catch (_: RuntimeException) { false }
     }
 
     fun activeSessions(): List<MediaController> = try {

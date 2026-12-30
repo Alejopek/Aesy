@@ -4,7 +4,7 @@ import java.security.MessageDigest
 import java.util.Base64
 
 /** `byContent`: la clave es la suma de los bytes. Si no, la de la dirección de donde salieron. */
-class PictureMemory(private val maxCount: Int, private val maxBytes: Int, private val byContent: Boolean = true) {
+class PictureMemory(val maxCount: Int, private val maxBytes: Int, private val byContent: Boolean = true) {
     private data class Entry(val bytes: ByteArray, var used: Long)
     private val entries = LinkedHashMap<String, Entry>()
     private var clock = 0L
@@ -61,4 +61,23 @@ class PictureMemory(private val maxCount: Int, private val maxBytes: Int, privat
             return bytes.takeIf { keyOf(it) == key }
         }
     }
+}
+
+/** Lo que se le ofreció a cada equipo y por eso puede pedir. Por equipo y por tipo, lo último. */
+class OfferedPictures {
+    private val keys = HashMap<Pair<String, String>, LinkedHashSet<String>>()
+
+    @Synchronized
+    fun add(device: String, of: String, key: String, most: Int) {
+        val kept = keys.getOrPut(device to of) { LinkedHashSet() }
+        kept.remove(key)
+        kept.add(key)
+        if (kept.size > most) kept.remove(kept.first())
+    }
+
+    @Synchronized
+    fun has(device: String, of: String, key: String): Boolean = key in keys[device to of].orEmpty()
+
+    @Synchronized
+    fun forget(gone: (String) -> Boolean) { keys.keys.removeIf { gone(it.first) } }
 }

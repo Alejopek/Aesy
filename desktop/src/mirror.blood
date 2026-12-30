@@ -15,14 +15,18 @@ struct Plugged { serial: str, model: str, state: str }
 enum Mirror { Idle, Looking(Feed), Choose { show: Feed, phones: Vec<Plugged> }, On { show: Feed, model: str }, Trouble(str) }
 
 /// Cómo está parado el teléfono que muestra su cámara y cuánto se giró ya la imagen, en grados como los del reloj.
-/// `next`: hasta dónde la lleva el giro que está en camino.
-@derive(Copy, Eq)
-struct Tilt { phone: u32 = 0, shown: u32 = 0, next: u32 = 0, asked: u64 = 0, tries: u64 = 0, old: bool = false }
+/// `next`: hasta dónde la lleva el giro que está en camino. `model`: el del teléfono que contesta, vacío si todavía no lo hizo.
+@derive(Eq)
+struct Tilt { phone: u32 = 0, model: str = "", shown: u32 = 0, next: u32 = 0, began: u64 = 0, asked: u64 = 0, tries: u64 = 0, old: bool = false }
 
 priv const MAX_PLUGGED: u64 = 8
 /// Unos 18 segundos: lo que puede tardar en aparecer la ventana de scrcpy, con margen.
 priv const MAX_TRIES: u64 = 150
 priv const MAX_SAID: u64 = 65536
+/// Lo que se le da al teléfono para contar cómo está parado antes de abrir. Acostado boca arriba no lo cuenta nunca.
+priv const TILT_WAIT: u64 = 700000000
+/// La primera vez, `adb` tarda unos segundos en arrancar su servicio.
+priv const ADB_WAIT: u64 = 15000000000
 priv const UNLOCK: str = "--no-window-aspect-ratio-lock"
 
 /// SC-1: va como argumento de un programa. Con esto no puede ser otra opción ni otra cosa.
@@ -35,6 +39,16 @@ fn valid_serial(s: str) -> bool {
     true
 }
 
+/// El modelo como lo escribe `adb`, que cambia por `_` lo que no es letra ni número.
+priv fn adb_model(raw: str) -> str {
+    let out = ""
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        out.push(if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { raw[i..i + 1] } else { " " })
+    }
+    aesy.core.clean_line(out, 32)
+}
+
 /// La salida de `adb devices -l`.
 fn plugged(text: str) -> Vec<Plugged> {
     let out: Vec<Plugged> = []
@@ -44,7 +58,7 @@ fn plugged(text: str) -> Vec<Plugged> {
         // `List of devices attached` y los avisos del servidor también tienen palabras.
         if !(words[1] == "device" || words[1] == "unauthorized" || words[1] == "offline" || words[1] == "no") { continue }
         let model = words[0].clone()
-        for w in words { if w.starts_with("model:") { model = aesy.core.clean_line(w[6..].clone().replace("_", " "), 32) } }
+        for w in words { if w.starts_with("model:") { model = adb_model(w[6..].clone()) } }
         out.push(Plugged { serial: words[0].clone(), model, state: words[1].clone() })
     }
     out
@@ -80,7 +94,7 @@ fn State.found(mut s: State, show: Feed, phones: Vec<Plugged>) {
     let ready = [p.clone() for p in phones if p.state == "device"]
     if ready.len() == 1 { s.wishes.push(.Mirror { show, phone: ready[0].clone() }); return }
     if ready.len() > 1 { s.mirror = .Choose { show, phones: ready }; return }
-    s.mirror = .Trouble(if phones.is_empty() { s.t("La PC no ve ningún teléfono. Conectalo con el cable y encendé la depuración USB en Opciones de desarrollador.", "The PC sees no phone. Plug it in and turn on USB debugging in Developer options.") }
+    s.fail(if phones.is_empty() { s.t("La PC no ve ningún teléfono. Conectalo con el cable y encendé la depuración USB en Opciones de desarrollador.", "The PC sees no phone. Plug it in and turn on USB debugging in Developer options.") }
         else if phones.any({ p => p.state == "unauthorized" }) { s.t("Falta aceptar en el teléfono el permiso de depuración para esta PC.", "Accept the debugging permission for this PC on the phone.") }
         else { s.t("El teléfono está conectado pero no contesta. Desenchufalo y volvé a enchufarlo.", "The phone is plugged in but does not answer. Unplug it and plug it back in.") })
 }
@@ -89,8 +103,27 @@ fn show_name(s: State, show: Feed) -> str {
     match show { .Screen => s.t("Pantalla", "Screen"), .Back => s.t("Cámara de atrás", "Back camera"), .Front => s.t("Cámara de adelante", "Front camera") }
 }
 
-/// Una cámara, abierta o abriéndose.
-priv fn State.filming(s: State) -> bool { match s.mirror { .On { show, .. } | .Looking(show) => show != .Screen, _ => false } }
+/// Una cámara abriéndose, o abierta donde se la puede ir enderezando. Por el cable puede haber otro teléfono, y lo que
+/// cuente el de la tarjeta no sirve para esa imagen: hasta que diga cuál es no se gira nada ni se le renueva el pedido.
+fn State.following(s: State) -> bool {
+    match s.mirror {
+        .Looking(show) | .Choose { show, .. } => show != .Screen,
+        .On { show, model } => show != .Screen && !s.hypr.is_empty() && s.tilt.tries < MAX_TRIES && (s.tilt.model.is_empty() || s.tilt.model == model),
+        _ => false,
+    }
+}
+
+/// No se pudo girar. Después de tantas veces ya no se va a poder, y el sensor no queda prendido para nada.
+fn State.miss(mut s: State) {
+    let was = s.following()
+    s.tilt.tries += 1
+    if was && !s.following() { s.ask_tilt(false) }
+}
+
+priv fn State.fail(mut s: State, why: str) {
+    if s.following() { s.ask_tilt(false) }
+    s.mirror = .Trouble(why.clone())
+}
 
 /// Le pide al teléfono que cuente cómo está parado. Hay que renovarlo: si esto se cierra de golpe, él deja solo.
 fn State.ask_tilt(mut s: State, on: bool) {
@@ -103,23 +136,26 @@ fn State.ask_tilt(mut s: State, on: bool) {
 fn State.hear_tilt(mut s: State, e: std.json.Value) -> bool {
     let packet = e.get_view("packet") ?? return false
     if aesy.core.text(packet, "type") != .Some("aesy.turn") { return false }
-    if aesy.core.text(e, "id") == .Some(s.mirror_of.clone()) && aesy.core.parse_message("aesy.turn", packet) is .Some(.Turn(n)) {
-        s.tilt.phone = n.to_u32()
-        s.tilt.tries = 0
+    if aesy.core.text(e, "id") == .Some(s.mirror_of.clone()) && aesy.core.parse_message("aesy.turn", packet) is .Some(.Turn { turn, model }) {
+        let was = s.following()
+        s.tilt.model = adb_model(model)
+        // La que se renueva sin haberse movido no da otra tanda de intentos.
+        if turn is .Some(n) && s.tilt.phone != n.to_u32() { s.tilt.phone = n.to_u32(); if was { s.tilt.tries = 0 } }
+        if was && !s.following() { s.ask_tilt(false) }
         s.mirror_due = true
     }
     true
 }
 
 fn State.crooked(s: State) -> bool {
-    !s.hypr.is_empty() && s.tilt.tries < MAX_TRIES && s.mirror is .On { show, .. } && s.tilt.shown != upright(show, s.tilt.phone)
+    s.following() && !s.tilt.model.is_empty() && s.mirror is .On { show, .. } && s.tilt.shown != upright(show, s.tilt.phone)
 }
 
 /// Cada cuánto se mira cómo le va a lo que corre afuera. Sin el foco también: nadie más le vacía el tubo.
 fn State.tend_ms(s: State) -> i64 { if s.mirror is .Looking(_) || s.crooked() { 120 } else if s.focused { 1000 } else { 5000 } }
 
 fn State.close_mirror(mut s: State, mut helper: Vec<Helper>) needs { std.sys.Process } {
-    if s.filming() { s.ask_tilt(false) }
+    if s.following() { s.ask_tilt(false) }
     drop_helper(mut helper)
     s.mirror = .Idle
 }
@@ -142,7 +178,7 @@ fn draw_mirror(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
                     v.space()
                     pill(mut v, "stop", .Some(.Close), s.t("Cerrar", "Close"), k.inside(dye), .Unmirror)
                 }
-                if show != .Screen && (s.hypr.is_empty() || s.tilt.tries >= MAX_TRIES) { write(mut v, "turn", s.t("Si la ves girada: Alt y las flechas, en esa ventana.", "If it looks rotated: Alt and the arrow keys, in that window."), 13.0, PLAIN, k.ink) }
+                if show != .Screen && !s.following() { write(mut v, "turn", s.t("Si la ves girada: Alt y las flechas, en esa ventana.", "If it looks rotated: Alt and the arrow keys, in that window."), 13.0, PLAIN, k.ink) }
             }
             .Choose { show, phones } => {
                 write(mut v, "which", s.t("Hay más de un teléfono enchufado. ¿Cuál?", "More than one phone is plugged in. Which one?"), 13.5, PLAIN, k.ink)
@@ -171,11 +207,20 @@ fn draw_mirror(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
 /// Lo que corre afuera: primero `adb`, para saber qué hay enchufado, y después `scrcpy`.
 linear struct Helper { child: std.sys.IoChild, said: std.bytes.Bytes }
 
-priv fn start(program: str, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+fn start(program: str, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     // En una sesión propia: cerrar la ventana de Aesy no cierra la del teléfono.
     std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true })?
+}
+
+/// Hay que leerle siempre: con el tubo lleno se quedaría trabado.
+fn Helper.listen(mut h: Helper) needs { std.sys.Process } {
+    loop {
+        let n = h.child.read_stdout_within(mut h.said, 0) ?? 0
+        if n == 0 { return }
+        if h.said.len() > MAX_SAID { h.said.consume(h.said.len() - MAX_SAID / 2) }
+    }
 }
 
 fn Helper.free(move h: Helper) needs { std.sys.Process } { let Helper { child, .. } = move h; child.abort() }
@@ -186,24 +231,27 @@ fn Helper.leave(move h: Helper) needs { std.sys.Process } {
     match move child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; child.abort() } }
 }
 
-fn State.look_for(mut s: State, mut helper: Vec<Helper>, show: Feed, id: str) needs { std.sys.Process } {
+fn State.look_for(mut s: State, mut helper: Vec<Helper>, show: Feed, id: str) needs { std.sys.Process, std.sys.Clock } {
     drop_helper(mut helper)
     s.mirror = .Looking(show)
     s.mirror_of = id.clone()
-    s.tilt = Tilt {}
+    // `s.now` puede ser de hace rato: quieta, la ventana no mira la hora.
+    s.now = std.sys.Clock.now()
+    s.tilt = Tilt { began: s.now }
     // Desde ya: así scrcpy se abre derecha.
     if show != .Screen { s.ask_tilt(true) }
     match move (try start("adb", ["devices", "-l"])) {
         .Ok(child) => helper.push_linear(Helper { child: move child, said: std.bytes.Bytes.new() }),
-        .Err(_) => s.mirror = .Trouble(s.t("Falta adb. En Arch viene en el paquete android-tools.", "adb is missing. On Arch it comes in the android-tools package.")),
+        .Err(_) => s.fail(s.t("Falta adb. En Arch viene en el paquete android-tools.", "adb is missing. On Arch it comes in the android-tools package.")),
     }
 }
 
 fn State.open_mirror(mut s: State, mut helper: Vec<Helper>, show: Feed, phone: Plugged) needs { std.sys.Process } {
     drop_helper(mut helper)
     if !valid_serial(phone.serial) { s.mirror = .Idle; return }
-    let turn = upright(show, s.tilt.phone)
-    s.tilt = Tilt { phone: s.tilt.phone, shown: turn, asked: s.tilt.asked }
+    let turn = upright(show, if s.tilt.model == phone.model { s.tilt.phone } else { 0 })
+    s.tilt.shown = turn
+    s.tilt.tries = 0
     let args = mirror_args(show, phone.serial, phone.model, turn)
     // Desde la 4.0 traba la proporción de su ventana: en un escritorio de mosaicos queda a un costado, con el resto hueco.
     if !s.old_scrcpy { args.push(UNLOCK.clone()) }
@@ -211,6 +259,7 @@ fn State.open_mirror(mut s: State, mut helper: Vec<Helper>, show: Feed, phone: P
         .Ok(child) => { helper.push_linear(Helper { child: move child, said: std.bytes.Bytes.new() }); s.mirror = .On { show, model: phone.model.clone() } }
         .Err(_) => s.mirror = .Trouble(s.t("Falta scrcpy.", "scrcpy is missing.")),
     }
+    if show != .Screen && !s.following() { s.ask_tilt(false) }
 }
 
 fn drop_helper(mut helper: Vec<Helper>) needs { std.sys.Process } {
@@ -221,14 +270,17 @@ fn drop_helper(mut helper: Vec<Helper>) needs { std.sys.Process } {
 /// Mira cómo le va al que está corriendo. Nunca espera. `true` si terminó.
 fn State.tend(mut s: State, mut helper: Vec<Helper>) -> bool needs { std.sys.Process } {
     if helper.is_empty_linear() { return false }
-    // Hay que leerle siempre: con el tubo lleno se quedaría trabado.
-    loop {
-        let n = helper[0].child.read_stdout_within(mut helper[0].said, 0) ?? 0
-        if n == 0 { break }
-        if helper[0].said.len() > MAX_SAID { helper[0].said.consume(helper[0].said.len() - MAX_SAID / 2) }
+    helper[0].listen()
+    if s.mirror is .Looking(_) {
+        if s.tilt.asked != 0 && s.tilt.model.is_empty() && s.now < s.tilt.began + TILT_WAIT { return false }
+        if s.now > s.tilt.began + ADB_WAIT {
+            drop_helper(mut helper)
+            s.fail(s.t("adb no contesta. Desenchufá el teléfono, volvé a enchufarlo y probá de nuevo.", "adb does not answer. Unplug the phone, plug it back in and try again."))
+            return true
+        }
     }
     let exit = (helper[0].child.try_wait() ?? .Some(.Unknown)) ?? {
-        if s.filming() && s.now > s.tilt.asked + aesy.core.TURN_AGAIN_MS * 1000000 { s.ask_tilt(true) }
+        if s.following() && !s.tilt.model.is_empty() && s.now > s.tilt.asked + aesy.core.TURN_AGAIN_MS * 1000000 { s.ask_tilt(true) }
         return false
     }
     let said = std.text.from_utf8_lossy(helper[0].said)
@@ -236,8 +288,8 @@ fn State.tend(mut s: State, mut helper: Vec<Helper>) -> bool needs { std.sys.Pro
     match s.mirror.clone() {
         .Looking(show) => s.found(show, plugged(said)),
         .On { show, .. } => {
-            if !s.old_scrcpy && said.contains(UNLOCK) { s.old_scrcpy = true; s.look_for(mut helper, show, s.mirror_of.clone()); return true }
-            if s.filming() { s.ask_tilt(false) }
+            if !s.old_scrcpy && said.contains(UNLOCK) { s.old_scrcpy = true; s.wishes.push(.Adb { show, id: s.mirror_of.clone() }); return true }
+            if s.following() { s.ask_tilt(false) }
             s.mirror = if exit is .Code { code } && code == 0 { .Idle } else { .Trouble(s.t("scrcpy se cerró: ${complaint(said)}", "scrcpy closed: ${complaint(said)}")) }
         }
         _ => {}
@@ -255,14 +307,14 @@ fn State.straighten(mut s: State, helper: Vec<Helper>, mut wire: Vec<Pipe>) need
         hang_up(mut wire)
         if said.starts_with("ok") { s.tilt.shown = s.tilt.next } else {
             // Todavía sin ventana, casi siempre. Con la configuración vieja, además, las órdenes se escriben distinto.
-            s.tilt.tries += 1
+            s.miss()
             if said.contains("nvalid dispatcher") { s.tilt.old = !s.tilt.old }
         }
     }
     if !s.crooked() || helper.is_empty_linear() { return }
     let .On { show, .. } = s.mirror else { return }
     let left = (upright(show, s.tilt.phone) + 360 - s.tilt.shown) % 360 == 270
-    let .Ok(pipe) = move (try Pipe.open(s.hypr)) else { s.tilt.tries += 1; return }
+    let .Ok(pipe) = move (try Pipe.open(s.hypr)) else { s.miss(); return }
     let (key, pid) = (if left { "left" } else { "right" }, helper[0].child.pid())
     pipe.push(std.bytes.of_str(if s.tilt.old { "dispatch sendshortcut ALT, $key, pid:$pid" } else { "dispatch hl.dsp.send_shortcut({ mods = \"ALT\", key = \"$key\", window = \"pid:$pid\" })" }))
     pipe.flush()

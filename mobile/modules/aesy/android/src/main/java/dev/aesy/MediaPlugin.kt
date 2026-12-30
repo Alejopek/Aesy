@@ -269,7 +269,7 @@ class MediaPlugin(context: Context) : FeaturePlugin {
             handler.post {
                 if (id !in controllers || artTokens[id] != token) return@post
                 val previous = artKeys[id]
-                if (encoded == null || AesyService.active?.storePicture("player", encoded.key, encoded.bytes, artKeys.values.toSet() + encoded.key) != true) artKeys.remove(id) else {
+                if (encoded == null || AesyService.active?.storePicture("player", encoded.key, encoded.bytes, (artKeys - id).values.toSet() + encoded.key) != true) artKeys.remove(id) else {
                     artKeys[id] = encoded.key
                 }
                 if (previous != artKeys[id]) publish(policy.update(controllers.map { (session, c) -> snapshot(c, playerNames[session].orEmpty()) }, SystemClock.elapsedRealtime()))

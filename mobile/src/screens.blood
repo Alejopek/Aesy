@@ -264,7 +264,19 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
         }
         card(mut v, "about", s.t("Acerca de Aesy", "About Aesy"), k) { v =>
             v.text("version", s.t("Versión ${aesy.core.RELEASE}", "Version ${aesy.core.RELEASE}"), native.Style { weight: .Medium, ..body_type(k.ink) })
-            v.text("what", s.t("Une este teléfono con tu PC directo, por tu propia red. No usa cuentas ni servidores, y no manda estadísticas.", "Links this phone and your PC directly, over your own network. No accounts, no servers and no statistics."), body_type(k.ink))
+            let news = match s.release {
+                .Idle => "",
+                .Asking => s.t("Preguntando…", "Asking…"),
+                .Same => s.t("Es la última.", "It is the latest."),
+                .New(n) => s.t("Salió la $n.", "$n is out."),
+                .Trouble => s.t("No se pudo averiguar. Probá más tarde.", "Could not find out. Try again later."),
+            }
+            if !news.is_empty() { v.text("news", news, body_type(k.ink)) }
+            v.row("release", native.Style {}) { v =>
+                if s.release is .New(_) { pill(mut v, "see", .Some(.Open), s.t("Ver en GitHub", "See on GitHub"), k.filled(), .Access("release")) }
+                else { pill(mut v, "ask", .None, s.t("Buscar actualización", "Check for updates"), k.tonal(), .Release) }
+            }
+            v.text("what", s.t("Une este teléfono con tu PC directo, por tu propia red. No usa cuentas ni servidores, y no manda estadísticas. Solo al buscar una actualización le pregunta a GitHub.", "Links this phone and your PC directly, over your own network. No accounts, no servers and no statistics. Only when you check for updates does it ask GitHub."), body_type(k.ink))
             v.text("how", s.t("Escrita en Blood. Habla el protocolo de KDE Connect, con código propio.", "Written in Blood. It speaks KDE Connect's protocol, with its own code."), body_type(k.soft))
             v.text("care", s.t("Es experimental, nadie la auditó y depende de un compilador en desarrollo. Software libre, GPL-3.0-or-later.", "It is experimental, unaudited and depends on a compiler still in development. Free software, GPL-3.0-or-later."), body_type(k.soft))
         }

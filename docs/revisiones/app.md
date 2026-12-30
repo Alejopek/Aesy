@@ -685,3 +685,72 @@ tope de 2 MiB por imagen y plazo configurado de 15 s. SC-3 pasa por el permiso d
 de scrcpy en ambas variantes. El lector programa un solo intento por arranque. Las sumas y la compilación de wgpu
 se comprueban antes de reemplazar archivos. No usé teléfono, emulador, compositor ni red real de carátulas.
 No ejecuté el instalador ni repetí las suites completas.
+
+### Qué se hizo con la quinta comprobación
+
+Las 19 se confirmaron en el código y se corrigieron, en el orden de la tabla.
+
+| Falla | Corrección | Cómo se comprobó |
+|---|---|---|
+| 1. Android 10 y los mensajes | Antes de Android 11 no se leen: el aviso va sin la cara de quien escribe | Leyendo el código; falta un Android 9 o 10 |
+| 2. Apagar las portadas con cola | Se corta la que está bajando y se vacía la cola | Prueba con un servidor local |
+| 3. Una confirmación vieja borraba un aviso nuevo | Se pide de nuevo al cambiar de equipo o si llega otro aviso | Prueba |
+| 4. Los botones iban a un reproductor que no se veía | Actúan sobre lo que se muestra | Leyendo el código |
+| 5. El tope por hora se pasaba | Se cuenta antes la más grande, y la cuenta es del proceso | Prueba |
+| 6. Portada perdida con internet intermitente | Tres intentos más, a los 10 segundos, al minuto y a los 5 minutos | Prueba |
+| 7. El sensor seguía prendido si no abría la cámara | Se apaga en todas las fallas, y `adb` tiene 15 segundos | Prueba, sin la de los 15 segundos |
+| 8. La cámara de B giraba con A | El teléfono dice qué modelo es y se compara con el del cable. Dos iguales no se distinguen | Prueba |
+| 9. Fuera de Hyprland no abría derecha | Se espera al teléfono hasta 0,7 segundos, y después se apaga el sensor | Leyendo el código |
+| 10. El lector de avisos podía quedar apagado | Se revisa apenas arranca el servicio, y una falla no lo voltea | Leyendo el código |
+| 11. La biblioteca incompleta si se cortaba la copia | Se copia al lado y se cambia de una vez | Instalación completa en una carpeta de prueba |
+| 12. La cara anterior al sacar la foto | Que haya o no foto también cuenta, y sin imágenes nuevas se borran las viejas | Leyendo el código |
+| 13. Los avisos sacaban la carátula de lo que se puede pedir | Listas separadas por tipo | Prueba |
+| 14. Nueve reproductores | Lugar para los 16 | Leyendo el código |
+| 15. La espera de la conexión anterior | Se olvida al cambiar de conexión, antes de volver a pedir | Leyendo el código |
+| 16. La misma dirección desde dos PC | Una sola bajada, para las dos | Prueba |
+| 17. Encender y apagar juntos | Solo se quita el vencimiento, no toda la cola | Leyendo el código |
+| 18. Los intentos de giro volvían a empezar | Solo si el teléfono se movió | Prueba |
+| 19. Un giro de 90,5° | Se rechaza | Prueba |
+
+### Sexta comprobación
+
+Revisé `f30ab1e..565e7ba`. Los números remiten a la tabla anterior. Las rutas Kotlin parten del mismo directorio.
+Frecuencia estimada. † marca lo reproducido total o parcialmente en `/tmp`.
+
+| Gravedad y frecuencia | Dónde | Cómo verlo y qué falla |
+|---|---|---|
+| Media · con dos teléfonos † | `desktop/src/mirror.blood:108-111,132-144,272`, `TurnPlugin.kt:51-53` | Abrir la cámara de B con A sobre la mesa. Sin ángulo, A tampoco manda modelo y en Hyprland se le renueva el sensor cada 20 s. Un giro sin modelo de la versión anterior de A todavía gira la imagen de B (8, SC-3). |
+| Media · si falla el giro † | `desktop/src/mirror.blood:108-111,143-144,272` | Tras 150 fallos se ofrece el atajo manual y el mismo ángulo ya no reinicia los intentos (18), pero se sigue renovando el sensor aunque la ventana no pueda girar la imagen (SC-3). |
+| Media · si sigue faltando la portada † | `RemoteMediaPlugin.kt:153-157`, `PicturePlugin.kt:78-85`, `WebCovers.kt:143-145,186,208` | Con el mismo tema y conexión, cada actualización sin portada vuelve a intentarlo. Sin respuesta local salieron cuatro pedidos separados por 30,001 s. Con HTTP 503 se hacen los tres reintentos (6), pero a los 10 min se admite otra tanda. Conté 4, 8 y 12 pedidos. |
+| Media · si falla Android † | `NotificationPlugin.kt:395-413`, `AesyService.kt:289-290` | Si falla el reencendido, `revive` evita la caída pero deja el lector apagado hasta reiniciar el servicio. Al arrancar, `heal` intenta encenderlo, pero una excepción al consultar el estado se propaga desde `onCreate` (10). |
+| Baja · al cancelar la elección † | `desktop/src/mirror.blood:96,108-113,150-153` | Con dos teléfonos disponibles, apagar «Pantalla del teléfono» sin elegir. En `Choose` ya no se considera activo el sensor y solo salió la orden de encenderlo. Queda hasta un minuto (7, SC-3). |
+| Baja · durante la decodificación † | `WebCovers.kt:190-196`, `PicturePlugin.kt:46-58,72-75`, `mobile/src/state.blood:368-372,674-680` | Se quita el pedido antes de guardar la imagen. Si B pide la misma dirección en ese intervalo, se baja dos veces (16). Si se apaga ahí, igual sale el evento y la app puede volver a mostrarla (2). El apagado sí corta la descarga y la cola. |
+| Baja · justo en el límite † | `WebCovers.kt:98-101,180-183` | Con 30 MiB usados, pedir una imagen de más de 2 MiB. Al comprobar si sobraban datos se leyó otro bloque y la cuenta llegó a 32 MiB más 8192 bytes. La cuenta sí sobrevive a recrear el servicio (5, IM-3). |
+| Baja · con muchos cambios rápidos † | `WebCovers.kt:140-150,165-167,175-179` | Con una descarga detenida y 50 direcciones nuevas quedaron 50 tareas en cola. El tope de ocho solo limita el mapa. Las tareas descartadas siguen en memoria hasta que les toca ejecutarse. |
+| Baja · con 16 reproductores † | `MediaPlugin.kt:270-275`, `PictureMemory.kt:28-35` | Entran las 16 portadas iniciales (14). Al cambiar una se protege también la anterior de ese reproductor. No se puede desalojar ninguna, falla la inserción y se pierde la portada nueva. |
+
+Quedaron bien el filtro para Android 10 (1), Enter al cambiar de equipo o llegar otro aviso (3), los controles
+del reproductor visible (4), el reemplazo de la biblioteca (11), quitar la cara (12), separar avisos y portadas (13),
+olvidar la espera al reconectar (15), apagar tras encender (17) y rechazar 90,5° (19). Comprobé el corte de
+`adb` a los 15 s (7), la espera de 0,7 s y el apagado fuera de Hyprland (9). Con modelos distintos informados
+se corta el seguimiento (8). Dos iguales siguen sin distinguirse.
+
+Usé Blood con reloj simulado y sustitutos de `adb` y `scrcpy`, y Kotlin en JVM con respuestas de OkHttp,
+reloj y servicios de Android simulados. No usé teléfono, emulador, compositor ni red real. No ejecuté el
+instalador ni repetí las suites completas.
+
+### Qué se hizo con la sexta comprobación
+
+Las 9 se confirmaron en el código y se corrigieron, en el orden de la tabla.
+
+| Falla | Corrección | Cómo se comprobó |
+|---|---|---|
+| 1. El sensor de A con la cámara de B | El teléfono dice cuál es aunque esté acostado. Hasta saberlo no se gira nada ni se renueva el pedido | Prueba |
+| 2. El sensor seguía si no se podía girar | Se apaga al rendirse, y un giro que venía en camino no lo reanima | Prueba |
+| 3. Pedidos repetidos de la misma portada | A la PC se le pregunta una vez cada diez minutos, no cada 30 segundos. De internet, una tanda cada media hora | Leyendo el código |
+| 4. El lector podía quedar apagado | Se vuelve a intentar cada diez segundos hasta que Android lo prenda, y ninguna falla llega al arranque | Leyendo el código: no sé provocar esa falla en Android |
+| 5. Cancelar la elección | Mientras se elige cuenta como en uso, y cancelar apaga el sensor | Prueba |
+| 6. Pedir o apagar durante la decodificación | El pedido sigue anotado hasta repartir la imagen. La app espera a que el servicio diga que las apagó | Prueba de los tres casos |
+| 7. El tope se pasaba por 8 KiB | Se cuenta lo máximo que se llega a leer | Prueba |
+| 8. Tareas descartadas en memoria | Se sacan de la cola al descartarlas | Prueba |
+| 9. La portada nueva con 16 reproductores | Se deja de proteger la anterior del mismo reproductor | Leyendo el código |

@@ -35,6 +35,14 @@ fn Outside.reveal(mut o: Outside, path: str) {
     })
 }
 
+/// La abre el navegador de la persona.
+fn Outside.browse(mut o: Outside, address: str) {
+    let _ = try o.bus.call(aesy.dbus.Message {
+        kind: .Call, destination: PORTAL, path: "/org/freedesktop/portal/desktop", interface: "org.freedesktop.portal.OpenURI"
+        member: "OpenURI", body: [.Str(""), .Str(address.clone()), aesy.dbus.dict_sv([])]
+    })
+}
+
 fn Outside.start_service(mut o: Outside) {
     o.start = (try o.bus.call(aesy.dbus.Message {
         kind: .Call, destination: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1"

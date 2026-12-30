@@ -1,0 +1,24 @@
+namespace aesy.desktop
+
+// Si salió otra versión. Pregunta `curl`, que ya trae su TLS, con argumentos fijos y solo cuando la persona toca el botón.
+// GitHub contesta a qué dirección hay que ir, y ahí va escrita la versión.
+
+fn State.ask_release(mut s: State, mut helper: Vec<Helper>) needs { std.sys.Process } {
+    drop_helper(mut helper)
+    s.release = .Trouble
+    let args: Vec<str> = ["-q", "--silent", "--head", "--proto", "=https", "--max-time", "15", "--output", "/dev/null", "--write-out", "%{redirect_url}", aesy.model.RELEASES]
+    if move (try start("curl", args)) is .Ok(child) {
+        helper.push_linear(Helper { child: move child, said: std.bytes.Bytes.new() })
+        s.release = .Asking
+    }
+}
+
+/// `true` si contestó. Nunca espera.
+fn State.hear_release(mut s: State, mut helper: Vec<Helper>) -> bool needs { std.sys.Process } {
+    if helper.is_empty_linear() { return false }
+    helper[0].listen()
+    let _ = (helper[0].child.try_wait() ?? .Some(.Unknown)) ?? return false
+    s.release = aesy.model.Release.of(std.text.from_utf8_lossy(helper[0].said))
+    drop_helper(mut helper)
+    true
+}

@@ -23,6 +23,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.fds.drop >= 0 { sh.fd(s.fds.drop, .Dropped) }
     if !s.toast.is_empty() { sh.every("toast${s.toast_no}", std.time.millis(4500), .Hush(s.toast_no)) }
     if s.mirror is .Looking(_) | .On { .. } { sh.every("tend", std.time.millis(s.tend_ms()), .Tend) }
+    if s.release is .Asking { sh.every("news", std.time.millis(200), .News) }
     // Una ventana tapada o en otro escritorio no tiene el foco: así no se dibuja nada que nadie ve.
     if s.hold is .Some(_) { sh.every("hold", std.time.millis(FAST_MS), .Clock); return }
     if !s.focused || s.prefs.motion is .Still { return }
@@ -84,7 +85,7 @@ priv fn seed_of(path: str) -> Option<u32> needs { std.sys.Fs } {
     aesy.theme.dominant(pixels)
 }
 
-priv linear struct Links { daemon: Vec<Pipe>, bus: Vec<Pipe>, watch: Vec<std.os.Fd>, helper: Vec<Helper>, hypr: Vec<Pipe> }
+priv linear struct Links { daemon: Vec<Pipe>, bus: Vec<Pipe>, watch: Vec<std.os.Fd>, helper: Vec<Helper>, news: Vec<Helper>, hypr: Vec<Pipe> }
 
 priv fn first_or(fds: Vec<Pipe>) -> i32 { if fds.is_empty_linear() { -1 } else { fds[0].raw() } }
 
@@ -112,6 +113,7 @@ priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
                 if aesy.core.text(root, "event") == .Some("picture") { s.hear_picture(root); continue }
                 if aesy.core.flag(root, "ok") == .Some(false) { s.refused(aesy.core.text(root, "why") ?? "") }
                 if !first { s.see_arrive(root) }
+                s.disarm(root)
                 let news = s.model.apply(root, s.now)
                 s.let_go()
                 if news is .Some(fresh) { s.take(fresh) }
@@ -158,6 +160,8 @@ priv fn grant(mut s: State, mut o: Outside, mut links: Links, p: aesy.theme.Plac
             .Adb { show, id } => s.look_for(mut links.helper, show, id),
             .Mirror { show, phone } => s.open_mirror(mut links.helper, show, phone),
             .Unmirror => { hang_up(mut links.hypr); s.close_mirror(mut links.helper) }
+            .Release => s.ask_release(mut links.news),
+            .Browse => o.browse(aesy.model.RELEASES),
         }
     }
 }
@@ -184,6 +188,13 @@ priv fn hear_drop(mut s: State) needs { aesy.drop.Sys } {
     s.orders.push(order("file", { mut w => w.field_str("id", d.id); w.field("paths", paths) }))
 }
 
+/// La letra viene al lado del programa en los paquetes. Compilado a mano se usa la del sistema.
+priv fn typeface(weight: str) -> str needs { std.sys.Fs } {
+    let here = std.path.parent((try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "") ?? "/"
+    let file = "${std.path.parent(here) ?? ""}/lib/aesy/Rubik-$weight.ttf"
+    if (try std.sys.Fs.exists(file)).ok() == .Some(true) { file } else { "Rubik" }
+}
+
 priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys } {
     let p = places()
     // Antes de vigilarla y de escribir en ella. `~/.config` puede no existir en una cuenta nueva.
@@ -192,14 +203,14 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
     let start = (source.palette(read(p.scheme, MAX_CONFIG)) ?? aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)).layered()
     let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: Paint.of(start), to: Paint.of(start), now: std.sys.Clock.now() }
     let o = Outside { bus: aesy.dbus.Bus.new(own_uid() ?? 0) }
-    let links = Links { daemon: Vec.new_linear<Pipe>(), bus: Vec.new_linear<Pipe>(), watch: Vec.new_linear<std.os.Fd>(), helper: Vec.new_linear<Helper>(), hypr: Vec.new_linear<Pipe>() }
+    let links = Links { daemon: Vec.new_linear<Pipe>(), bus: Vec.new_linear<Pipe>(), watch: Vec.new_linear<std.os.Fd>(), helper: Vec.new_linear<Helper>(), news: Vec.new_linear<Helper>(), hypr: Vec.new_linear<Pipe>() }
     if move (try Pipe.open(bus_path())) is .Ok(pipe) { links.bus.push_linear(move pipe) }
     if move watch([std.path.parent(p.scheme) ?? "/", p.config.clone()]) is .Some(fd) { links.watch.push_linear(move fd) }
     s.fds.bus = first_or(links.bus)
     if !links.watch.is_empty_linear() { s.fds.watch = links.watch[0].borrow().raw_fd() }
 
     let r = ui.app.Runner.open<Win, Msg>()
-    for (face, weight) in [(PLAIN, 0u8), (MEDIUM, 1), (STRONG, 2)] { r.font(face, "Rubik", weight) }
+    for (face, name, weight) in [(PLAIN, "Regular", 0u8), (MEDIUM, "Medium", 1), (STRONG, "SemiBold", 2)] { r.font(face, typeface(name), weight) }
     s.fds.drop = aesy.drop.fd()
     if std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") is .Some(name) && !name.is_empty() { s.hypr = runtime("hypr/$name/.socket.sock") }
     s.wire_ready = true
@@ -220,6 +231,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
             s.reload(p)
         }
         if s.mirror_due { s.mirror_due = false; if s.tend(mut links.helper) { r.invalidate_all() }; s.straighten(links.helper, mut links.hypr) }
+        if s.news_due { s.news_due = false; if s.hear_release(mut links.news) { r.invalidate_all() } }
         if !s.wishes.is_empty() { grant(mut s, mut o, mut links, p); r.invalidate_all() }
         for ask in std.mem.take(mut s.orders) {
             if links.daemon.is_empty_linear() { s.refused("offline"); r.invalidate_all() } else { links.daemon[0].push(ask.line) }
@@ -266,8 +278,9 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
     }
     let failed = r.open_error_count() > 0
     r.close()
-    let Links { daemon, bus, watch, helper, hypr } = move links
+    let Links { daemon, bus, watch, helper, news, hypr } = move links
     let showing = s.mirror is .On { .. }
+    news.drain_with { move h => h.free() }
     helper.drain_with { move h => if showing { h.leave() } else { h.free() } }
     hypr.drain_with { move x => x.free() }
     daemon.drain_with { move x => x.free() }

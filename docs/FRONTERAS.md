@@ -18,7 +18,9 @@ PulseAudio, MPRIS ni los avisos del escritorio, que son bytes sobre un socket.
 Llamadas al sistema que `std` no ofrece y se declaran desde Blood, sin shim: `setsockopt` (compartir el puerto UDP 1716 con KDE Connect) y `fallocate` (reservar el lugar de
 un archivo antes de recibirlo) e `inotify` (seguir los colores de Caelestia desde la ventana).
 
-Programas externos que se ejecutan sin reimplementar: `adb` y `scrcpy`, desde la ventana. `sshfs`, cuando haga falta.
+Programas externos que se ejecutan sin reimplementar, siempre desde la ventana y con argumentos fijos: `adb` y `scrcpy`;
+`curl`, solo al tocar «Buscar actualización», porque trae TLS y certificados y así Aesy no necesita un cliente de internet
+propio. `sshfs`, cuando haga falta.
 
 Se habla con tres programas ajenos por un protocolo que no prometen mantener. Si cambia, no se entiende la respuesta y
 Aesy sigue como si no estuvieran:

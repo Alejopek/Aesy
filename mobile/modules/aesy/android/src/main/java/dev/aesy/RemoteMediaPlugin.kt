@@ -29,6 +29,7 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
 
     // Lo de acá para abajo se toca solo en el hilo principal.
     private var shown: RemotePlayerState? = null
+    private var redraw = false
     private var cover: Bitmap? = null
     private var coverKey: String? = null
     private var volume: VolumeProvider? = null
@@ -49,7 +50,7 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
             override fun onSkipToNext() = performAction("Next")
             override fun onSkipToPrevious() = performAction("Previous")
             override fun onSeekTo(pos: Long) {
-                val id = players.currentId() ?: return
+                val id = shown?.id ?: return
                 ask(id.deviceId) { put("player", id.player).put("SetPosition", pos.coerceIn(0, RemotePlayers.MAX_POSITION_MS)) }
             }
         }, main)
@@ -101,22 +102,23 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
         refresh()
     }
 
+    /** Sobre lo que se ve: el elegido puede no haber contado todavía qué suena. */
     fun performAction(action: String) {
         if (action !in ACTIONS) return
-        val id = players.currentId() ?: return
+        val id = shown?.id ?: return
         ask(id.deviceId) { put("player", id.player).put("action", action) }
     }
 
     /** Cambió si se bajan o no: la que se muestra se vuelve a pedir. */
     fun recover() {
-        main.post { coverKey = null; shown = null; render() }
+        main.post { coverKey = null; redraw = true; render() }
     }
 
     fun pictureReady(key: String, bytes: ByteArray) {
         main.post {
             if (key != coverKey) return@post
             cover = decode(bytes)
-            shown = null
+            redraw = true
             render()
         }
     }
@@ -148,13 +150,16 @@ class RemoteMediaPlugin(private val context: Context) : FeaturePlugin {
         }
         // Lo que ya estaba en pausa al conectarse no aparece solo.
         if (!session.isActive && !state.isPlaying) return
-        if (coverKey != state.artKey) {
+        // Sin ella se vuelve a pedir: con otra conexión, lo que se esperaba por la anterior no llega.
+        if (coverKey != state.artKey || cover == null) {
             coverKey = state.artKey
             cover = state.artKey?.let { AesyService.active?.requestPicture(state.id.deviceId, "player", it) }?.let(::decode)
+            if (cover != null) redraw = true
         }
         val was = shown
-        val changed = was?.copy(positionMs = state.positionMs, positionUpdateTimeMs = state.positionUpdateTimeMs, volume = state.volume) != state
+        val changed = redraw || was?.copy(positionMs = state.positionMs, positionUpdateTimeMs = state.positionUpdateTimeMs, volume = state.volume) != state
         shown = state
+        redraw = false
         if (changed) {
             session.setMetadata(
                 MediaMetadata.Builder()

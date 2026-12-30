@@ -257,6 +257,16 @@ test "descartar todas pide mantener apretado, o Enter dos veces" {
     press(mut s, .Escape)
     press(mut s, .Arm(A))
     assert s.orders.len() == 3
+    // Ir a otro equipo y volver, o que llegue otro aviso, pide confirmar de nuevo. Que cambie uno que ya se veía, no.
+    press(mut s, .Pick(B))
+    assert s.armed.is_empty()
+    press(mut s, .Pick(A))
+    press(mut s, .Arm(A))
+    s.disarm(notified("z"))
+    assert s.armed == A
+    s.disarm(notified("nuevo"))
+    assert s.armed.is_empty()
+    press(mut s, .Arm(A))
     press(mut s, .Arm(A))
     assert s.orders.len() == 4 && s.armed.is_empty()
 }
@@ -364,8 +374,12 @@ test "SC-1: la pantalla del teléfono empieza apagada y solo abre lo que adb ve"
     assert complaint("INFO: x\nERROR: Camera mirroring is not supported\nWARN: y\nERROR: Demuxer error") == "Camera mirroring is not supported"
 }
 
-priv fn turned(id: str, n: str) -> std.json.Value {
-    aesy.core.parse_json(std.bytes.of_str("{\"event\":\"packet\",\"id\":\"$id\",\"packet\":{\"type\":\"aesy.turn\",\"body\":{\"turn\":$n}}}"), 4096) ?? .Null
+priv fn notified(id: str) -> std.json.Value {
+    aesy.core.parse_json(std.bytes.of_str("{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"$id\",\"appName\":\"x\",\"title\":\"t\",\"isClearable\":true}}}"), 4096) ?? .Null
+}
+
+priv fn turned(id: str, n: str, model: str = "x") -> std.json.Value {
+    aesy.core.parse_json(std.bytes.of_str("{\"event\":\"packet\",\"id\":\"$id\",\"packet\":{\"type\":\"aesy.turn\",\"body\":{\"turn\":$n,\"model\":\"$model\"}}}"), 4096) ?? .Null
 }
 
 test "la cámara se ve derecha según cómo está parado el teléfono" {
@@ -389,4 +403,44 @@ test "la cámara se ve derecha según cómo está parado el teléfono" {
     assert !s.crooked()
     s.ask_tilt(true)
     assert s.orders.len() == 1 && std.text.from_utf8_lossy(s.orders[0].line).contains("aesy.turn.request")
+    // Renovar sin que se haya movido no vuelve a intentar lo que ya falló.
+    s.tilt.shown = 90
+    s.tilt.tries = 149
+    assert s.hear_tilt(turned(A, "90")) && s.tilt.tries == 149 && s.crooked()
+    // Y si ya no se va a poder, el sensor se apaga y no vuelve por un giro que venía en camino.
+    s.miss()
+    assert last(s).contains("\"on\":false") && !s.crooked()
+    assert s.hear_tilt(turned(A, "180")) && !s.crooked() && !s.following()
+}
+
+priv fn last(s: State) -> str { std.text.from_utf8_lossy(s.orders[s.orders.len() - 1].line) }
+
+test "la cámara no sigue a otro teléfono, y el sensor se apaga cuando nadie lo usa" {
+    let s = fresh()
+    s.fds.daemon = 3
+    s.hypr = "x"
+    s.mirror_of = A
+    // Por el cable hay otro: lo que cuente el de la tarjeta no es de esa imagen.
+    s.mirror = .On { show: .Back, model: "SM G991B" }
+    assert s.hear_tilt(turned(A, "90", "SM-G991B")) && s.crooked() && s.orders.is_empty()
+    assert s.hear_tilt(turned(A, "180", "Pixel 9")) && !s.crooked()
+    assert last(s).contains("\"on\":false")
+    // Acostado no sabe cómo está parado, pero dice cuál es. Y el que no dice cuál es no gira nada.
+    s.tilt = Tilt {}
+    s.orders = []
+    assert s.hear_tilt(turned(A, "90", "")) && !s.crooked() && s.orders.is_empty()
+    let flat = "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"aesy.turn\",\"body\":{\"model\":\"Pixel 9\"}}}"
+    assert s.hear_tilt(aesy.core.parse_json(std.bytes.of_str(flat), 4096) ?? .Null) && last(s).contains("\"on\":false")
+    // Mientras se elige cuál de los enchufados, sigue prendido: cancelar lo apaga.
+    s.mirror = .Choose { show: .Back, phones: [] }
+    assert s.following()
+    // Si no se pudo abrir, tampoco queda prendido.
+    s.orders = []
+    s.mirror = .Looking(.Back)
+    s.found(.Back, [])
+    assert s.mirror is .Trouble(_) && last(s).contains("\"on\":false")
+    s.orders = []
+    s.mirror = .Looking(.Screen)
+    s.found(.Screen, [])
+    assert s.orders.is_empty()
 }

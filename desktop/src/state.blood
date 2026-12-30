@@ -48,7 +48,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror }
+enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -100,6 +100,7 @@ enum Msg {
     Watch(Feed)
     Unmirror
     Tend
+    News
     Motion(Motion)
     Spanish(bool)
     Sound(bool)
@@ -141,6 +142,8 @@ struct State {
     spilled: bool = false
     mirroring: bool = false
     mirror: Mirror = .Idle
+    release: aesy.model.Release = .Idle
+    news_due: bool = false
     /// De qué equipo es.
     mirror_of: str = ""
     tilt: Tilt = Tilt {}
@@ -274,10 +277,11 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Palette => s.palette_ready = true
         .Dropped => s.drop_ready = true
         .Window { focused } => s.focused = focused
-        .Pick(id) => { s.picked = move id; s.page = .Device; s.let_go() }
+        .Pick(id) => { s.picked = move id; s.page = .Device; s.armed = ""; s.let_go() }
         .Open(page) => {
             s.page = page
             s.typing = .None
+            s.armed = ""
             if page is .Add { s.orders.push(order("seek", { mut _o => })) }
         }
         .Pair(id) => s.orders.push(order_for("pair", id))
@@ -328,6 +332,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Unmirror => s.wishes.push(.Unmirror)
         .Tend => s.mirror_due = true
+        .News => s.news_due = true
         .Forget(host) => s.orders.push(order("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) }))
         .Motion(motion) => { s.prefs.motion = motion; s.wishes.push(.Prefs) }
         .Spanish(on) => { s.prefs.spanish = on; s.wishes.push(.Prefs) }
@@ -343,6 +348,13 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn State.write_in(mut s: State, what: Typing) { s.typing = what.clone(); s.draft = "" }
+
+/// «Enter otra vez» vale para los avisos que se veían: si llega uno, hay que confirmar de nuevo.
+fn State.disarm(mut s: State, e: std.json.Value) {
+    if s.armed.is_empty() || aesy.core.text(e, "id") != .Some(s.armed.clone()) { return }
+    let packet = e.get_view("packet") ?? return
+    if aesy.core.parse_message(aesy.core.text(packet, "type") ?? "", packet) is .Some(.Notice(n)) && s.notice(s.armed, n.id) is .None { s.armed = "" }
+}
 
 fn State.sweep(mut s: State, id: str, app: Option<str>) {
     let i = s.model.at(id) ?? return

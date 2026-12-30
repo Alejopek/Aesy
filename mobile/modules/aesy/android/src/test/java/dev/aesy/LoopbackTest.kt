@@ -1125,6 +1125,7 @@ object LoopbackTest {
                                 "/ok" -> { head("200 OK", "Content-Length: 3"); out.write(byteArrayOf(1, 2, 3)) }
                                 "/away" -> head("302 Found", "Location: /ok", "Content-Length: 0")
                                 "/gone" -> { head("404 Not Found", "Content-Length: 3"); out.write(byteArrayOf(1, 2, 3)) }
+                                "/flaky" -> if (seen.count { p -> p == path } == 1) head("503 Busy") else { head("200 OK", "Content-Length: 1"); out.write(1) }
                                 "/endless" -> { head("200 OK"); while (true) out.write(piece) }
                                 "/slow" -> { head("200 OK", "Content-Length: 100"); while (true) { out.write(1); out.flush(); Thread.sleep(100) } }
                             }
@@ -1134,14 +1135,98 @@ object LoopbackTest {
             }
         }.apply { isDaemon = true; start() }
         val quick = WebCovers.client.newBuilder().callTimeout(700, TimeUnit.MILLISECONDS).build()
-        fun fetch(path: String, client: okhttp3.OkHttpClient = quick) = WebCovers.fetch(okhttp3.HttpUrl.Builder().scheme("http").host("127.0.0.1").port(server.localPort).addPathSegment(path).build(), client)
+        fun at(path: String) = okhttp3.HttpUrl.Builder().scheme("http").host("127.0.0.1").port(server.localPort).addPathSegment(path).build()
+        val cost = mutableListOf<Long>()
+        fun fetch(path: String, client: okhttp3.OkHttpClient = quick) =
+            try { WebCovers.read(client.newCall(okhttp3.Request.Builder().url(at(path)).build())) { cost.add(it) } } catch (_: java.io.IOException) { null }
         check(fetch("ok")?.toList() == listOf<Byte>(1, 2, 3), "IM-3: cover downloaded")
         check(fetch("away") == null && seen.count { it == "/ok" } == 1, "IM-3: redirects are not followed")
+        check(WebCovers.redirect(at("away"), quick) == "/ok" && WebCovers.redirect(at("ok"), quick) == null && seen.count { it == "/ok" } == 2, "where the latest release is, without going there")
+        check(WebCovers.redirect(at("silent"), quick) == null, "nobody answers: no release")
         check(fetch("gone") == null, "IM-3: an error page is not a cover")
         check(fetch("endless", WebCovers.client) == null, "IM-3: endless body is cut")
+        check(cost.take(3).all { it == 65536L } && cost[3] in WebCovers.MAX_BYTES..WebCovers.MAX_BYTES + 65536, "IM-3: what was downloaded counts, useful or not")
         val began = System.nanoTime()
         check(fetch("slow") == null && System.nanoTime() - began < 3_000_000_000, "IM-3: a dripping server is cut by the total time")
+
+        val got = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var keeping: (String) -> Unit = {}
+        fun loader(budget: Long = WebCovers.MAX_HOUR_BYTES, vararg retry: Long) = CoverLoader(quick, HourBudget(budget) { 0 }, { 0 }, retry.toList(), { key, _ -> keeping(key); true }) { key, device -> got.add("$key:$device") }
+        fun until(what: String, ok: () -> Boolean) {
+            val end = System.nanoTime() + 3_000_000_000
+            while (!ok() && System.nanoTime() < end) Thread.sleep(5)
+            check(ok(), what)
+        }
+        fun asked(path: String) = synchronized(seen) { seen.count { it == path } }
+
+        val off = loader()
+        off.want("a", at("slow"), "pc"); off.want("b", at("queued"), "pc")
+        until("the first one starts") { asked("/slow") == 2 }
+        off.turn(false)
+        off.want("c", at("after"), "pc")
+        Thread.sleep(900)
+        check(asked("/queued") == 0 && asked("/after") == 0 && got.isEmpty(), "IM-3: turning covers off stops the queue too")
+        off.turn(true)
+        off.want("b", at("ok"), "pc")
+        until("back on, it downloads again") { got == listOf("b:pc") }
+        off.stop()
+
+        got.clear()
+        val two = loader(WebCovers.MAX_HOUR_BYTES, 50)
+        two.want("s", at("slow"), "x"); two.want("k", at("ok"), "a"); two.want("k", at("ok"), "b"); two.want("gone", at("gone"), "a")
+        val before = asked("/ok")
+        until("both PCs get the one download") { "k:a" in got && "k:b" in got }
+        check(asked("/ok") == before + 1, "the same address is downloaded once for two PCs")
+        two.want("f", at("flaky"), "a")
+        until("a network failure is tried again") { "f:a" in got }
+        check(asked("/flaky") == 2, "retried once")
+        until("a missing page is asked once") { asked("/gone") == 2 }
+        Thread.sleep(50)
+        two.want("gone", at("gone"), "a")
+        two.want("last", at("ok"), "a")
+        until("others go on") { "last:a" in got }
+        check(asked("/gone") == 2, "what is not a cover is not asked again and again")
+        two.stop()
+
+        got.clear()
+        val late = loader()
+        val once = asked("/ok")
+        // Mientras se prepara, la pide otra PC: es la misma bajada.
+        keeping = { late.want(it, at("ok"), "b") }
+        late.want("m", at("ok"), "a")
+        until("a PC that asks while it is being prepared gets it too") { got.toSet() == setOf("m:a", "m:b") }
+        keeping = { late.turn(false) }
+        late.want("n", at("ok"), "a")
+        until("the second one is downloaded") { asked("/ok") == once + 2 }
+        Thread.sleep(100)
+        check(got.size == 2, "IM-3: turned off while preparing, nobody gets it")
+        keeping = {}
+        late.turn(true)
+        late.want("s", at("slow"), "a")
+        for (i in 0 until 50) late.want("q$i", at("ok"), "a")
+        check(late.queued() <= 8, "dropped covers do not stay queued")
+        late.stop()
+
+        got.clear()
+        val poor = loader(WebCovers.MAX_READ + 65535)
+        poor.want("1", at("ok"), "a"); poor.want("2", at("last"), "a")
+        until("the first one fits") { got.size == 1 }
+        Thread.sleep(100)
+        check(asked("/last") == 0, "IM-3: the hourly limit is never crossed")
+        poor.stop()
+        var now = 0L
+        val budget = HourBudget(10) { now }
+        budget.add(9)
+        check(budget.fits(1).also { budget.add(9) } && !budget.fits(2), "budget counts")
+        now = HourBudget.HOUR_MS + 1
+        check(budget.fits(10), "budget starts again after an hour")
         server.close()
+
+        val offered = OfferedPictures()
+        offered.add("pc", "player", "cover", 16)
+        for (i in 0 until 200) offered.add("pc", "notice", "n$i", 128)
+        check(offered.has("pc", "player", "cover") && offered.has("pc", "notice", "n199") && offered.has("pc", "notice", "n72") && !offered.has("pc", "notice", "n71"), "many notices do not take the cover away")
+        check(!offered.has("other", "player", "cover"), "offered to one PC only")
 
         val covers = PictureMemory(1, 10, byContent = false)
         val key = PictureMemory.keyOf("https://a.example/x".toByteArray())
