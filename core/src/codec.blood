@@ -2,6 +2,7 @@ namespace aesy.core
 
 pub fn text(o: std.json.Value, key: str) -> Option<str> { o.get_view(key)?.as_str() }
 priv fn line(o: std.json.Value, key: str) -> str { clean_line(text(o, key) ?? "", MAX_LINE) }
+priv fn short(o: std.json.Value, key: str) -> Option<str> { .Some(clean_line(text(o, key)?, MAX_LINE)) }
 pub fn flag(o: std.json.Value, key: str) -> Option<bool> { o.get_view(key)?.as_bool() }
 pub fn yes(o: std.json.Value, key: str) -> bool { flag(o, key) == .Some(true) }
 
@@ -172,6 +173,17 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
         return .Some(.Battery(Battery { percent: if n < 0 { .None } else { .Some(n.to_u64()) }, charging: yes(b, "isCharging"), low: int(b, "thresholdEvent") == .Some(1) }))
     }
     if kind == "kdeconnect.findmyphone.request" { return .Some(.Find) }
+    if kind == "aesy.theme" {
+        let list = b.get_view("colours")?
+        if list.len() != THEME_COLOURS { return .None }
+        let colours: Vec<u32> = []
+        for i in 0..THEME_COLOURS {
+            let c = list.at_view(i)?.as_u64()?
+            if c > 0xffffff { return .None }
+            colours.push(c.to_u32())
+        }
+        return .Some(.Theme(Theme { dark: yes(b, "dark"), colours }))
+    }
     if kind == "kdeconnect.share.request" {
         if text(b, "filename") is .Some(raw) {
             let payload = payload_of(root)
@@ -229,9 +241,9 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
         if b.get_view("playerList") is .Some(_) { return .Some(.Players(strings(b, "playerList"))) }
         return .Some(.Player(Player {
             name: key_of(b, "player")?
-            title: text(b, "title")
-            artist: text(b, "artist")
-            album: text(b, "album")
+            title: short(b, "title")
+            artist: short(b, "artist")
+            album: short(b, "album")
             playing: flag(b, "isPlaying")
             can_play: flag(b, "canPlay")
             can_pause: flag(b, "canPause")
@@ -316,6 +328,10 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             w.field_u64("thresholdEvent", if b.low { 1 } else { 0 })
         }
         .Find => {}
+        .Theme(t) => {
+            w.field_bool("dark", t.dark)
+            w.field("colours", t.colours)
+        }
         .Text(s) => w.field_str("text", s),
         .Link(s) => w.field_str("url", s),
         .File(f) => {

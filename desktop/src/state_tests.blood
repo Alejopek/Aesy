@@ -1,0 +1,106 @@
+namespace aesy.desktop
+
+priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+priv fn hear(mut s: State, line: str, now: u64) -> Option<aesy.model.News> {
+    let v = std.json.Value.parse(line) catch { _ => return .None }
+    s.model.apply(v, now)
+}
+
+priv fn device_json(id: str, online: bool, paired: bool) -> str {
+    "{\"id\":\"$id\",\"name\":\"x\",\"kind\":\"phone\",\"paired\":$paired,\"online\":$online,\"impostor\":false,\"allowed\":[\"text\"]}"
+}
+
+priv fn progress(no: u64, done: u64, state: str) -> str {
+    "{\"event\":\"transfer\",\"no\":$no,\"id\":\"$A\",\"name\":\"f\",\"incoming\":false,\"done\":$done,\"total\":1000,\"state\":\"$state\"}"
+}
+
+priv fn fresh() -> State {
+    let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)
+    State { from: p, to: p }
+}
+
+priv fn press(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds<Msg>.new()
+    update(mut s, move msg, mut cmds)
+}
+
+test "lo que se escribe va al equipo que se estaba mirando aunque se una otro" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(B, false, true)},${device_json(A, true, true)}]}", 0)
+    press(mut s, .Type(.Text))
+    press(mut s, .Draft("hola"))
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(B, true, true)},${device_json(A, true, true)}]}", 0)
+    press(mut s, .Submit)
+    assert s.orders.len() == 1
+    let line = std.text.from_utf8_lossy(s.orders[0].line)
+    assert line.contains(A) && !line.contains(B)
+    assert s.typing is .None && s.draft.is_empty()
+}
+
+test "al cortarse la conexión no queda nada viejo del equipo" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.battery\",\"body\":{\"currentCharge\":82,\"isCharging\":false}}}", 0)
+    assert s.model.devices[0].battery is .Some(_)
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    assert s.model.devices[0].battery is .Some(_)
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, false, true)}]}", 0)
+    assert s.model.devices[0].battery is .None
+}
+
+test "las notificaciones tienen tope y una descartada no espera al teléfono" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    for i in 0..130 {
+        let _ = hear(mut s, "{\"event\":\"packet\",\"id\":\"$A\",\"packet\":{\"type\":\"kdeconnect.notification\",\"body\":{\"id\":\"n$i\",\"appName\":\"a\",\"title\":\"t\",\"text\":\"x\",\"isClearable\":true}}}", 0)
+    }
+    assert s.model.devices[0].notices.len() == 100
+    assert s.model.devices[0].notices[0].id == "n129"
+    press(mut s, .Send { id: A, message: .NoticeDismiss("n129") })
+    assert s.model.devices[0].notices[0].id == "n128"
+    assert s.orders.len() == 1
+}
+
+test "la velocidad sale del avance real y una transferencia en curso no se olvida" {
+    let s = fresh()
+    let _ = hear(mut s, progress(1, 0, "active"), 0)
+    let _ = hear(mut s, progress(1, 500, "active"), 1_000_000_000)
+    assert s.model.transfers[0].rate == 500.0
+    assert s.model.flowing(A) is .Some(_)
+    assert s.model.transfers[0].part() == .Some(0.5)
+    for no in 2..100 { let _ = hear(mut s, progress(no, 1000, "done"), 0) }
+    assert s.model.flowing(A) is .Some(_)
+    press(mut s, .Clear)
+    assert s.model.transfers.len() == 1
+}
+
+test "un color mal escrito se avisa y no cambia nada" {
+    let s = fresh()
+    press(mut s, .Type(.Seed))
+    press(mut s, .Draft("rojo"))
+    press(mut s, .Submit)
+    assert s.source is .Caelestia && s.wishes.is_empty() && !s.toast.is_empty()
+    press(mut s, .Draft("#9CCFD5"))
+    press(mut s, .Submit)
+    assert s.source is .Seed { .. }
+}
+
+test "Escape cierra de a una cosa" {
+    let s = fresh()
+    press(mut s, .Open(.Settings))
+    press(mut s, .Type(.Seed))
+    press(mut s, .Escape)
+    assert s.typing is .None && s.page is .Settings
+    press(mut s, .Escape)
+    assert s.page is .Device
+}
+
+test "las preferencias rotas vuelven a lo de fábrica y las buenas se guardan enteras" {
+    for motion in [Motion.Full, Motion.Saver, Motion.Still] { for spanish in [true, false] {
+        let p = Prefs { motion, spanish }
+        assert Prefs.parse(p.encode(), !spanish) == p
+    } }
+    for bad in ["", "{", "[]", "{\"motion\":\"otra\"}"] { assert Prefs.parse(bad, true) == Prefs { spanish: true } }
+}

@@ -1,0 +1,22 @@
+namespace aesy.model
+
+test "LI-5: un equipo que repite o inventa reproductores no llena la memoria" {
+    let players: Vec<aesy.core.Player> = []
+    list_players(mut players, ["a", "a", "a", "b"])
+    assert [p.name.clone() for p in players] == ["a".clone(), "b"]
+    list_players(mut players, ["n$i" for i in 0..64])
+    assert players.len() == MAX_PLAYERS
+    list_players(mut players, ["n3"])
+    assert players.len() == 1
+}
+
+priv fn hear(mut m: Model, line: str) { let _ = m.apply(std.json.Value.parse(line) catch { _ => .Null }, 0) }
+
+test "un cambio de volumen toca solo lo que trae" {
+    let m = Model {}
+    hear(mut m, "{\"event\":\"devices\",\"devices\":[{\"id\":\"a\",\"paired\":true,\"online\":true}]}")
+    hear(mut m, "{\"event\":\"packet\",\"id\":\"a\",\"packet\":{\"type\":\"kdeconnect.systemvolume\",\"body\":{\"sinkList\":[{\"name\":\"x\",\"description\":\"X\",\"volume\":10,\"maxVolume\":100,\"enabled\":true},{\"name\":\"y\",\"description\":\"Y\",\"volume\":20,\"maxVolume\":100}]}}}")
+    hear(mut m, "{\"event\":\"packet\",\"id\":\"a\",\"packet\":{\"type\":\"kdeconnect.systemvolume\",\"body\":{\"name\":\"y\",\"volume\":30,\"enabled\":true}}}")
+    let sinks = m.devices[0].sinks
+    assert sinks[0].volume == 10 && !sinks[0].active && sinks[1].volume == 30 && sinks[1].active && !sinks[1].muted
+}

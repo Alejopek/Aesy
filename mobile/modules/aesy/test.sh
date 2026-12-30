@@ -38,6 +38,8 @@ SOURCES=(
   android/src/main/java/dev/aesy/Transport.kt
   android/src/main/java/dev/aesy/Engine.kt
   android/src/main/java/dev/aesy/FilesCore.kt
+  android/src/main/java/dev/aesy/NotificationPolicy.kt
+  android/src/main/java/dev/aesy/MediaPolicy.kt
   android/src/test/java/dev/aesy/LoopbackTest.kt
 )
 

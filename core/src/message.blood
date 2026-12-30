@@ -2,9 +2,9 @@ namespace aesy.core
 
 /// Lo que se permite o se niega por equipo.
 @derive(Copy, Eq, Show)
-pub enum Feature { Battery, Ping, Find, Text, Files, Clipboard, Notifications, Input, Media, Volume }
+pub enum Feature { Battery, Ping, Find, Text, Files, Clipboard, Notifications, Input, Media, Volume, Theme }
 
-pub const FEATURES: [Feature; 10] = [.Battery, .Ping, .Find, .Text, .Files, .Clipboard, .Notifications, .Input, .Media, .Volume]
+pub const FEATURES: [Feature; 11] = [.Battery, .Ping, .Find, .Text, .Files, .Clipboard, .Notifications, .Input, .Media, .Volume, .Theme]
 
 pub fn Feature.name(f: Feature) -> str {
     match f {
@@ -18,6 +18,7 @@ pub fn Feature.name(f: Feature) -> str {
         .Input => "input",
         .Media => "media",
         .Volume => "volume",
+        .Theme => "theme",
     }
 }
 
@@ -146,6 +147,12 @@ pub struct SinkChange {
     pub active: bool = false
 }
 
+/// Propio de Aesy: los colores de la PC, en el orden de `aesy.theme.Palette`.
+@derive(Eq, Show)
+pub struct Theme { pub dark: bool, pub colours: Vec<u32> }
+
+pub const THEME_COLOURS: u64 = 16
+
 @derive(Eq, Show)
 pub enum Message {
     Ping { text: str }
@@ -175,6 +182,7 @@ pub enum Message {
     Sink(SinkChange)
     SinksAsk
     SinkSet(SinkChange)
+    Theme(Theme)
 }
 
 priv const MAX_ID: u64 = 1024
@@ -200,6 +208,7 @@ pub fn Message.kind(m: Message) -> str {
         .PlayersAsk | .PlayerAsk(_) | .PlayerDo { .. } => "kdeconnect.mpris.request",
         .Sinks(_) | .Sink(_) => "kdeconnect.systemvolume",
         .SinksAsk | .SinkSet(_) => "kdeconnect.systemvolume.request",
+        .Theme(_) => "aesy.theme",
     }
 }
 
@@ -215,5 +224,6 @@ pub fn Message.feature(m: Message) -> Feature {
         .Input(_) | .InputDone(_) | .Keyboard(_) => .Input,
         .Players(_) | .Player(_) | .PlayersAsk | .PlayerAsk(_) | .PlayerDo { .. } => .Media,
         .Sinks(_) | .Sink(_) | .SinksAsk | .SinkSet(_) => .Volume,
+        .Theme(_) => .Theme,
     }
 }

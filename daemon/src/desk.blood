@@ -19,6 +19,8 @@ linear struct Desk {
     seat: Vec<aesy.wayland.Seat>
     /// Se le pidió algo al asiento en esta vuelta.
     seat_busy: bool = false
+    /// Quién tiene apretado el botón. Si se va o pierde el permiso, se lo suelta.
+    holder: str = ""
     retry_at: u64 = 0
 }
 
@@ -210,7 +212,7 @@ priv const SPECIAL: [u32; 33] = [
 ]
 
 /// `false` si el escritorio no lo aceptó.
-fn Daemon.play_input(mut d: Daemon, input: aesy.core.Input) -> bool needs { World } {
+fn Daemon.play_input(mut d: Daemon, id: str, input: aesy.core.Input) -> bool needs { World } {
     if d.desk.seat.is_empty_linear() { return false }
     d.desk.seat_busy = true
     let mods = (if input.shift { aesy.wayland.SHIFT } else { 0 }) | (if input.ctrl { aesy.wayland.CTRL } else { 0 })
@@ -231,7 +233,14 @@ fn Daemon.play_input(mut d: Daemon, input: aesy.core.Input) -> bool needs { Worl
         }
     }
     if done is .Err(.Closed) { d.drop_seat() }
+    if input.gesture is .Click(.Hold) { d.desk.holder = id.clone() } else if input.gesture is .Click(.Release) { d.desk.holder = "" }
     done is .Ok(_)
+}
+
+fn Daemon.recheck_button(mut d: Daemon, at: aesy.core.Now) needs { World } {
+    if d.desk.holder.is_empty() { return }
+    for v in d.core.views(at) { if v.id == d.desk.holder && v.paired && v.online && v.allowed.contains(.Input) { return } }
+    let _ = d.play_input(d.desk.holder.clone(), aesy.core.Input { gesture: .Click(.Release) })
 }
 
 priv fn Daemon.press(mut d: Daemon, button: u32, times: u64) needs { aesy.wayland.Sys } fails { aesy.wayland.Failure } {

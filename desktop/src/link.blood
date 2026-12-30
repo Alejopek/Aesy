@@ -1,0 +1,114 @@
+namespace aesy.desktop
+
+// Las dos puntas que la ventana escucha: el daemon y el bus de la sesión. Nada acá espera, así que ninguno la traba.
+
+bundle World = { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Watch }
+
+priv const READ_MAX: u64 = 65536
+priv const MAX_BACKLOG: u64 = 4194304
+
+linear struct Pipe { fd: std.os.Fd, rx: std.bytes.Bytes, out: std.bytes.Bytes, sent: u64 = 0, broken: bool = false }
+
+fn Pipe.open(path: str) -> Pipe needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    Pipe { fd, rx: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }
+}
+
+fn Pipe.free(move p: Pipe) needs { std.sys.Net } {
+    let Pipe { fd, .. } = move p
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn Pipe.raw(p: Pipe) -> i32 { p.fd.borrow().raw_fd() }
+
+fn Pipe.push(mut p: Pipe, bytes: [u8]) {
+    if p.out.len() - p.sent + bytes.len > MAX_BACKLOG { p.broken = true } else { p.out.push_bytes(bytes) }
+}
+
+/// Manda lo pendiente. Lo que no entre ahora sale en la próxima vuelta.
+fn Pipe.flush(mut p: Pipe) needs { std.sys.Net } {
+    while p.sent < p.out.len() {
+        match (try std.sys.Net.send_from(p.fd, p.out, p.sent)) {
+            .Ok(n) => p.sent += n,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => return,
+            .Err(_) => { p.broken = true; return }
+        }
+    }
+    p.out.clear()
+    p.sent = 0
+}
+
+/// Junta en `rx` todo lo que haya llegado.
+fn Pipe.fill(mut p: Pipe) needs { std.sys.Net } {
+    loop {
+        match (try std.sys.Net.recv_upto(p.fd, mut p.rx, READ_MAX)) {
+            .Ok(0) => { p.broken = true; return }
+            .Ok(n) => if n < READ_MAX { return },
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => return,
+            .Err(_) => { p.broken = true; return }
+        }
+    }
+}
+
+fn runtime(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/$name" }
+fn daemon_path() -> str needs { std.sys.Env } { std.sys.Env.var("AESY_SOCKET") ?? runtime("aesy.sock") }
+
+fn bus_path() -> str needs { std.sys.Env } {
+    for address in std.text.split(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", ";") {
+        if address.starts_with("unix:path=") { return std.text.split(address[10..].clone(), ",")[0].clone() }
+    }
+    runtime("bus")
+}
+
+fn own_uid() -> u32 needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let (a, b) = std.sys.Unix.pair()?
+    defer std.sys.Net.close_quiet(move a)
+    defer std.sys.Net.close_quiet(move b)
+    std.sys.Unix.peer(a)?.uid()
+}
+
+/// Un pedido para el daemon, ya armado. `what` dice qué se estaba haciendo si lo rechaza.
+@derive(Eq)
+struct Order { line: Vec<u8> }
+
+fn order(name: str, body: (mut std.json.Writer) -> ()) -> Order {
+    let w = std.json.Writer.new()
+    w.object { mut o =>
+        o.field_str("do", name)
+        body(mut o)
+    }
+    w.newline()
+    Order { line: std.bytes.Bytes.into_vec(w.finish_bytes()) }
+}
+
+fn order_for(name: str, id: str) -> Order { order(name, { mut o => o.field_str("id", id) }) }
+
+/// El daemon espera el mensaje como lo mandaría KDE Connect, lo interpreta y lo vuelve a armar.
+fn send(id: str, message: aesy.core.Message) -> Order {
+    let text = message.encode(0).to_str() ?? "{}"
+    order("send", { mut o =>
+        o.field_str("id", id)
+        o.field_raw("packet", text.trim()) ?? ()
+    })
+}
+
+/// Aviso del kernel cuando cambia algo en una carpeta.
+extern service Watch {
+    priv fn start(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    priv fn add(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
+}
+
+priv const NONBLOCK_CLOEXEC: i32 = 526336
+/// IN_CLOSE_WRITE e IN_MOVED_TO: los dos modos de terminar de escribir un archivo.
+priv const WRITTEN: u32 = 136
+
+/// La carpeta y no el archivo: quien guarda bien escribe otro y lo renombra encima.
+fn watch(dirs: [str]) -> Option<std.os.Fd> needs { Watch } {
+    let raw = (try Watch.start(NONBLOCK_CLOEXEC)).ok()?
+    provide { std.mem.Arena } {
+        for dir in dirs { if (try std.ffi.CStr.from_str(dir)) is .Ok(path) { let _ = try Watch.add(raw, path, WRITTEN) } }
+    }
+    .Some(std.os.from_raw(raw))
+}

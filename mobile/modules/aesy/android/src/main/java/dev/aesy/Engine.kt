@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 interface EngineScheduler {
@@ -157,11 +158,19 @@ class Engine(
         return out.get()
     }
 
-    fun sendPacket(deviceId: String, packet: JsonObj) {
+    fun sendPacket(deviceId: String, packet: JsonObj, timeoutMs: Long = 2000): Boolean {
+        if (Thread.currentThread() === engineThread) return sendPacketOnEngine(deviceId, packet)
+        val out = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
         host.scheduler.post {
-            if (!running || handle == 0L) return@post
-            step(JsonObj().put("do", "send").put("id", deviceId).put("packet", packet))
+            try { out.set(sendPacketOnEngine(deviceId, packet)) } finally { latch.countDown() }
         }
+        return latch.await(timeoutMs, TimeUnit.MILLISECONDS) && out.get()
+    }
+
+    private fun sendPacketOnEngine(deviceId: String, packet: JsonObj): Boolean {
+        if (!running || handle == 0L) return false
+        return step(JsonObj().put("do", "send").put("id", deviceId).put("packet", packet))?.bool("ok") == true
     }
 
     fun channelSync(deviceId: String, timeoutMs: Long = 2000): EngineChannel? {

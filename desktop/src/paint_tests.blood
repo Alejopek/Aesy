@@ -1,0 +1,18 @@
+namespace aesy.desktop
+
+test "el pulso entra entero en su caja, en cualquier estado y a mitad de camino" {
+    let k = Inks {
+        line: ui.Color.from_rgb(0x808080, 1.0), body: ui.Color.from_rgb(0x202020, 1.0), liquid: ui.Color.from_rgb(0x9ccfd5, 1.0)
+        on_body: ui.Color.from_rgb(0xffffff, 1.0), on_liquid: ui.Color.from_rgb(0, 1.0), theirs: .Phone
+    }
+    for wide in [280.0f32, 632.0, 1400.0] {
+        for (join, fuse, moving) in [(0.0f32, 0.0f32, 0.0f32), (1.0, 0.0, 0.0), (1.0, 0.0, 1.0), (1.0, 0.5, 0.5), (0.5, 1.0, 0.0)] {
+            for step in 0..8 {
+                let flow = step.to_f32() / 8.0
+                let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, wide, 128.0), 0)
+                paint_pulse(mut c, wide, 128.0, Pulse { join, fuse, lift: flow, moving, flow, incoming: step % 2 == 0, level: .Some(flow) }, k)
+                assert c.dropped() == 0
+            }
+        }
+    }
+}

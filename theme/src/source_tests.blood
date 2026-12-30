@@ -1,0 +1,43 @@
+namespace aesy.theme
+
+test "la elección de colores vuelve igual y rechaza lo que no entiende" {
+    let all: Vec<Source> = [.Caelestia, .Scheme(schemes()[0].id.clone()), .Seed { rgb: 0x0a1b2c, dark: false }]
+    for s in all { assert Source.parse(s.encode()) == .Some(s.clone()) }
+    for bad in ["", "{}", "{\"source\":\"scheme\",\"id\":\"no existe\"}", "{\"source\":\"seed\",\"rgb\":\"12\",\"dark\":true}"] {
+        assert Source.parse(bad) is .None
+    }
+}
+
+test "sin Caelestia hay una paleta igual, y una rota no pisa la anterior" {
+    assert Source.Caelestia.palette("") is .Some(_)
+    assert Source.Caelestia.palette("{") is .None
+}
+
+test "las tarjetas se distinguen del fondo y el texto se sigue leyendo (WCAG AA)" {
+    let all: Vec<Palette> = [s.palette for s in schemes()]
+    // Lo que da Caelestia con el fondo casi negro.
+    let black = Palette.from_seed(0x9ccfd5, true)
+    black.surface = 0x010303; black.surface_low = 0x020506; black.surface_high = 0x050a0b
+    all.push(black)
+    for seed in [0x9ccfd5u32, 0xff0000, 0x00ff00, 0x808080, 0xffff00] { for dark in [true, false] { all.push(Palette.from_seed(seed, dark)) } }
+    for p in all {
+        let l = p.layered()
+        assert contrast(l.surface_low, l.surface) >= 1.04
+        assert contrast(l.surface_high, l.surface_low) >= 1.04
+        for bg in [l.surface, l.surface_low, l.surface_high] {
+            assert contrast(l.on_surface, bg) >= 4.5
+            assert contrast(l.on_surface_variant, bg) >= 4.5
+            assert contrast(l.error, bg) >= 4.5
+            assert contrast(l.primary, bg) >= 3.0
+        }
+        assert contrast(l.on_primary, l.primary) >= 4.5
+        assert contrast(l.on_primary_container, l.primary_container) >= 4.5
+        assert contrast(l.on_error, l.error) >= 4.5
+    }
+}
+
+test "una paleta viaja entera a otro equipo" {
+    let p = Palette.from_seed(0x9ccfd5, true)
+    assert Palette.from_colours(true, p.colours()) == .Some(p)
+    assert Palette.from_colours(true, [1u32, 2]) is .None
+}

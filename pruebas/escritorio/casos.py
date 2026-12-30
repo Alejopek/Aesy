@@ -184,6 +184,28 @@ prueba("permitir desde la notificación prende la función", pc.cinta.espera(lam
 pc.pedir("allow", feature="clipboard", on=True)
 with open(f"{tmp}/energia/BAT0/capacity", "w") as f:
     f.write("45\n")
+def pinta(**colores):
+    """Escribe la paleta como Caelestia: otro archivo y lo renombra encima."""
+    base = {k: "101010" for k in ("surface", "surfaceContainerLow", "surfaceContainerHigh")}
+    base |= {k: "f0f0f0" for k in ("onSurface", "onSurfaceVariant", "outline", "primary", "primaryContainer", "secondary", "tertiary", "error")}
+    base |= {k: "101010" for k in ("onPrimary", "onPrimaryContainer", "onSecondary", "onTertiary", "onError")}
+    ruta = f"{tmp}/estado/caelestia/scheme.json"
+    with open(ruta + ".tmp", "w") as f:
+        json.dump({"name": "x", "mode": "dark", "colours": base | colores}, f)
+    os.replace(ruta + ".tmp", ruta)
+
+
+def paleta(primario, desde=0, plazo=3.0):
+    def cumple(linea):
+        e = json.loads(linea)
+        return e.get("event") == "packet" and e["packet"]["type"] == "aesy.theme" and e["packet"]["body"]["colours"][6] == primario
+    return tel.cinta.espera(cumple, desde, plazo) is not None
+
+
+pinta(primary="9ccfd5")
+prueba("el teléfono recibe los colores de Caelestia", paleta(0x9CCFD5))
+pinta(primary="ffb4a8")
+prueba("un cambio de colores llega solo al teléfono", paleta(0xFFB4A8))
 cambio_bateria = time.time()
 
 # Entrada.
@@ -207,10 +229,23 @@ tel.manda(raton, doubleclick=True)
 comp.cinta.espera("button 272 0", desde)
 time.sleep(0.1)
 botones = [l for _, l in comp.cinta.lineas[desde:]]
+
+
+def suelta(que, cortar):
+    """Con el botón apretado desde el teléfono, algo lo saca de juego."""
+    desde = comp.cinta.marca()
+    tel.manda(raton, singlehold=True)
+    apretado = comp.cinta.espera("button 272 1", desde)
+    cortar()
+    prueba(que, apretado is not None and comp.cinta.espera("button 272 0", desde) is not None)
+
+
 prueba("doble clic", botones == ["button 272 1", "button 272 0"] * 2, botones)
 desde = tel.cinta.marca()
 tel.manda(raton, dx=1, dy=1, sendAck=True)
 prueba("confirma cuando se lo piden", tel.paquete("mousepad.echo", desde, isAck=True) is not None)
+suelta("quitar el permiso en medio de un arrastre suelta el botón", lambda: pc.pedir("allow", feature="input", on=False))
+pc.pedir("allow", feature="input", on=True)
 
 ida_y_vuelta = []
 for _ in range(50):
@@ -332,7 +367,7 @@ tel.manda("ping", message="otra vez")
 prueba("vuelven las notificaciones", nota("otra vez", desde_b, 8) is not None)
 
 # PA-1: emparejar desde la notificación.
-pc.pedir("reject")
+suelta("cortar en medio de un arrastre suelta el botón", lambda: pc.pedir("reject"))
 tel.evento(event="pairing", how="Rejected", plazo=1)
 fin = time.time() + 8
 while time.time() < fin and not tel.pedir("pair")["ok"]:

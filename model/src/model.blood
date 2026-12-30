@@ -1,0 +1,291 @@
+namespace aesy.model
+
+// Lo que sabe una interfaz, la ventana o el teléfono. Se arma solo con las novedades del servicio, así que
+// volver a conectarse lo rehace.
+
+/// `asking`: el código que se compara, quién lo pidió y si este lado ya aceptó.
+@derive(Eq, Show)
+pub struct Ask { pub code: str, pub theirs: bool, pub confirmed: bool }
+
+@derive(Eq, Show)
+pub struct Device {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub paired: bool = false
+    pub online: bool = false
+    /// Otro equipo usó este ID con otro certificado.
+    pub impostor: bool = false
+    pub allowed: Vec<str> = []
+    pub asking: Option<Ask> = .None
+    pub battery: Option<aesy.core.Battery> = .None
+    pub notices: Vec<aesy.core.Notice> = []
+    pub players: Vec<aesy.core.Player> = []
+    pub player: str = ""
+    /// Cuándo dijo la posición de lo que suena.
+    pub heard: u64 = 0
+    pub sinks: Vec<aesy.core.Sink> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Progress { Active, Done, Failed }
+
+@derive(Eq, Show)
+pub struct Transfer {
+    pub no: u64
+    pub device: str
+    pub name: str
+    pub incoming: bool
+    pub done: u64
+    pub total: Option<u64>
+    pub progress: Progress
+    pub why: str = ""
+    pub path: str = ""
+    /// Bytes por segundo, suavizado.
+    pub rate: f32 = 0.0
+    pub at: u64 = 0
+}
+
+priv const MAX_TRANSFERS: u64 = 40
+priv const MAX_NOTICES: u64 = 100
+priv const MAX_PLAYERS: u64 = 32
+
+/// Lo que cambió y merece decirse aunque no se esté mirando esa parte.
+@derive(Eq, Show)
+pub enum News { Blocked { id: str, feature: str }, Pairing { id: str, how: str }, Reply { id: str, notice: str }, Theme(aesy.core.Theme) }
+
+@derive(Eq, Show)
+pub struct Model {
+    pub ready: bool = false
+    pub devices: Vec<Device> = []
+    pub hosts: Vec<str> = []
+    pub transfers: Vec<Transfer> = []
+}
+
+pub fn Model.at(m: Model, id: str) -> Option<u64> {
+    for i in 0..m.devices.len() { if m.devices[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Device.allows(d: Device, feature: str) -> bool { d.allowed.contains(feature) }
+
+/// El reproductor elegido, o el primero que esté sonando.
+pub fn Device.current(d: Device) -> Option<aesy.core.Player> {
+    for p in d.players { if p.name == d.player { return .Some(p.clone()) } }
+    for p in d.players { if p.playing == .Some(true) { return .Some(p.clone()) } }
+    if d.players.is_empty() { .None } else { .Some(d.players[0].clone()) }
+}
+
+pub fn Model.apply(mut m: Model, e: std.json.Value, now: u64) -> Option<News> {
+    let id = aesy.core.text(e, "id") ?? ""
+    match aesy.core.text(e, "event")? {
+        "devices" => m.put_devices(e.get_view("devices")?),
+        "hosts" => m.hosts = aesy.core.strings(e, "hosts"),
+        "transfer" => m.put_transfer(e, now),
+        "packet" => {
+            let packet = e.get_view("packet")?
+            let message = aesy.core.parse_message(aesy.core.text(packet, "type")?, packet)?
+            if message is .Theme(theme) { return .Some(.Theme(theme.clone())) }
+            m.put_message(id, message, now)
+        }
+        "blocked" => return .Some(.Blocked { id, feature: aesy.core.text(e, "feature")? }),
+        "pairing" => return .Some(.Pairing { id, how: aesy.core.text(e, "how")? }),
+        "reply" => return .Some(.Reply { id, notice: aesy.core.text(e, "notice")? }),
+        _ => {}
+    }
+    .None
+}
+
+priv fn Model.put_devices(mut m: Model, list: std.json.Value) {
+    m.ready = true
+    let old = std.mem.take(mut m.devices)
+    for i in 0..list.len() {
+        let o = list.at_view(i) ?? continue
+        let id = aesy.core.text(o, "id") ?? continue
+        let asking: Option<Ask> = match o.get_view("asking") {
+            .Some(q) => .Some(Ask { code: aesy.core.text(q, "code") ?? "", theirs: aesy.core.yes(q, "theirs"), confirmed: aesy.core.yes(q, "confirmed") }),
+            .None => .None,
+        }
+        let online = aesy.core.yes(o, "online")
+        let d = Device {
+            name: aesy.core.text(o, "name") ?? "", kind: aesy.core.text(o, "kind") ?? "", paired: aesy.core.yes(o, "paired"), online
+            impostor: aesy.core.yes(o, "impostor"), allowed: aesy.core.strings(o, "allowed"), asking, id
+        }
+        // Sin conexión no se sabe nada de él: mostrar lo último sería mentir.
+        if online && d.paired {
+            for was in old {
+                if was.id != d.id { continue }
+                d.battery = was.battery
+                d.notices = was.notices.clone()
+                d.players = was.players.clone()
+                d.player = was.player.clone()
+                d.heard = was.heard
+                d.sinks = was.sinks.clone()
+            }
+        }
+        m.devices.push(d)
+    }
+}
+
+priv fn Model.put_transfer(mut m: Model, e: std.json.Value, now: u64) {
+    let no = aesy.core.count(e, "no") ?? return
+    let done = aesy.core.count(e, "done") ?? 0
+    let progress: Progress = match aesy.core.text(e, "state") ?? "" { "active" => .Active, "done" => .Done, _ => .Failed }
+    let t = Transfer {
+        no, device: aesy.core.text(e, "id") ?? "", name: aesy.core.text(e, "name") ?? "", incoming: aesy.core.yes(e, "incoming"), done
+        total: aesy.core.count(e, "total"), progress, why: aesy.core.text(e, "why") ?? "", path: aesy.core.text(e, "path") ?? "", at: now
+    }
+    for i in 0..m.transfers.len() {
+        if m.transfers[i].no != no { continue }
+        let was = m.transfers[i]
+        t.rate = was.rate
+        if now > was.at && done >= was.done {
+            let fresh = (done - was.done).to_f32() * 1.0e9 / (now - was.at).to_f32()
+            t.rate = if was.rate == 0.0 { fresh } else { was.rate * 0.7 + fresh * 0.3 }
+        }
+        m.transfers[i] = t
+        return
+    }
+    m.transfers.insert(0, t) ?? ()
+    // Las que siguen en curso no se olvidan nunca: hay que poder cancelarlas.
+    while m.transfers.len() > MAX_TRANSFERS && !(m.transfers[m.transfers.len() - 1].progress is .Active) { m.transfers.truncate(m.transfers.len() - 1) }
+}
+
+priv fn Model.put_message(mut m: Model, id: str, message: aesy.core.Message, now: u64) {
+    let i = m.at(id) ?? return
+    match message {
+        .Battery(b) => m.devices[i].battery = .Some(b),
+        .Notice(n) => {
+            m.devices[i].notices.retain { o => o.id != n.id }
+            m.devices[i].notices.insert(0, n.clone()) ?? ()
+            m.devices[i].notices.truncate(MAX_NOTICES)
+        }
+        .NoticeGone(gone) => m.devices[i].notices.retain { o => o.id != gone },
+        .Players(names) => list_players(mut m.devices[i].players, names),
+        .Player(p) => {
+            if p.position is .Some(_) { m.devices[i].heard = now }
+            put_player(mut m.devices[i].players, p)
+        }
+        .Sinks(sinks) => m.devices[i].sinks = sinks.clone(),
+        .Sink(change) => for k in 0..m.devices[i].sinks.len() {
+            if m.devices[i].sinks[k].name == change.name {
+                if change.volume is .Some(volume) { m.devices[i].sinks[k].volume = volume }
+                if change.muted is .Some(muted) { m.devices[i].sinks[k].muted = muted }
+            }
+            if change.active { m.devices[i].sinks[k].active = m.devices[i].sinks[k].name == change.name }
+        },
+        _ => {}
+    }
+}
+
+/// LI-5: un equipo que repite o inventa nombres no llena la memoria.
+pub fn list_players(mut players: Vec<aesy.core.Player>, names: Vec<str>) {
+    players.retain { p => names.contains(p.name) }
+    for name in names { put_player(mut players, aesy.core.Player { name: name.clone() }) }
+}
+
+/// Un cambio parcial: lo ausente no cambió.
+pub fn put_player(mut players: Vec<aesy.core.Player>, p: aesy.core.Player) {
+    for i in 0..players.len() { if players[i].name == p.name { merge(mut players[i], p); return } }
+    if players.len() < MAX_PLAYERS { players.push(p.clone()) }
+}
+
+priv fn keep<T: std.Clone>(mut into: Option<T>, fresh: Option<T>) { if fresh is .Some(_) { into = fresh.clone() } }
+
+priv fn merge(mut into: aesy.core.Player, p: aesy.core.Player) {
+    keep(mut into.title, p.title)
+    keep(mut into.artist, p.artist)
+    keep(mut into.album, p.album)
+    keep(mut into.playing, p.playing)
+    keep(mut into.can_play, p.can_play)
+    keep(mut into.can_pause, p.can_pause)
+    keep(mut into.can_next, p.can_next)
+    keep(mut into.can_previous, p.can_previous)
+    keep(mut into.can_seek, p.can_seek)
+    keep(mut into.position, p.position)
+    keep(mut into.length, p.length)
+    keep(mut into.volume, p.volume)
+    keep(mut into.shuffle, p.shuffle)
+    keep(mut into.repeat, p.repeat)
+}
+
+/// La que se muestra en la línea: la más nueva en curso con ese equipo.
+pub fn Model.flowing(m: Model, id: str) -> Option<Transfer> {
+    for t in m.transfers { if t.device == id && t.progress is .Active { return .Some(t.clone()) } }
+    .None
+}
+
+/// De 0 a 1; `.None` si no se sabe el tamaño.
+pub fn Transfer.part(t: Transfer) -> Option<f32> {
+    let total = t.total?
+    if total == 0 { return .Some(1.0) }
+    .Some(std.num.clamp<f32>((t.done.to_f64() / total.to_f64()).to_f32(), 0.0, 1.0))
+}
+
+/// Los textos que son iguales en las dos.
+priv fn say(spanish: bool, es: str, en: str) -> str { if spanish { es.clone() } else { en.clone() } }
+
+pub fn feature_name(spanish: bool, feature: str) -> str {
+    match feature {
+        "battery" => say(spanish, "Batería", "Battery"),
+        "ping" => "Ping",
+        "find" => say(spanish, "Hacer sonar", "Ring"),
+        "text" => say(spanish, "Texto y enlaces", "Text and links"),
+        "files" => say(spanish, "Archivos", "Files"),
+        "clipboard" => say(spanish, "Portapapeles", "Clipboard"),
+        "notifications" => say(spanish, "Notificaciones", "Notifications"),
+        "input" => say(spanish, "Mouse y teclado", "Mouse and keyboard"),
+        "media" => say(spanish, "Multimedia", "Media"),
+        "theme" => say(spanish, "Colores", "Colours"),
+        _ => say(spanish, "Volumen", "Volume"),
+    }
+}
+
+/// Qué se está dejando hacer. Rige en los dos sentidos.
+pub fn feature_detail(spanish: bool, feature: str) -> str {
+    match feature {
+        "battery" => say(spanish, "Ver la carga de cada uno", "See each other's charge"),
+        "ping" => say(spanish, "Un aviso para probar la conexión", "A notice to test the connection"),
+        "find" => say(spanish, "Sonar fuerte hasta encontrarlo", "Ring loudly until found"),
+        "text" => say(spanish, "Mandar textos y abrir enlaces", "Send text and open links"),
+        "files" => say(spanish, "Mandar y recibir archivos. Llegan a Descargas", "Send and receive files, into Downloads"),
+        "clipboard" => say(spanish, "Copiar en uno y pegar en el otro. No comparte contraseñas marcadas", "Copy on one, paste on the other. Skips marked passwords"),
+        "notifications" => say(spanish, "Ver, responder y descartar las del teléfono", "See, answer and dismiss the phone's"),
+        "input" => say(spanish, "El otro equipo mueve el mouse y escribe en esta PC", "The other device moves the mouse and types on this PC"),
+        "media" => say(spanish, "Manejar lo que suena en el otro", "Control what plays on the other"),
+        "theme" => say(spanish, "Pintar el teléfono con los colores de esta PC", "Paint the phone with this PC's colours"),
+        _ => say(spanish, "Subir y bajar el volumen de esta PC", "Change this PC's volume"),
+    }
+}
+
+pub fn size_text(spanish: bool, bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let (unit, name): (u64, str) = if bytes < 1048576 { (1024, "KiB") } else if bytes < 1073741824 { (1048576, "MiB") } else { (1073741824, "GiB") }
+    let tenth = bytes % unit * 10 / unit
+    "${bytes / unit}${if spanish { "," } else { "." }}$tenth $name"
+}
+
+pub fn time_text(seconds: u64) -> str {
+    let (m, r) = (seconds / 60, seconds % 60)
+    "$m:${if r < 10 { "0" } else { "" }}$r"
+}
+
+priv fn left_text(spanish: bool, t: Transfer) -> str {
+    let total = t.total ?? return ""
+    if t.rate < 1.0 || total < t.done { return "" }
+    let seconds = ((total - t.done).to_f64() / t.rate.to_f64()).to_u64()
+    if seconds < 1 { "" } else if seconds < 90 { say(spanish, ", quedan $seconds s", ", $seconds s left") } else { say(spanish, ", quedan ${seconds / 60} min", ", ${seconds / 60} min left") }
+}
+
+pub fn flow_text(spanish: bool, t: Transfer) -> str {
+    let what = if t.incoming { say(spanish, "Recibiendo", "Receiving") } else { say(spanish, "Enviando", "Sending") }
+    "$what ${t.name}"
+}
+
+pub fn transfer_text(spanish: bool, t: Transfer) -> str {
+    match t.progress {
+        .Active => "${size_text(spanish, t.done)}${if t.total is .Some(total) { " / ${size_text(spanish, total)}" } else { "" }}${if t.rate < 1.0 { "" } else { " · ${size_text(spanish, t.rate.to_u64())}/s" }}${left_text(spanish, t)}",
+        .Done => say(spanish, "${size_text(spanish, t.done)}, listo", "${size_text(spanish, t.done)}, done"),
+        .Failed => aesy.core.reason(t.why, spanish),
+    }
+}

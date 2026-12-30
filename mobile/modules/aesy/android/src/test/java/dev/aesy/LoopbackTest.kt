@@ -272,6 +272,115 @@ object LoopbackTest {
         srvA.close(); srvB.close(); engA.stop(); engB.stop()
     }
 
+    private class MemoryNotificationAppStore : NotificationAppStore {
+        private var saved = emptyList<NotificationApp>()
+        override fun load(): List<NotificationApp> = saved
+        override fun save(apps: List<NotificationApp>) { saved = apps.toList() }
+    }
+
+    private fun testNotificationPolicy() {
+        val store = MemoryNotificationAppStore()
+        var nextReply = 0
+        val policy = NotificationPolicy("dev.aesy", store) { "reply-${++nextReply}" }
+        fun input(
+            key: String = "note-1",
+            app: String = "org.example.chat",
+            title: String = "Title",
+            text: String = "Hello",
+            actions: List<String> = listOf("Open", "Reply"),
+            canReply: Boolean = true,
+            silent: Boolean = false,
+            ongoing: Boolean = false,
+            groupSummary: Boolean = false,
+            media: Boolean = false,
+            minimum: Boolean = false,
+        ) = NotificationInput(
+            key, app, "Example Chat", title, text, "ticker", "123", true, silent,
+            ongoing, groupSummary, media, minimum, actions, canReply,
+        )
+
+        for ((label, candidate) in listOf(
+            "own" to input(app = "dev.aesy"),
+            "ongoing" to input(key = "ongoing", ongoing = true),
+            "group" to input(key = "group", groupSummary = true),
+            "media" to input(key = "media", media = true),
+            "minimum importance" to input(key = "minimum", minimum = true),
+        )) {
+            check(policy.posted(candidate).payload == null, "RE-1: suppress $label notification")
+        }
+
+        val first = policy.posted(input()).payload ?: throw AssertionError("first notice must send")
+        check(first.replyId == "reply-1" && first.actions.size == 2, "reply id and actions preserved")
+        check(policy.posted(input(key = "low", silent = true)).payload?.silent == true, "low importance channel is marked silent")
+        check(policy.posted(input()).payload == null, "an identical update must be deduplicated")
+        check(policy.posted(input(title = "Changed title")).payload?.title == "Changed title", "same text from someone else is resent")
+        val changedText = policy.posted(input(title = "Changed title", text = "Updated")).payload
+        check(changedText != null && changedText.replyId == first.replyId && changedText.text == "Updated", "changed text is resent with stable reply id")
+        check(policy.markSent("device-a", first.key), "notice tracked for recipient")
+        check(!policy.wasSent("device-b", first.key) && policy.keyForReply("device-b", first.replyId!!) == null, "ignore action/reply from a device that never received notice")
+        check(policy.keyForReply("device-a", first.replyId!!) == first.key, "reply route only exists for recipient")
+        check(policy.removed(first.key)[first.key] == setOf("device-a"), "remove emits isCancel to the recipient")
+
+        policy.posted(input(key = "filtered"))
+        policy.markSent("device-a", "filtered")
+        val cancellations = policy.setAppEnabled("org.example.chat", false)
+        check(cancellations["filtered"] == setOf("device-a") && policy.posted(input(key = "filtered-2")).payload == null, "disabled application is filtered")
+        val restored = NotificationPolicy("dev.aesy", store)
+        check(restored.applications().single { it.packageName == "org.example.chat" }.enabled.not(), "application filter persists")
+
+        val bounded = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
+        val huge = bounded.posted(input(key = "bounded", title = "t".repeat(5000), text = "x".repeat(5000), actions = (1..12).map { "action-$it" })).payload!!
+        check(huge.title.length == 4096 && huge.text.length == 4096 && huge.actions.size == 8, "notification fields are bounded")
+        for (i in 1..NotificationPolicy.MAX_NOTIFICATIONS) bounded.posted(input(key = "cap-$i"))
+        check(bounded.current().size == NotificationPolicy.MAX_NOTIFICATIONS, "notification cache is capped at 200")
+        val crowded = NotificationPolicy("dev.aesy", MemoryNotificationAppStore()) { "id" }
+        crowded.posted(input(key = "muted", app = "org.muted"))
+        crowded.setAppEnabled("org.muted", false)
+        for (i in 1..NotificationPolicy.MAX_APPS + 5) crowded.posted(input(key = "app-$i", app = "org.app$i"))
+        check(crowded.applications().size == NotificationPolicy.MAX_APPS, "application list is capped")
+        check(crowded.posted(input(key = "muted-2", app = "org.muted")).payload == null, "a muted application stays muted when the list is full")
+        println("OK RE-1 (filtro, deduplicación, respuesta, cancelación y límites de notificaciones)")
+    }
+
+    private fun testMediaPolicy() {
+        val policy = MediaPolicy()
+        val initial = MediaSnapshot("player", title = "title", artist = "artist", album = "album", canPlay = true, canPause = true, canSeek = true, canStop = true, canGoNext = true, canGoPrevious = true, lengthMs = 10_000, volume = 40)
+        val first = policy.update(listOf(initial), 0)
+        check(first.firstOrNull() == MediaEmission.PlayerList(listOf("player")), "MPRIS announces current players")
+        check((first.filterIsInstance<MediaEmission.Delta>().single().fields["title"] as? String) == "title", "MPRIS sends initial state")
+        check(policy.update(listOf(initial), 10).isEmpty(), "MPRIS does not repeat unchanged state")
+        val changed = policy.update(listOf(initial.copy(title = "changed")), 20).filterIsInstance<MediaEmission.Delta>().single()
+        check(changed.fields.keys == setOf("title"), "MPRIS sends only changed fields")
+        check("artUrl" !in changed.fields && "albumArtUrl" !in changed.fields, "MPRIS does not request or send artwork")
+
+        val bounded = MediaPolicy()
+        val players = (0..20).map { MediaSnapshot("p$it", title = "x".repeat(600), artist = "a".repeat(600), album = "b".repeat(600), canSeek = true, lengthMs = Long.MAX_VALUE, positionMs = Long.MAX_VALUE, volume = 900) }
+        val boundedEmissions = bounded.update(players, 0)
+        check(bounded.playerList().size == MediaPolicy.MAX_PLAYERS, "MPRIS caps sessions at 16")
+        val boundedDelta = boundedEmissions.filterIsInstance<MediaEmission.Delta>().first()
+        check((boundedDelta.fields["title"] as String).length == 512 && (boundedDelta.fields["artist"] as String).length == 512 && (boundedDelta.fields["album"] as String).length == 512, "MPRIS caps text at 512 characters")
+        check(boundedDelta.fields["length"] == MediaPolicy.MAX_POSITION_MS && boundedDelta.fields["pos"] == MediaPolicy.MAX_POSITION_MS && boundedDelta.fields["volume"] == 100, "MPRIS bounds position and volume")
+
+        check(policy.accept("player", "Play", null, null, null) == MediaCommand.Play, "MPRIS accepts supported play action")
+        check(policy.accept("player", "Bogus", null, null, null) == null, "MPRIS ignores unknown action")
+        check(policy.accept("player", null, -20_000, null, null) == MediaCommand.SeekTo(0), "MPRIS clamps negative seek")
+        check(policy.accept("player", null, null, Long.MAX_VALUE, null) == MediaCommand.SeekTo(10_000), "MPRIS clamps absolute position")
+        check(policy.accept("player", null, null, null, 150) == MediaCommand.Volume(100), "MPRIS clamps volume")
+        check(policy.accept("absent", "Play", null, null, null) == null, "MPRIS ignores command for unknown player")
+
+        val rate = MediaPolicy()
+        var current = MediaSnapshot("rate", title = "0")
+        check(rate.update(listOf(current), 0).filterIsInstance<MediaEmission.Delta>().size == 1, "MPRIS emits initial state")
+        for (index in 1..3) {
+            current = current.copy(title = index.toString())
+            check(rate.update(listOf(current), index * 100L).filterIsInstance<MediaEmission.Delta>().size == 1, "MPRIS allows four packets in one second")
+        }
+        current = current.copy(title = "pending")
+        check(rate.update(listOf(current), 400).filterIsInstance<MediaEmission.Delta>().isEmpty(), "MPRIS suppresses fifth packet in one second")
+        check(rate.flush(1000).filterIsInstance<MediaEmission.Delta>().single().fields["title"] == "pending", "MPRIS sends latest state after rate window")
+        println("OK MPRIS (deltas, límites, controles y ritmo)")
+    }
+
     private fun testNoClientCertRejected() {
         val srvId = makeIdentity("cccccccccccccccccccccccccccccccc", "Srv", "desktop")
         val ss = ServerSocket(0)
@@ -664,6 +773,8 @@ object LoopbackTest {
         testNoClientCertRejected()
         testHandshakeTimeout()
         testEngineFilePacketsBothDirections()
+        testNotificationPolicy()
+        testMediaPolicy()
         testFileTlsCommitAndCancel()
         testMutualTlsAndPinning()
         println("OK TODAS LAS PRUEBAS PASARON")

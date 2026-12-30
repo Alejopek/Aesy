@@ -44,13 +44,22 @@ class AesyService : Service() {
             "kdeconnect.battery",
             "kdeconnect.findmyphone.request",
             "kdeconnect.share.request",
-            "kdeconnect.share.request.update",
-            "kdeconnect.clipboard",
-            "kdeconnect.clipboard.connect",
+            "kdeconnect.notification",
+            "kdeconnect.notification.request",
+            "kdeconnect.notification.reply",
+            "kdeconnect.notification.action",
+            "kdeconnect.mpris.request",
             "aesy.beat",
             "aesy.files",
         )
-        val SENDS = ACCEPTS
+        val SENDS = listOf(
+            "kdeconnect.battery",
+            "kdeconnect.share.request",
+            "kdeconnect.notification",
+            "kdeconnect.mpris",
+            "aesy.beat",
+            "aesy.files",
+        )
 
         val events = EventBuffer(256)
         @Volatile var active: AesyService? = null
@@ -87,6 +96,10 @@ class AesyService : Service() {
     private val plugins = mutableListOf<FeaturePlugin>()
     private lateinit var batteryPlugin: BatteryPlugin
     private lateinit var filesPlugin: FilesPlugin
+    lateinit var notificationsPlugin: NotificationPlugin
+        private set
+    lateinit var mediaPlugin: MediaPlugin
+        private set
     @Volatile private var shuttingDown = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -141,11 +154,15 @@ class AesyService : Service() {
             },
             sendPacket = { id, p -> engine?.sendPacket(id, p) },
         )
+        notificationsPlugin = NotificationPlugin(this)
+        mediaPlugin = MediaPlugin()
         plugins.add(batteryPlugin)
         plugins.add(PingPlugin(this))
         plugins.add(FindMyPhonePlugin(this))
         plugins.add(TextLinkPlugin(this))
         plugins.add(filesPlugin)
+        plugins.add(notificationsPlugin)
+        plugins.add(mediaPlugin)
 
         handlerThread = HandlerThread("aesy-engine").apply { start() }
         handler = Handler(handlerThread.looper)
@@ -231,6 +248,9 @@ class AesyService : Service() {
         batteryPlugin.start { id, p -> eng.sendPacket(id, p) }
 
         active = this
+        AesyNotificationListener.active?.activeNotifications?.take(NotificationPolicy.MAX_NOTIFICATIONS)
+            ?.forEach(notificationsPlugin::posted)
+        AesyNotificationListener.active?.let { mediaPlugin.sessionsChanged(it.activeSessions()) }
         eng.start { ok ->
             if (ok) {
                 fatalError = null
@@ -270,6 +290,18 @@ class AesyService : Service() {
 
     fun request(json: String): String {
         val parsed = Json.parseObj(json) ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+        if (parsed.str("do") == "apps") {
+            val apps = notificationsPlugin.listApps().map { app ->
+                JsonObj().put("package", app.packageName).put("name", app.name).put("on", app.enabled)
+            }
+            return JsonObj().put("ok", true).put("apps", JsonArray(apps.toMutableList())).toJson()
+        }
+        if (parsed.str("do") == "app") {
+            val pkg = parsed.str("package") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            val on = parsed.bool("on") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            return if (notificationsPlugin.setApp(pkg, on)) JsonObj().put("ok", true).toJson()
+            else JsonObj().put("ok", false).put("why", "unknown").toJson()
+        }
         if (parsed.str("do") == "connect") {
             val host = parsed.str("host")?.trim().orEmpty()
             if (isValidIpv4(host)) {
@@ -294,9 +326,7 @@ class AesyService : Service() {
     fun sendOpenedFiles(deviceId: String, files: List<FilesPlugin.OpenedShare>): Boolean =
         filesPlugin.enqueueOpenedSend(deviceId, files)
 
-    fun sendPacket(deviceId: String, packet: JsonObj) {
-        engine?.sendPacket(deviceId, packet)
-    }
+    fun sendPacket(deviceId: String, packet: JsonObj): Boolean = engine?.sendPacket(deviceId, packet) == true
 
     private val trustedNetworks = CopyOnWriteArraySet<Network>()
 

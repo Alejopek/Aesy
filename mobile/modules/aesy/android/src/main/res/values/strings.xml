@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="aesy_app_name">Aesy</string>
+    <string name="aesy_notification_listener">Aesy notification access</string>
     <string name="aesy_channel_service">Aesy connection</string>
     <string name="aesy_channel_ping">Ping</string>
     <string name="aesy_channel_alarm">Find phone</string>

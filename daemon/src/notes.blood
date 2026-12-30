@@ -209,15 +209,6 @@ priv fn Daemon.open_link(mut d: Daemon, url: str) {
 priv fn Daemon.show_file(mut d: Daemon, path: str) {
     let _ = try d.desk.bus.call(aesy.dbus.Message {
         kind: .Call, destination: "org.freedesktop.FileManager1", path: "/org/freedesktop/FileManager1"
-        interface: "org.freedesktop.FileManager1", member: "ShowItems", body: [aesy.dbus.array_str([file_uri(path)]), .Str("")]
+        interface: "org.freedesktop.FileManager1", member: "ShowItems", body: [aesy.dbus.array_str([aesy.core.file_uri(path)]), .Str("")]
     })
-}
-
-fn file_uri(path: str) -> str {
-    let out = "file://"
-    for b in std.bytes.of_str(path) {
-        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
-        if plain { std.text.push_scalar(mut out, b.to_u32()) } else { out.push("%${std.enc.hex_str([b]).upper()}") }
-    }
-    out
 }

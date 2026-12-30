@@ -1,0 +1,6 @@
+/// Lo que sabe y cuenta una interfaz: lo usan la ventana y, copiado, la app del teléfono.
+Package {
+    name: "aesy.model"
+    caps: []
+    deps: [Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }]
+}

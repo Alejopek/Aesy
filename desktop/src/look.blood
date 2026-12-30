@@ -1,0 +1,127 @@
+namespace aesy.desktop
+
+// Colores, letras y las piezas que se repiten. Las formas se mueven con el mismo resorte en todos lados.
+
+@derive(Copy)
+struct Look {
+    dark: bool
+    surface: ui.Color
+    low: ui.Color
+    high: ui.Color
+    ink: ui.Color
+    soft: ui.Color
+    line: ui.Color
+    primary: ui.Color
+    on_primary: ui.Color
+    tint: ui.Color
+    on_tint: ui.Color
+    error: ui.Color
+    on_error: ui.Color
+}
+
+/// Un cambio de paleta pasa por todos los tonos del medio, sin reiniciar nada.
+fn Look.between(a: aesy.theme.Palette, b: aesy.theme.Palette, t: f32) -> Look {
+    Look {
+        dark: b.dark
+        surface: blend(a.surface, b.surface, t), low: blend(a.surface_low, b.surface_low, t), high: blend(a.surface_high, b.surface_high, t)
+        ink: blend(a.on_surface, b.on_surface, t), soft: blend(a.on_surface_variant, b.on_surface_variant, t), line: blend(a.outline, b.outline, t)
+        primary: blend(a.primary, b.primary, t), on_primary: blend(a.on_primary, b.on_primary, t)
+        tint: blend(a.primary_container, b.primary_container, t), on_tint: blend(a.on_primary_container, b.on_primary_container, t)
+        error: blend(a.error, b.error, t), on_error: blend(a.on_error, b.on_error, t)
+    }
+}
+
+priv fn blend(a: u32, b: u32, t: f32) -> ui.Color { ui.Color.mix_srgb(ui.Color.from_rgb(a, 1.0), ui.Color.from_rgb(b, 1.0), t) }
+
+const PLAIN: u8 = 16
+const MEDIUM: u8 = 17
+const STRONG: u8 = 18
+
+fn write(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color) {
+    v.text(key, text, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(size, face) }))
+}
+
+fn draw_icon(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_icon(mut c, icon, 0.0, 0.0, size, ink) }
+}
+
+@derive(Copy)
+struct Skin { bg: ui.Color, ink: ui.Color, radius: f32 = 16.0 }
+
+fn Look.filled(k: Look) -> Skin { Skin { bg: k.primary, ink: k.on_primary } }
+fn Look.tonal(k: Look) -> Skin { Skin { bg: k.tint, ink: k.on_tint } }
+fn Look.quiet(k: Look) -> Skin { Skin { bg: k.high, ink: k.ink } }
+fn Look.bare(k: Look) -> Skin { Skin { bg: k.ink.with_alpha(0.0), ink: k.soft } }
+fn Look.danger(k: Look) -> Skin { Skin { bg: k.error, ink: k.on_error } }
+
+/// Todo lo que se toca pasa por acá: nombre para el lector de pantalla, foco, y una forma que se redondea al acercarse.
+fn tap(mut v: ui.View<Msg>, key: str, label: str, skin: Skin, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: b.w, h: b.h, min_w: b.min_w, min_h: b.min_h, max_w: b.max_w }) { v =>
+        let near = v.spring("near", if v.is_hovered(v.scope_id().child("hit")) { 1.0 } else { 0.0 }, motion.POP)
+        let hit = v.style(ui.Style {
+            bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.07 * near)), hover_bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.07 * near))
+            pressed_bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.16)), radius: skin.radius + 6.0 * near, pad: ui.Insets.zero()
+        })
+        v.button_box("hit", "", .Fill, .Fill, hit, move msg)
+        v.describe_label(label)
+        v.row("in", ui.Box { style: b.style, w: b.w, h: b.h, gap: b.gap, align: b.align, justify: b.justify, pad: b.pad }) { v =>
+            v.decorative()
+            body(mut v)
+        }
+    }
+}
+
+fn pill(mut v: ui.View<Msg>, key: str, icon: Option<aesy.model.Icon>, label: str, skin: Skin, move msg: Msg) {
+    let b = ui.Box { w: .Hug, h: .Fixed(40.0), gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.xy(18.0, 0.0) }
+    tap(mut v, key, label, Skin { radius: 14.0, ..skin }, b, move msg) { v =>
+        if icon is .Some(i) { draw_icon(mut v, "i", i, 18.0, skin.ink) }
+        write(mut v, "t", label, 13.5, MEDIUM, skin.ink)
+    }
+}
+
+fn round(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, label: str, size: f32, skin: Skin, move msg: Msg) {
+    let b = ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }
+    tap(mut v, key, label, skin, b, move msg) { v => draw_icon(mut v, "i", icon, size * 0.5, skin.ink) }
+}
+
+/// La perilla crece al encenderse, como una gota.
+fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed(50.0), h: .Fixed(30.0) }) { v =>
+        let t = v.spring("on", if on { 1.0 } else { 0.0 }, motion.POP)
+        let track = ui.Color.mix_srgb(k.surface, k.primary, ui.clamp01(t))
+        let hit = v.style(ui.Style {
+            bg: .Some(track), hover_bg: .Some(ui.Color.over_srgb(track, k.ink, 0.06)), pressed_bg: .Some(ui.Color.over_srgb(track, k.ink, 0.12))
+            radius: 15.0, border: .Some(ui.Color.mix_srgb(k.line, k.primary, ui.clamp01(t))), border_w: 2.0, pad: ui.Insets.zero()
+        })
+        v.button_box("hit", "", .Fill, .Fill, hit, move msg)
+        v.describe_label(label)
+        v.describe_switch(on)
+        v.canvas("knob", ui.Size { w: 50.0, h: 30.0 }) { mut c, _ =>
+            let x = mix(15.0, 35.0, t)
+            c.line(ui.canvas.Pt.new(x, 15.0), ui.canvas.Pt.new(x + 0.1, 15.0), ui.canvas.StrokeStyle { width: mix(14.0, 22.0, t), ink: ui.Color.mix_srgb(k.line, k.on_primary, ui.clamp01(t)), caps: ui.CAP_ROUND })
+            if t > 0.6 { paint_icon(mut c, .Check, x - 7.0, 8.0, 14.0, k.primary) }
+        }
+        v.decorative()
+    }
+}
+
+/// Un grupo con título. Superficies tonales, sin sombras ni desenfoque.
+fn card(mut v: ui.View<Msg>, key: str, title: str, k: Look, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(k.high), radius: 24.0, pad: ui.Insets.all(18.0) })
+    v.col(key, ui.Box { style: st, gap: 12.0 }) { v =>
+        if !title.is_empty() {
+            write(mut v, "title", title, 13.5, MEDIUM, k.soft)
+            v.describe_heading()
+        }
+        body(mut v)
+    }
+}
+
+fn input(mut v: ui.View<Msg>, key: str, label: str, value: str, k: Look, move enter: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(k.surface), radius: 14.0, border: .Some(k.line), border_w: 1.0, color: .Some(if value.is_empty() { k.soft } else { k.ink }), caret_ink: .Some(k.primary)
+        font: ui.Font.sized(14.0, PLAIN), pad: ui.Insets.xy(14.0, 10.0)
+    })
+    v.field(key, label, value, ui.FieldSpec { h: .Fixed(42.0), style: st }, |move text| .Draft(move text))
+    v.on_key(.Enter, ui.Mods {}, move enter)
+}

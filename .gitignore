@@ -7,3 +7,4 @@ android/build/
 *.o
 *.so
 *.pem
+.gradle/

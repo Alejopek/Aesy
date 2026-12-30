@@ -1,0 +1,19 @@
+namespace aesy.drop
+
+pub extern service Sys {
+    pub fn drop_fd() -> i32 = "aesy_drop_fd"
+    pub fn drop_dispatch() -> i32 = "aesy_drop_dispatch"
+    pub fn drop_hover() -> i32 = "aesy_drop_hover"
+    pub fn drop_take(mut out: [u8]) -> i64 = "aesy_drop_take"
+}
+
+pub fn fd() -> i32 needs { Sys } { Sys.drop_fd() }
+pub fn dispatch() -> i32 needs { Sys } { Sys.drop_dispatch() }
+pub fn hover() -> bool needs { Sys } { Sys.drop_hover() != 0 }
+pub fn take() -> Option<Vec<u8>> needs { Sys } {
+    let out = Vec.filled<u8>(1048576, 0)
+    let n = Sys.drop_take(mut out)
+    if n <= 0 { return .None }
+    out.truncate(n.to_u64())
+    .Some(out)
+}

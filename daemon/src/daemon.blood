@@ -44,6 +44,9 @@ linear struct Daemon {
     remotes: Vec<Remote> = []
     battery: Option<aesy.core.Battery> = .None
     battery_at: u64 = 0
+    /// La paleta de la PC, y el texto del que salió.
+    theme: Option<aesy.core.Theme> = .None
+    theme_text: str = ""
     ring_until: Option<u64> = .None
     /// Lo último que se copió, de este lado o del otro, y cuándo. RE-1: solo en memoria.
     copied: str = ""
@@ -104,7 +107,7 @@ fn Daemon.act(mut d: Daemon, at: aesy.core.Now, move action: aesy.core.Action, m
             d.conns[i].dead = true
         }
         .Save => d.save(),
-        .Changed => { d.recheck_transfers(at); d.publish_devices(at); d.notify_pairing(at); d.follow(at, mut queue) }
+        .Changed => { d.recheck_transfers(at); d.recheck_button(at); d.publish_devices(at); d.notify_pairing(at); d.follow(at, mut queue) }
         .Code { link, seconds, input } => if (try aesy.tls.sha256(input)) is .Ok(digest) { d.core.coded(link, seconds, digest, mut queue) },
         .PairingEnded { id, how } => d.publish_ending(id, how),
         .Blocked { id, feature } => { d.publish_blocked(id, feature); d.notify_blocked(at, id, feature) }
@@ -207,6 +210,7 @@ fn Daemon.tick(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action
     d.tick_remote(at, mut queue)
     if at.mono >= d.addresses_at {
         d.addresses_at = at.mono + ADDRESSES_MS
+        d.follow_theme(at, mut queue)
         if (try std.sys.Net.local_addrs()) is .Ok(found) && found != d.addresses {
             d.addresses = found
             d.announce_at = 0

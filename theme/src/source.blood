@@ -1,0 +1,110 @@
+namespace aesy.theme
+
+/// De dónde salen los colores. Lo elige la ventana y lo lee también el daemon, para mandárselos al teléfono.
+@derive(Eq, Show)
+pub enum Source { Caelestia, Scheme(str), Seed { rgb: u32, dark: bool } }
+
+pub const FALLBACK_SEED: u32 = 0x5b8def
+
+pub fn Source.parse(text: str) -> Option<Source> {
+    let doc = std.json.Value.parse(text) catch { _ => return .None }
+    match doc.get_view("source")?.as_str()? {
+        "caelestia" => .Some(.Caelestia),
+        "scheme" => {
+            let id = doc.get_view("id")?.as_str()?
+            for s in schemes() { if s.id == id { return .Some(.Scheme(id)) } }
+            .None
+        }
+        "seed" => .Some(.Seed { rgb: parse_rgb(doc.get_view("rgb")?.as_str()?)?, dark: doc.get_view("dark")?.as_bool()? }),
+        _ => .None,
+    }
+}
+
+pub fn Source.encode(s: Source) -> str {
+    match s {
+        .Caelestia => "{\"source\":\"caelestia\"}\n",
+        .Scheme(id) => "{\"source\":\"scheme\",\"id\":\"$id\"}\n",
+        .Seed { rgb, dark } => "{\"source\":\"seed\",\"rgb\":\"${hex(rgb)}\",\"dark\":$dark}\n",
+    }
+}
+
+fn hex(rgb: u32) -> str { std.enc.hex_str([((rgb >> 16) & 255).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8()]) }
+
+/// `caelestia` es el texto de su `scheme.json`, vacío si no está. `.None` si es de Caelestia y no se entiende:
+/// quien lo pide conserva la paleta que tenía.
+pub fn Source.palette(s: Source, caelestia: str) -> Option<Palette> {
+    match s {
+        .Caelestia => if caelestia.is_empty() { .Some(Palette.from_seed(FALLBACK_SEED, true)) } else { Palette.from_caelestia(caelestia) },
+        .Scheme(id) => {
+            for known in schemes() { if known.id == id { return .Some(known.palette) } }
+            .None
+        }
+        .Seed { rgb, dark } => .Some(Palette.from_seed(rgb, dark)),
+    }
+}
+
+priv fn blend(a: u32, b: u32, t: f64) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let mixed = ((a >> shift) & 255).to_f64() * (1.0 - t) + ((b >> shift) & 255).to_f64() * t
+        out = (out << 8) | (std.f64.to_u32(mixed + 0.5) & 255)
+    }
+    out
+}
+
+/// Para mandarla a otro equipo. El orden es parte del protocolo: solo se agrega al final.
+pub fn Palette.colours(p: Palette) -> Vec<u32> {
+    [
+        p.surface, p.surface_low, p.surface_high, p.on_surface, p.on_surface_variant, p.outline, p.primary, p.on_primary
+        p.primary_container, p.on_primary_container, p.secondary, p.on_secondary, p.tertiary, p.on_tertiary, p.error, p.on_error
+    ]
+}
+
+pub fn Palette.from_colours(dark: bool, c: [u32]) -> Option<Palette> {
+    if c.len() != 16 { return .None }
+    .Some(Palette {
+        dark, surface: c[0], surface_low: c[1], surface_high: c[2], on_surface: c[3], on_surface_variant: c[4], outline: c[5]
+        primary: c[6], on_primary: c[7], primary_container: c[8], on_primary_container: c[9], secondary: c[10], on_secondary: c[11]
+        tertiary: c[12], on_tertiary: c[13], error: c[14], on_error: c[15]
+    })
+}
+
+/// Dónde está lo que define los colores: lo elegido en Aesy y lo que pinta Caelestia.
+pub struct Places { pub config: str, pub scheme: str }
+
+/// Vacío es que la variable no está.
+pub fn Places.find(home: str, xdg_config: str, xdg_state: str) -> Places {
+    Places {
+        config: "${if xdg_config.is_empty() { "$home/.config" } else { xdg_config.clone() }}/aesy"
+        scheme: "${if xdg_state.is_empty() { "$home/.local/state" } else { xdg_state.clone() }}/caelestia/scheme.json"
+    }
+}
+
+/// La misma tinta, corrida lo justo hacia el blanco o el negro para leerse sobre esos fondos.
+priv fn legible(ink: u32, over: [u32], ratio: f64) -> u32 {
+    let far: u32 = if contrast(0xffffff, over[0]) > contrast(0, over[0]) { 0xffffff } else { 0 }
+    for step in 0..20 {
+        let x = blend(ink, far, step.to_f64() / 20.0)
+        let ok = true
+        for bg in over { ok = ok && contrast(x, bg) >= ratio }
+        if ok { return x }
+    }
+    far
+}
+
+/// La paleta lista para dibujar. Las casi negras o casi blancas traen las superficies iguales: las separa lo justo
+/// para que una tarjeta se distinga del fondo. Y corrige la tinta que no llegue a WCAG AA. Lo que ya cumple no cambia.
+pub fn Palette.layered(p: Palette) -> Palette {
+    let out = p
+    if contrast(p.surface_low, p.surface) < 1.05 { out.surface_low = blend(p.surface, p.primary, 0.055) }
+    if contrast(p.surface_high, out.surface_low) < 1.09 { out.surface_high = blend(out.surface_low, p.primary, 0.07) }
+    let under = [out.surface, out.surface_low, out.surface_high]
+    out.on_surface = legible(p.on_surface, under, 4.5)
+    out.on_surface_variant = legible(p.on_surface_variant, under, 4.5)
+    out.primary = legible(p.primary, under, 3.0)
+    out.error = legible(p.error, under, 4.5)
+    out.on_primary = legible(p.on_primary, [out.primary], 4.5)
+    out.on_error = legible(p.on_error, [out.error], 4.5)
+    out.on_primary_container = legible(p.on_primary_container, [p.primary_container], 4.5)
+    out
+}

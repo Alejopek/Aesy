@@ -202,7 +202,7 @@ priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.E
         let total = std.num.max(aesy.core.count(e, "total") ?? done, 1)
         if state == "active" { print("\r$name  ${done * 100 / total} %  "); continue }
         if state == "done" { print("\r$name  ${size_text(done)}, listo\n") } else {
-            print("\r$name  no se envió: ${reason(aesy.core.text(e, "why") ?? "")}\n")
+            print("\r$name  no se envió: ${aesy.core.reason(aesy.core.text(e, "why") ?? "", true)}\n")
             failed = 1
         }
         left -= 1
@@ -212,28 +212,8 @@ priv fn Daemon.send(mut d: Daemon, id: str) -> u8 needs { std.sys.Net, std.sys.E
 
 priv fn report(reply: std.json.Value) -> u8 needs { std.sys.Stdio } {
     if aesy.core.yes(reply, "ok") { return 0 }
-    std.sys.Stdio.eprintln(reason(aesy.core.text(reply, "why") ?? ""))
+    std.sys.Stdio.eprintln(aesy.core.reason(aesy.core.text(reply, "why") ?? "", true))
     1
-}
-
-priv fn reason(why: str) -> str {
-    match why {
-        "offline" => "El equipo no está conectado.",
-        "unpaired" => "El equipo no está emparejado.",
-        "denied" => "Esa función está apagada para este equipo.",
-        "unsupported" => "El otro equipo no tiene esa función.",
-        "big" => "Es demasiado grande.",
-        "refused" => "Ahora no se puede: revisá el estado y el código.",
-        "io" => "No se pudo leer o escribir el archivo.",
-        "full" => "No queda lugar, o son demasiados archivos.",
-        "busy" => "Hay demasiadas transferencias en curso.",
-        "cancelled" => "Se canceló.",
-        "closed" => "El otro equipo cortó.",
-        "integrity" => "Lo recibido no coincide con lo enviado.",
-        "changed" => "El archivo cambió mientras se enviaba.",
-        "timeout" => "El otro equipo no respondió a tiempo.",
-        _ => "Datos inválidos.",
-    }
 }
 
 pub fn main() -> u8 {

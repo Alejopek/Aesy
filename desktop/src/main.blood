@@ -1,0 +1,242 @@
+namespace aesy.desktop
+
+// Variables que se leen: AESY_SOCKET (el daemon), AESY_CONFIG (carpeta de ajustes) y AESY_SCHEME (los colores de
+// Caelestia). Con `--headless-render imagen.png --frames N`, `pkg/ui` dibuja en un archivo y no abre ventana.
+
+priv const MAX_CONFIG: u64 = 262144
+/// Una foto de 24 megapíxeles entra; lo que pase de eso no hace falta para sacar un color.
+priv const MAX_IMAGE: u64 = 33554432
+priv const BEAT_MS: i64 = 83
+
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let pref: ui.MotionPref = if s.prefs.motion is .Still { .Reduced } else { .Full }
+    sh.window_with(.Main, "Aesy", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 960.0, h: 700.0 }, min: .Some(ui.Size { w: 380.0, h: 420.0 }) }
+        theme: if s.to.dark { .Dark } else { .Light }, motion: pref
+    })
+    sh.on_change { info => .Window { focused: info.focused } }
+    if s.fds.daemon >= 0 { sh.fd(s.fds.daemon, .Wire) } else { sh.every("retry", std.time.millis(2000), .Retry) }
+    if s.fds.bus >= 0 { sh.fd(s.fds.bus, .Bus) }
+    if s.fds.watch >= 0 { sh.fd(s.fds.watch, .Palette) }
+    if s.fds.drop >= 0 { sh.fd(s.fds.drop, .Dropped) }
+    // Una ventana tapada o en otro escritorio no tiene el foco: así no se dibuja nada que nadie ve.
+    if !s.focused || s.prefs.motion is .Still || !(s.page is .Device) { return }
+    let d = s.device() ?? return
+    if s.model.flowing(d.id) is .Some(_) {
+        // No es `sh.frame()`: ese despierta sin dibujar y gira a un núcleo entero.
+        // shortcut: 60 cuadros por segundo, cambiarlo si pkg/ui ofrece un aviso por cuadro del compositor.
+        sh.every("flow", std.time.millis(16), .Clock)
+        return
+    }
+    if !d.online || !d.paired { return }
+    if s.prefs.motion is .Full { sh.every("beat", std.time.millis(BEAT_MS), .Beat) }
+    else if d.current() is .Some(p) && p.playing == .Some(true) { sh.every("clock", std.time.millis(1000), .Clock) }
+}
+
+/// La línea corre más rápido cuanto más rápido va la transferencia: de 1 MiB/s para abajo pasea, a 100 vuela.
+priv fn State.advance(mut s: State, now: u64) {
+    let dt = (std.num.min(now - s.now, 100000000).to_f64() / 1.0e9).to_f32()
+    s.now = now
+    let d = s.device() ?? return
+    if s.model.flowing(d.id) is .Some(t) {
+        let mib = t.rate / 1048576.0
+        s.flow += dt * mix(0.25, 1.5, ui.clamp01(std.f32.ln(1.0 + mib) / 4.6))
+        s.flow -= std.f32.floor(s.flow)
+    } else if s.prefs.motion is .Full {
+        s.flow += dt * 0.12
+        s.flow -= std.f32.floor(s.flow)
+    }
+}
+
+priv fn env(name: str, other: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? other }
+
+priv fn places() -> aesy.theme.Places needs { std.sys.Env } {
+    let usual = aesy.theme.Places.find(env("HOME", ""), env("XDG_CONFIG_HOME", ""), env("XDG_STATE_HOME", ""))
+    // `AESY_CONFIG` y `AESY_SCHEME` son para las pruebas.
+    aesy.theme.Places { config: env("AESY_CONFIG", usual.config), scheme: env("AESY_SCHEME", usual.scheme) }
+}
+
+priv fn read(path: str, max: u64) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, max) ?? return ""
+    bytes.to_str() ?? ""
+}
+
+priv fn save(p: aesy.theme.Places, name: str, text: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.write_atomic("${p.config}/$name", std.bytes.of_str(text))) is .Ok(_)
+}
+
+/// Un color de la imagen. Se miran a lo sumo unos miles de puntos: alcanza y no se nota la espera.
+priv fn seed_of(path: str) -> Option<u32> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read_regular_bounded(path, MAX_IMAGE)).ok()?
+    let picture = (try image.decode(bytes, image.Caps.default())).ok()?
+    let total = picture.pixels.len() / 4
+    let step = std.num.max(total / 6000, 1)
+    let pixels: Vec<u32> = []
+    let i: u64 = 0
+    while i < total {
+        let at = i * 4
+        pixels.push((picture.pixels[at].to_u32() << 16) | (picture.pixels[at + 1].to_u32() << 8) | picture.pixels[at + 2].to_u32())
+        i += step
+    }
+    aesy.theme.dominant(pixels)
+}
+
+priv linear struct Links { daemon: Vec<Pipe>, bus: Vec<Pipe>, watch: Vec<std.os.Fd> }
+
+priv fn first_or(fds: Vec<Pipe>) -> i32 { if fds.is_empty_linear() { -1 } else { fds[0].raw() } }
+
+priv fn hang_up(mut pipes: Vec<Pipe>) needs { std.sys.Net } {
+    let pipe = pipes.pop_linear() ?? return
+    pipe.free()
+}
+
+/// Lee lo que mandó el daemon. `true` si algo cambió.
+priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
+    if links.daemon.is_empty_linear() {
+        let .Ok(pipe) = move (try Pipe.open(daemon_path())) else { return false }
+        pipe.push(order("watch", { mut _o => }).line)
+        links.daemon.push_linear(move pipe)
+    }
+    links.daemon[0].fill()
+    let changed = false
+    loop {
+        match aesy.core.take_line(mut links.daemon[0].rx, aesy.core.MAX_PACKET * 2) {
+            .Ok(.Some(line)) => {
+                let root = aesy.core.parse_json(line, aesy.core.MAX_PACKET * 2) ?? continue
+                changed = true
+                if aesy.core.flag(root, "ok") == .Some(false) { s.refused(aesy.core.text(root, "why") ?? "") }
+                if s.model.apply(root, s.now) is .Some(news) { s.take(news) }
+            }
+            .Ok(.None) => break,
+            .Err(_) => { links.daemon[0].broken = true; break }
+        }
+    }
+    changed
+}
+
+priv fn hear_bus(mut s: State, mut links: Links, mut o: Outside) needs { World } {
+    if links.bus.is_empty_linear() { return }
+    links.bus[0].fill()
+    let heard: Vec<aesy.dbus.Message> = []
+    if (try o.bus.feed(links.bus[0].rx, mut heard)) is .Err(_) { links.bus[0].broken = true }
+    links.bus[0].rx.clear()
+    for m in heard {
+        match o.heard(m) ?? continue {
+            .Files { id, paths } => s.orders.push(order("file", { mut w => w.field_str("id", id); w.field("paths", paths) })),
+            .Image(path) => match seed_of(path) {
+                .Some(rgb) => { s.source = .Seed { rgb, dark: s.to.dark }; s.wishes.push(.Source) }
+                .None => s.complain(s.t("De esa imagen no se pudo sacar un color.", "No colour could be taken from that image.")),
+            },
+            .NoService => s.complain(s.t("El servicio no está instalado. El README explica cómo.", "The service is not installed. The README explains how.")),
+            .NoDialog => s.complain(s.t("Falta el portal del escritorio para elegir archivos (xdg-desktop-portal).", "The desktop portal for choosing files is missing (xdg-desktop-portal).")),
+        }
+    }
+}
+
+priv fn grant(mut s: State, mut o: Outside, p: aesy.theme.Places) needs { World } {
+    for wish in std.mem.take(mut s.wishes) {
+        match wish {
+            .Files { folder, .. } => o.choose(wish, if folder { s.t("Elegí carpetas para enviar", "Choose folders to send") } else { s.t("Elegí archivos para enviar", "Choose files to send") }),
+            .Image => o.choose(wish, s.t("Elegí una imagen", "Choose an image")),
+            .Start => o.start_service(),
+            .Show(path) => o.reveal(path),
+            .Prefs => if !save(p, "ventana.json", s.prefs.encode()) { s.complain(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
+            .Source => {
+                if !save(p, "tema.json", s.source.encode()) { s.complain(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) }
+                s.reload(p)
+            }
+        }
+    }
+}
+
+priv fn State.reload(mut s: State, p: aesy.theme.Places) needs { std.sys.Fs } {
+    if s.source.palette(read(p.scheme, MAX_CONFIG)) is .Some(palette) { s.set_palette(palette) }
+}
+
+priv fn in_spanish() -> bool needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] { if std.sys.Env.var(name) is .Some(v) && !v.is_empty() { return v.starts_with("es") } }
+    false
+}
+
+/// Lo que se arrastra encima o se suelta. Solo si hay a quién mandárselo.
+priv fn hear_drop(mut s: State) needs { aesy.drop.Sys } {
+    let _ = aesy.drop.dispatch()
+    let open = s.device() is .Some(d) && d.online && d.paired
+    s.hovering = open && aesy.drop.hover()
+    let list = aesy.drop.take() ?? return
+    let d = s.device() ?? return
+    if !open { return }
+    let paths = aesy.core.paths_of(std.text.from_utf8_lossy(list))
+    if paths.is_empty() { s.complain(s.t("Eso no es un archivo de esta PC.", "That is not a file on this computer.")); return }
+    s.orders.push(order("file", { mut w => w.field_str("id", d.id); w.field("paths", paths) }))
+}
+
+priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys } {
+    let p = places()
+    // Antes de vigilarla y de escribir en ella. `~/.config` puede no existir en una cuenta nueva.
+    for dir in [std.path.parent(p.config) ?? "/", p.config.clone()] { let _ = try std.sys.Fs.create_dir(dir) }
+    let source = aesy.theme.Source.parse(read("${p.config}/tema.json", MAX_CONFIG)) ?? .Caelestia
+    let start = (source.palette(read(p.scheme, MAX_CONFIG)) ?? aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)).layered()
+    let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: start, to: start, now: std.sys.Clock.now() }
+    let o = Outside { bus: aesy.dbus.Bus.new(own_uid() ?? 0) }
+    let links = Links { daemon: Vec.new_linear<Pipe>(), bus: Vec.new_linear<Pipe>(), watch: Vec.new_linear<std.os.Fd>() }
+    if move (try Pipe.open(bus_path())) is .Ok(pipe) { links.bus.push_linear(move pipe) }
+    if move watch([std.path.parent(p.scheme) ?? "/", p.config.clone()]) is .Some(fd) { links.watch.push_linear(move fd) }
+    s.fds.bus = first_or(links.bus)
+    if !links.watch.is_empty_linear() { s.fds.watch = links.watch[0].borrow().raw_fd() }
+
+    let r = ui.app.Runner.open<Win, Msg>()
+    for (face, weight) in [(PLAIN, 0u8), (MEDIUM, 1), (STRONG, 2)] { r.font(face, "Rubik", weight) }
+    s.fds.drop = aesy.drop.fd()
+    s.wire_ready = true
+    loop {
+        if s.wire_ready {
+            s.wire_ready = false
+            if hear_daemon(mut s, mut links) { r.invalidate_all() }
+        }
+        if s.bus_ready { s.bus_ready = false; hear_bus(mut s, mut links, mut o); r.invalidate_all() }
+        if s.drop_ready { s.drop_ready = false; hear_drop(mut s); r.invalidate_all() }
+        if s.palette_ready {
+            s.palette_ready = false
+            let junk = std.bytes.Bytes.new()
+            if !links.watch.is_empty_linear() { let _ = try std.sys.Net.recv_upto(links.watch[0], mut junk, 65536) }
+            s.reload(p)
+        }
+        if !s.wishes.is_empty() { grant(mut s, mut o, p); r.invalidate_all() }
+        for ask in std.mem.take(mut s.orders) {
+            if links.daemon.is_empty_linear() { s.refused("offline"); r.invalidate_all() } else { links.daemon[0].push(ask.line) }
+        }
+        if !links.daemon.is_empty_linear() {
+            links.daemon[0].flush()
+            if links.daemon[0].broken {
+                hang_up(mut links.daemon)
+                s.model = aesy.model.Model {}
+                r.invalidate_all()
+            }
+        }
+        s.fds.daemon = first_or(links.daemon)
+        if !links.bus.is_empty_linear() {
+            links.bus[0].push(o.bus.take())
+            links.bus[0].flush()
+            if links.bus[0].broken {
+                hang_up(mut links.bus)
+                s.fds.bus = -1
+            }
+        }
+        s.advance(std.sys.Clock.now())
+        if !r.next(mut s, shell, draw, update) { break }
+    }
+    let failed = r.open_error_count() > 0
+    r.close()
+    let Links { daemon, bus, watch } = move links
+    daemon.drain_with { move x => x.free() }
+    bus.drain_with { move x => x.free() }
+    watch.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+    if failed { std.sys.Stdio.eprintln("No se pudo abrir la ventana."); 2 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Watch, aesy.drop.Sys } {
+        provide { ui.WindowHost } { run() }
+    }
+}

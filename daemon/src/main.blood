@@ -8,11 +8,11 @@ priv const ACCEPTS: [str; 13] = [
     "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.notification", "kdeconnect.mousepad.request", "kdeconnect.mpris"
     "kdeconnect.mpris.request", "kdeconnect.systemvolume.request"
 ]
-priv const SENDS: [str; 16] = [
+priv const SENDS: [str; 17] = [
     aesy.core.FILES_PLUS, "aesy.beat", "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request"
     "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.notification.request", "kdeconnect.notification.reply"
     "kdeconnect.notification.action", "kdeconnect.mousepad.echo", "kdeconnect.mousepad.keyboardstate", "kdeconnect.mpris"
-    "kdeconnect.mpris.request", "kdeconnect.systemvolume"
+    "kdeconnect.mpris.request", "kdeconnect.systemvolume", "aesy.theme"
 ]
 
 /// Desde 1716. Si KDE Connect está abierto, conviven: usa el puerto siguiente.

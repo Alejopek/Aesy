@@ -1,0 +1,237 @@
+namespace aesy.desktop
+
+@derive(Copy, Eq, Show)
+enum Motion { Full, Saver, Still }
+
+/// Lo que recuerda la ventana. Los colores van aparte porque también los lee el daemon.
+@derive(Copy, Eq, Show)
+struct Prefs { motion: Motion = .Full, spanish: bool = false }
+
+fn Prefs.parse(text: str, spanish: bool) -> Prefs {
+    let doc = std.json.Value.parse(text) catch { _ => return Prefs { spanish } }
+    Prefs {
+        motion: match aesy.core.text(doc, "motion") ?? "" { "saver" => .Saver, "still" => .Still, _ => .Full }
+        spanish: match aesy.core.text(doc, "language") ?? "" { "es" => true, "en" => false, _ => spanish }
+    }
+}
+
+fn Prefs.encode(p: Prefs) -> str {
+    let motion = match p.motion { .Full => "full", .Saver => "saver", .Still => "still" }
+    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\"}\n"
+}
+
+/// Lo único que se escribe a la vez. Abrir uno cierra el otro.
+@derive(Eq, Show)
+enum Typing { None, Text, Address, Reply(str), Seed, Unpair }
+
+@derive(Copy, Eq, Show)
+enum Page { Device, Settings }
+
+/// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
+@derive(Eq, Show)
+enum Wish { Files { id: str, folder: bool }, Image, Start, Show(str), Prefs, Source }
+
+@derive(Eq)
+enum Msg {
+    Beat
+    Clock
+    Wire
+    Bus
+    Palette
+    Dropped
+    Retry
+    Window { focused: bool }
+    Pick(str)
+    Open(Page)
+    Pair(str)
+    Confirm { id: str, code: str }
+    Reject(str)
+    Allow { id: str, feature: str, on: bool }
+    Send { id: str, message: aesy.core.Message }
+    Wish(Wish)
+    Cancel(u64)
+    Clear
+    Type(Typing)
+    Draft(str)
+    Submit
+    Permits
+    Forget(str)
+    Motion(Motion)
+    Spanish(bool)
+    Source(aesy.theme.Source)
+    Toast(str)
+    Hush(u64)
+    Escape
+    Quit
+}
+
+@derive(Copy, Eq)
+struct Fds { daemon: i32 = -1, bus: i32 = -1, watch: i32 = -1, drop: i32 = -1 }
+
+struct State {
+    model: aesy.model.Model = aesy.model.Model {}
+    prefs: Prefs = Prefs {}
+    source: aesy.theme.Source = .Caelestia
+    from: aesy.theme.Palette
+    to: aesy.theme.Palette
+    /// Cuenta los cambios de paleta: mueve el resorte entre `from` y `to`.
+    themes: u64 = 0
+    picked: str = ""
+    page: Page = .Device
+    permits: bool = false
+    typing: Typing = .None
+    draft: str = ""
+    seed_dark: bool = true
+    toast: str = ""
+    toast_no: u64 = 0
+    focused: bool = true
+    beat: u64 = 0
+    now: u64 = 0
+    flow: f32 = 0.0
+    hovering: bool = false
+    fds: Fds = Fds {}
+    wire_ready: bool = false
+    bus_ready: bool = false
+    palette_ready: bool = false
+    drop_ready: bool = false
+    orders: Vec<Order> = []
+    wishes: Vec<Wish> = []
+}
+
+fn State.t(s: State, es: str, en: str) -> str { if s.prefs.spanish { es.clone() } else { en.clone() } }
+
+fn State.set_palette(mut s: State, p: aesy.theme.Palette) {
+    let p = p.layered()
+    if s.to == p { return }
+    s.from = s.to
+    s.to = p
+    s.themes += 1
+}
+
+/// El elegido o, si ya no está, el primero que valga la pena mirar.
+fn State.device(s: State) -> Option<aesy.model.Device> {
+    if s.model.at(s.picked) is .Some(i) { return .Some(s.model.devices[i].clone()) }
+    for d in s.model.devices { if d.asking is .Some(_) { return .Some(d.clone()) } }
+    for d in s.model.devices { if d.paired && d.online { return .Some(d.clone()) } }
+    for d in s.model.devices { if d.paired { return .Some(d.clone()) } }
+    if s.model.devices.is_empty() { .None } else { .Some(s.model.devices[0].clone()) }
+}
+
+priv fn State.say(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
+    s.toast = text.clone()
+    s.toast_no += 1
+    cmds.after(std.time.millis(4500), .Hush(s.toast_no))
+}
+
+fn State.complain(mut s: State, text: str) {
+    s.toast = text.clone()
+    s.toast_no += 1
+}
+
+fn State.refused(mut s: State, why: str) { s.complain(aesy.core.reason(why, s.prefs.spanish)) }
+
+fn State.take(mut s: State, news: aesy.model.News) {
+    match news {
+        .Blocked { feature, .. } => s.toast = s.t("Se bloqueó un pedido de ${aesy.model.feature_name(s.prefs.spanish, feature)}: está apagado para ese equipo.", "Blocked a ${aesy.model.feature_name(s.prefs.spanish, feature)} request: it is off for that device.")
+        .Pairing { how, .. } => s.toast = match how {
+            "paired" => s.t("Emparejados.", "Paired."),
+            "expired" => s.t("Se venció el pedido para emparejar.", "The pairing request expired."),
+            "clocks" => s.t("Los relojes de los dos equipos no coinciden. Corregí la hora y probá de nuevo.", "The clocks of the two devices do not match. Fix the time and try again."),
+            "lost" => s.t("Se cortó la conexión antes de terminar.", "The connection dropped before finishing."),
+            _ => s.t("No se emparejaron.", "Not paired."),
+        }
+        .Reply { id, notice } => {
+            s.picked = id.clone()
+            s.page = .Device
+            s.write_in(.Reply(notice.clone()))
+            return
+        }
+        // La ventana sigue los archivos de la PC, no lo que diga un teléfono.
+        .Theme(_) => return
+    }
+    s.toast_no += 1
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Beat => s.beat += 1
+        .Clock => {}
+        .Wire | .Retry => s.wire_ready = true
+        .Bus => s.bus_ready = true
+        .Palette => s.palette_ready = true
+        .Dropped => s.drop_ready = true
+        .Window { focused } => s.focused = focused
+        .Pick(id) => { s.picked = id; s.page = .Device; s.typing = .None }
+        .Open(page) => { s.page = page; s.typing = .None }
+        .Pair(id) => s.orders.push(order_for("pair", id))
+        .Confirm { id, code } => s.orders.push(order("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) }))
+        .Reject(id) => { s.typing = .None; s.orders.push(order_for("reject", id)) }
+        .Allow { id, feature, on } => s.orders.push(order("allow", { mut o => o.field_str("id", id); o.field_str("feature", feature); o.field_bool("on", on) }))
+        .Send { id, message } => {
+            if message is .NoticeDismiss(gone) && s.model.at(id) is .Some(i) { s.model.devices[i].notices.retain { n => n.id != gone } }
+            s.orders.push(send(id, message))
+        }
+        .Wish(wish) => s.wishes.push(wish)
+        .Cancel(no) => s.orders.push(order("cancel", { mut o => o.field_u64("transfer", no) }))
+        .Clear => s.model.transfers.retain { t => t.progress is .Active }
+        .Type(what) => {
+            // Fija el equipo: si mientras escribís se une otro, el texto no puede cambiar de destino.
+            if s.device() is .Some(d) { s.picked = d.id.clone() }
+            s.write_in(what)
+            cmds.focus(field_of(what))
+        }
+        .Draft(text) => s.draft = text
+        .Submit => s.submit(mut cmds)
+        .Permits => s.permits = !s.permits
+        .Forget(host) => s.orders.push(order("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) }))
+        .Motion(motion) => { s.prefs.motion = motion; s.wishes.push(.Prefs) }
+        .Spanish(on) => { s.prefs.spanish = on; s.wishes.push(.Prefs) }
+        .Source(source) => { s.source = source; s.wishes.push(.Source) }
+        .Toast(text) => s.say(text, mut cmds)
+        .Hush(no) => if no == s.toast_no { s.toast = "" }
+        .Escape => if !(s.typing is .None) { s.typing = .None } else if s.page is .Settings { s.page = .Device } else { s.toast = "" }
+        .Quit => cmds.quit()
+    }
+}
+
+priv fn State.write_in(mut s: State, what: Typing) { s.typing = what.clone(); s.draft = "" }
+
+/// Dónde dibuja `view` cada campo de texto, para darle el foco al abrirlo.
+fn field_of(what: Typing) -> ui.Id {
+    let path: Vec<str> = match what {
+        .Text => ["compose", "form", "text"],
+        .Address => ["address", "form", "ip"],
+        .Reply(notice) => ["notices", "n$notice", "reply", "text"],
+        .Seed => ["colours", "form", "rgb"],
+        .None | .Unpair => return ui.Id.none(),
+    }
+    let id = ui.Id.root()
+    for step in ["root", "page", "panel", "scroll", "center", "body"] { id = id.child(step) }
+    for step in path { id = id.child(step) }
+    id
+}
+
+priv fn State.submit(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let text = s.draft.trim().clone()
+    let typing = s.typing.clone()
+    if text.is_empty() { return }
+    match typing {
+        .Text | .Reply(_) => {
+            let d = s.device() ?? return
+            let message: aesy.core.Message = if typing is .Reply(notice) { .NoticeReply { id: notice.clone(), text: text.clone() } } else if aesy.core.is_web(text) { .Link(text.clone()) } else { .Text(text.clone()) }
+            s.orders.push(send(d.id, message))
+        }
+        .Address => s.orders.push(order("connect", { mut o => o.field_str("host", text) }))
+        .Seed => {
+            let source = aesy.theme.Source.parse("{\"source\":\"seed\",\"rgb\":\"${text.replace("#", "").lower()}\",\"dark\":${s.seed_dark}}") ?? {
+                s.say(s.t("Escribí un color como #9ccfd5.", "Type a color like #9ccfd5."), mut cmds)
+                return
+            }
+            s.source = source
+            s.wishes.push(.Source)
+        }
+        _ => return
+    }
+    s.typing = .None
+    s.draft = ""
+}

@@ -1,0 +1,53 @@
+namespace aesy.core
+
+pub fn file_uri(path: str) -> str {
+    let out = "file://"
+    for b in std.bytes.of_str(path) {
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain { std.text.push_scalar(mut out, b.to_u32()) } else { out.push("%${std.enc.hex_str([b]).upper()}") }
+    }
+    out
+}
+
+priv const MAX_LIST: u64 = 262144
+priv const MAX_PATHS: u64 = 1000
+priv const MAX_PATH: u64 = 4096
+
+/// Las rutas locales de una `text/uri-list`. Lo que no es un archivo de este equipo se saltea.
+/// LI-1: una lista desmedida no se manda por la mitad, se rechaza entera.
+pub fn paths_of(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if list.len() > MAX_LIST { return out }
+    for raw in std.text.split(list, "\n") {
+        let line = raw.trim()
+        if !line.starts_with("file://") { continue }
+        let rest = line[7..].clone()
+        if rest.starts_with("localhost/") { rest = rest[9..].clone() }
+        if unescape(rest) is .Some(path) && path.starts_with("/") {
+            if path.len() > MAX_PATH || out.len() == MAX_PATHS { return [] }
+            out.push(path)
+        }
+    }
+    out
+}
+
+priv fn digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None }
+}
+
+priv fn unescape(s: str) -> Option<str> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' {
+            if i + 2 >= s.len() { return .None }
+            b = digit(s.byte(i + 1))? * 16 + digit(s.byte(i + 2))?
+            i += 2
+        }
+        if b == 0 { return .None }
+        out.push(b)
+        i += 1
+    }
+    (try out.to_str()).ok()
+}

@@ -1,0 +1,64 @@
+namespace aesy.desktop
+
+// Lo que se le pide al escritorio por D-Bus: elegir archivos, mostrarlos en su carpeta y arrancar el servicio.
+
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+
+struct Outside {
+    bus: aesy.dbus.Bus
+    asked: u64 = 0
+    /// Un diálogo por vez: el último pedido es el que vale.
+    dialog: Option<Wish> = .None
+    start: Option<u32> = .None
+}
+
+@derive(Eq, Show)
+enum Answer { Files { id: str, paths: Vec<str> }, Image(str), NoService, NoDialog }
+
+fn Outside.choose(mut o: Outside, wish: Wish, title: str) {
+    o.asked += 1
+    let folder = wish is .Files { folder: true, .. }
+    let options: Vec<(str, aesy.dbus.Value)> = [
+        ("handle_token", .Str("aesy${o.asked}")), ("multiple", .Bool(!(wish is .Image))), ("directory", .Bool(folder))
+    ]
+    o.dialog = .Some(wish.clone())
+    let _ = try o.bus.call(aesy.dbus.Message {
+        kind: .Call, destination: PORTAL, path: "/org/freedesktop/portal/desktop", interface: "org.freedesktop.portal.FileChooser"
+        member: "OpenFile", body: [.Str(""), .Str(title.clone()), aesy.dbus.dict_sv(options)]
+    })
+}
+
+fn Outside.reveal(mut o: Outside, path: str) {
+    let _ = try o.bus.call(aesy.dbus.Message {
+        kind: .Call, destination: "org.freedesktop.FileManager1", path: "/org/freedesktop/FileManager1"
+        interface: "org.freedesktop.FileManager1", member: "ShowItems", body: [aesy.dbus.array_str([aesy.core.file_uri(path)]), .Str("")]
+    })
+}
+
+fn Outside.start_service(mut o: Outside) {
+    o.start = (try o.bus.call(aesy.dbus.Message {
+        kind: .Call, destination: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1"
+        interface: "org.freedesktop.systemd1.Manager", member: "StartUnit", body: [.Str("aesy.service"), .Str("replace")]
+    })).ok()
+}
+
+fn Outside.heard(mut o: Outside, m: aesy.dbus.Message) -> Option<Answer> {
+    if m.kind is .Error {
+        if o.start is .Some(serial) && m.reply_to == .Some(serial) { o.start = .None; return .Some(.NoService) }
+        return if m.error.starts_with("org.freedesktop.DBus.Error.ServiceUnknown") && o.dialog is .Some(_) { .Some(.NoDialog) } else { .None }
+    }
+    if !(m.kind is .Signal) || m.member != "Response" || !m.path.ends_with("/aesy${o.asked}") || m.body.len() < 2 { return .None }
+    let wish = o.dialog?.clone()
+    o.dialog = .None
+    // Distinto de 0: cerró el diálogo sin elegir.
+    if m.body[0].as_i64()? != 0 { return .None }
+    let list = ""
+    for item in m.body[1].get("uris")?.items()? { list.push("${item.as_str()?}\n") }
+    let paths = aesy.core.paths_of(list)
+    if paths.is_empty() { return .None }
+    match wish {
+        .Files { id, .. } => .Some(.Files { id: id.clone(), paths }),
+        .Image => .Some(.Image(paths[0].clone())),
+        _ => .None,
+    }
+}

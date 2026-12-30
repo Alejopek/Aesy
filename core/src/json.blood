@@ -33,3 +33,25 @@ pub fn Ending.name(e: Ending) -> str {
 pub fn Refusal.name(r: Refusal) -> str {
     match r { .Offline => "offline", .NotPaired => "unpaired", .Denied => "denied", .Unsupported => "unsupported", .TooBig => "big" }
 }
+
+/// Por qué el daemon dijo que no, para mostrar.
+pub fn reason(why: str, spanish: bool) -> str {
+    let (es, en) = match why {
+        "offline" => ("El equipo no está conectado.", "The device is not connected."),
+        "unpaired" => ("El equipo no está emparejado.", "The device is not paired."),
+        "denied" => ("Esa función está apagada para este equipo.", "That feature is off for this device."),
+        "unsupported" => ("El otro equipo no tiene esa función.", "The other device does not have that feature."),
+        "big" => ("Es demasiado grande.", "It is too big."),
+        "refused" => ("Ahora no se puede: revisá el estado y el código.", "Not possible now: check the status and the code."),
+        "io" => ("No se pudo leer o escribir el archivo.", "The file could not be read or written."),
+        "full" => ("No queda lugar, o son demasiados archivos.", "No space left, or too many files."),
+        "busy" => ("Hay demasiadas transferencias en curso.", "Too many transfers in progress."),
+        "cancelled" => ("Se canceló.", "Cancelled."),
+        "closed" => ("El otro equipo cortó.", "The other device hung up."),
+        "integrity" => ("Lo recibido no coincide con lo enviado.", "What arrived does not match what was sent."),
+        "changed" => ("El archivo cambió mientras se enviaba.", "The file changed while it was being sent."),
+        "timeout" => ("El otro equipo no respondió a tiempo.", "The other device did not answer in time."),
+        _ => ("Datos inválidos.", "Invalid data."),
+    }
+    if spanish { es } else { en }
+}

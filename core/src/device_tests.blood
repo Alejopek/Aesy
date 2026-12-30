@@ -1,0 +1,15 @@
+namespace aesy.core
+
+test "cada permiso se prende y se apaga sin tocar los demás" {
+    let d = Device { id: "a", name: "", kind: "", cert: [], allowed: 0 }
+    for f in FEATURES { d.allow(f, true) }
+    assert d.features().len() == FEATURES.len
+    for f in FEATURES {
+        d.allow(f, false)
+        d.allow(f, false)
+        assert !d.allows(f) && d.features().len() == FEATURES.len - 1
+        d.allow(f, true)
+    }
+    for f in FEATURES { d.allow(f, false) }
+    assert d.features().is_empty()
+}

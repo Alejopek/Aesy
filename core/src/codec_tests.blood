@@ -16,7 +16,7 @@ test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
     let all: Vec<Message> = [
         .Ping { text: "" }, .Ping { text: "hola" },
         .Battery(Battery { percent: .Some(100), charging: true }), .Battery(Battery { percent: .None, charging: false, low: true }),
-        .Find, .Text("a\nb"), .Link("https://a.b/c?d=e"),
+        .Find, .Theme(Theme { dark: true, colours: Vec.filled<u32>(16, 0xffffff) }), .Text("a\nb"), .Link("https://a.b/c?d=e"),
         .File(File { name: "a b.txt", payload: .Some(icon), modified: .Some(5), open: true }),
         .File(File { name: "vacío", payload: .None, folder: "viaje/día 1", sum: true }),
         .File(File { name: "x", payload: .Some(Payload { size: .None, port: 1764 }) }),
@@ -79,6 +79,16 @@ test "EN-1: solo se abren direcciones web" {
     for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://", "http://", "intent://x", " https://a", "https://a b", "-https://a", "ñ"] {
         assert body("share.request", "{\"url\":\"$bad\"}") == .Some(.Text(bad.clone()))
     }
+}
+
+priv fn theme(n: u64, last: str) -> Option<Message> {
+    let doc = std.json.Value.parse("{\"type\":\"aesy.theme\",\"body\":{\"dark\":true,\"colours\":[${std.text.repeat("1,", n)}$last]}}") catch { _ => return .None }
+    parse_message("aesy.theme", doc)
+}
+
+test "LI-1: una paleta tiene la cantidad justa de colores y ninguno se sale" {
+    assert theme(15, "16777215") is .Some(_)
+    for (n, last) in [(14u64, "2"), (16, "2"), (15, "16777216"), (15, "-1"), (15, "\"1\""), (15, "1.5")] { assert theme(n, last) is .None }
 }
 
 test "valores raros se descartan sin inventar otros" {

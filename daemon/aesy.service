@@ -8,10 +8,12 @@ ExecStart=%h/.local/bin/aesyd
 Restart=on-failure
 RestartSec=2
 
-# LO-3. Escribe en Descargas y en su estado, que pueden estar en cualquier lugar de la carpeta personal.
+# LO-3. Escribe solo en su estado y en Descargas. `instalar.sh` agrega la carpeta si está en otro lado.
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=%h %t
+# `strict` no alcanza a /home.
+ProtectHome=read-only
+ReadWritePaths=%t -%h/.local/share/aesy -%h/Downloads
 InaccessiblePaths=-%h/.ssh -%h/.gnupg
 # No lanza ningún programa: ni un fallo de memoria debería poder hacerlo.
 NoExecPaths=/

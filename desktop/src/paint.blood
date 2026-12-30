@@ -1,0 +1,190 @@
+namespace aesy.desktop
+
+// El pulso: la línea que une los dos equipos, y todo lo que se dibuja con el mismo trazo. Sin imágenes.
+
+priv const TAU: f32 = 6.2831853
+
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Un golpe fuerte y otro suave por latido, como un corazón. De 0 a 1.
+const BEAT_FRAMES: u64 = 24
+fn beat_height(frame: u64) -> f32 {
+    let t = (frame % BEAT_FRAMES).to_f32() / BEAT_FRAMES.to_f32()
+    hump(t, 0.14, 0.12) + 0.5 * hump(t, 0.40, 0.12)
+}
+
+/// Una loma de altura 1 centrada en `at`, y 0 fuera de `half`.
+priv fn hump(t: f32, at: f32, half: f32) -> f32 {
+    let d = (t - at) / half
+    if d <= -1.0 || d >= 1.0 { return 0.0 }
+    let q = 1.0 - d * d
+    q * q
+}
+
+priv fn stroke(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
+
+/// Cómo está la línea. Todo va de 0 a 1 y se anima por fuera.
+@derive(Copy)
+struct Pulse {
+    /// 0 cortada, 1 unida.
+    join: f32
+    /// 1: las dos formas fundidas en una.
+    fuse: f32
+    lift: f32
+    /// Cuánto se nota la transferencia, por dónde va y hacia dónde.
+    moving: f32
+    flow: f32
+    incoming: bool
+    /// Batería del otro, si se sabe.
+    level: Option<f32>
+}
+
+@derive(Copy)
+struct Inks { line: ui.Color, body: ui.Color, liquid: ui.Color, on_body: ui.Color, on_liquid: ui.Color, theirs: aesy.model.Icon }
+
+priv const PC_HALF: f32 = 40.0
+priv const PHONE_HALF: f32 = 24.0
+priv const KNOTS: u64 = 58
+priv const DROP: u64 = 30
+
+fn paint_pulse(mut c: ui.canvas.Ctx, w: f32, h: f32, p: Pulse, k: Inks) {
+    let y = h * 0.5
+    // Al fundirse, la tableta y la píldora se vuelven dos gotas iguales que se tocan.
+    let pc_half = mix(PC_HALF, 34.0, p.fuse)
+    let pc_thick = mix(48.0, 68.0, p.fuse)
+    let phone_half = mix(PHONE_HALF, 34.0, p.fuse)
+    let left = mix(PC_HALF + 4.0, w * 0.5 - 22.0, p.fuse)
+    let right = mix(w - PHONE_HALF - 4.0, w * 0.5 + 22.0, p.fuse)
+    paint_line(mut c, left + pc_half - 8.0, right - phone_half + 6.0, y, h, p, k.line)
+    // El cuello que las une cuando están cerca: cada vez más grueso, hasta ser una sola.
+    let apart = right - left
+    if apart < 170.0 && p.fuse > 0.0 {
+        let near = ui.clamp01(1.0 - (apart - 34.0) / 136.0)
+        for i in 0..24 {
+            let t = i.to_f32() / 23.0
+            let pinch = 1.0 - (1.0 - near) * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0))
+            let x = mix(left, right, t)
+            c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.5, y), stroke(std.num.max<f32>(72.0 * near * pinch, 2.0), k.body))
+        }
+    }
+    let reach = pc_half - pc_thick * 0.5
+    c.line(ui.canvas.Pt.new(left - reach, y), ui.canvas.Pt.new(left + reach, y), stroke(pc_thick, k.body))
+    paint_tank(mut c, right, y, phone_half, mix(41.0, 34.0, p.fuse), p, k)
+    if p.fuse > 0.5 { return }
+    paint_icon(mut c, .Computer, left - 12.0, y - 12.0, 24.0, k.on_body)
+    // El ícono cambia de tinta cuando el líquido lo cubre.
+    let covered = p.level is .Some(level) && level > 0.55
+    paint_icon(mut c, k.theirs, right - 11.0, y - 11.0, 22.0, if covered { k.on_liquid } else { k.on_body })
+}
+
+/// Cuánto cuelga la línea en `t` cuando está cortada.
+priv fn droop(t: f32, p: Pulse) -> f32 { (1.0 - p.join) * 16.0 * hump(t, 0.5, 0.5) }
+
+priv fn paint_line(mut c: ui.canvas.Ctx, x0: f32, x1: f32, y: f32, h: f32, p: Pulse, ink: ui.Color) {
+    let len = x1 - x0
+    if len < 8.0 { return }
+    // La línea nace de cada forma como una gota que se estira.
+    for i in 0..18 {
+        let d = i.to_f32() * 2.2
+        let dot = stroke(3.6 + 21.0 * std.f32.pow(1.0 - i.to_f32() / 18.0, 2.6), ink)
+        let at = y + droop(d / len, p)
+        c.line(ui.canvas.Pt.new(x0 + d, at), ui.canvas.Pt.new(x0 + d + 2.2, at), dot)
+        c.line(ui.canvas.Pt.new(x1 - d, at), ui.canvas.Pt.new(x1 - d - 2.2, at), dot)
+    }
+    // Lo que viaja: gotas en la dirección real, con pasos cortos para que el borde no se vea serruchado.
+    if p.moving > 0.02 {
+        let half = std.num.min<f32>(len * 0.09, 46.0)
+        for n in 0..3 {
+            let at = p.flow + n.to_f32() / 3.0
+            let frac = at - std.f32.floor(at)
+            let middle = x0 + (if p.incoming { 1.0 - frac } else { frac }) * len
+            for i in 0..DROP {
+                let d = ((i.to_f32() + 0.5) / DROP.to_f32() * 2.0 - 1.0) * half
+                let x = middle + d
+                if x < x0 || x > x1 { continue }
+                let dot = stroke(4.0 + p.moving * 12.0 * hump(d, 0.0, half), ink)
+                c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + half * 2.0 / DROP.to_f32(), y), dot)
+            }
+        }
+    }
+    let gap = (1.0 - p.join) * 0.13
+    let was = ui.canvas.Pt.new(x0, y)
+    let was_w: f32 = 0.0
+    for i in 0..(KNOTS + 1) {
+        let u = i.to_f32() / KNOTS.to_f32()
+        // En reposo hace falta más detalle en el medio, donde late.
+        let t = u + 0.8 * (1.0 - p.moving) * std.f32.sin(TAU * u) / TAU
+        let rise = hump(t, 0.50, 0.055) - 0.32 * hump(t, 0.428, 0.05) - 0.42 * hump(t, 0.575, 0.055)
+        let torn = ui.clamp01((std.f32.abs(t - 0.5) - gap) / 0.12)
+        let body = mix(3.6 * mix(torn, 1.0, p.join), 4.0, p.moving)
+        let at = ui.canvas.Pt.new(x0 + t * len, y - rise * p.lift * h * 0.30 * (1.0 - p.moving) + droop(t, p))
+        if i > 0 && std.f32.abs(t - 0.5) >= gap { c.line(was, at, stroke((body + was_w) * 0.5, ink)) }
+        was = at
+        was_w = body
+    }
+}
+
+/// El otro equipo, lleno hasta donde llega su batería.
+priv fn paint_tank(mut c: ui.canvas.Ctx, x: f32, y: f32, half_w: f32, half_h: f32, p: Pulse, k: Inks) {
+    let top = ui.canvas.Pt.new(x, y - half_h + half_w)
+    let bottom = ui.canvas.Pt.new(x, y + half_h - half_w)
+    c.line(top, bottom, stroke(half_w * 2.0, k.body))
+    let .Some(level) = p.level else { return }
+    let fill = level * (1.0 - p.fuse)
+    if fill <= 0.01 { return }
+    let crest: f32 = if fill >= 0.99 { 0.0 } else { 2.4 }
+    let surface = y + half_h - fill * half_h * 2.0
+    c.set_clip(ui.Rect.new(x - half_w - 1.0, surface + crest, half_w * 2.0 + 2.0, half_h * 2.0))
+    c.line(top, bottom, stroke(half_w * 2.0, k.liquid))
+    c.clear_clip()
+    if crest == 0.0 { return }
+    // Ancho del tanque a esa altura. Cada columna además se corta en el borde redondo, así la cresta nunca sale.
+    let straight = half_h - half_w
+    let off = std.num.max<f32>(std.num.max<f32>(y - surface - crest - straight, surface - crest - y - straight), 0.0)
+    let half = std.f32.sqrt(std.num.max<f32>(half_w * half_w - off * off, 0.0))
+    let n: u64 = 28
+    let wide = half * 2.0 / n.to_f32()
+    for i in 0..n {
+        let dx = -half + (i.to_f32() + 0.5) * wide
+        let edge = std.num.min<f32>(std.f32.abs(dx) + wide * 0.5, half_w)
+        let round = straight + std.f32.sqrt(half_w * half_w - edge * edge)
+        let wave = crest * std.f32.sin(dx / half_w * 3.6 + p.flow * TAU + p.lift * 2.0)
+        let from = std.num.max<f32>(surface + wave, y - round)
+        let to = std.num.min<f32>(surface + crest + 0.6, y + round)
+        if from >= to { continue }
+        let ink = ui.canvas.StrokeStyle { width: wide + 0.5, ink: k.liquid }
+        c.line(ui.canvas.Pt.new(x + dx, from), ui.canvas.Pt.new(x + dx, to), ink)
+    }
+}
+
+/// Avance, volumen y tiempo: lo hecho ondula, lo que falta queda quieto.
+fn paint_wave(mut c: ui.canvas.Ctx, w: f32, h: f32, part: f32, swell: f32, phase: f32, ink: ui.Color, rest: ui.Color) {
+    let y = h * 0.5
+    let x0: f32 = 3.0
+    let x1 = w - 3.0
+    let at = mix(x0, x1, ui.clamp01(part))
+    if at + 9.0 < x1 { c.line(ui.canvas.Pt.new(at + 9.0, y), ui.canvas.Pt.new(x1, y), stroke(4.0, rest)) }
+    let steps = std.num.clamp(((at - x0) / 3.0).to_u64(), 1, 200)
+    let was = ui.canvas.Pt.new(x0, y)
+    for i in 0..(steps + 1) {
+        let x = mix(x0, at, i.to_f32() / steps.to_f32())
+        // Las puntas quedan sobre la línea, así no salta al empezar ni al terminar.
+        let calm = ui.clamp01((x - x0) / 14.0) * ui.clamp01((at - x) / 14.0)
+        let here = ui.canvas.Pt.new(x, y + swell * calm * std.f32.sin(x / 34.0 * TAU - phase * TAU))
+        if i > 0 { c.line(was, here, stroke(4.0, ink)) }
+        was = here
+    }
+    c.line(ui.canvas.Pt.new(at, y - 5.0), ui.canvas.Pt.new(at, y + 5.0), stroke(4.0, ink))
+}
+
+/// Trazos en una grilla de 24.
+fn paint_icon(mut c: ui.canvas.Ctx, icon: aesy.model.Icon, x: f32, y: f32, size: f32, ink: ui.Color) {
+    let k = size / 24.0
+    let st = stroke(icon.weight() * k, ink)
+    for s in icon.strokes() {
+        match s {
+            .Line(a, b, u, w) => c.line(ui.canvas.Pt.new(x + a * k, y + b * k), ui.canvas.Pt.new(x + u * k, y + w * k), st),
+            .Arc(a, b, r, from, to) => c.arc(ui.canvas.Pt.new(x + a * k, y + b * k), r * k, from * TAU, to * TAU, st),
+        }
+    }
+}

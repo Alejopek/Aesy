@@ -1,0 +1,18 @@
+/// La ventana de Aesy. Solo habla con el daemon: cerrarla no corta nada.
+Package {
+    name: "aesy.desktop"
+    entry: "aesy.desktop.main"
+    caps: [.Net, .Env, .Fs, .Clock, .Stdio]
+    ffi: Ffi { symbols: ["inotify_*"] }
+    deps: [
+        Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "aesy.dbus", source: .Path { path: "../linux/dbus" }, caps: [] }
+        Dep { name: "aesy.drop", source: .Path { path: "../native/drop" }, caps: [], allow_ffi: true }
+        Dep { name: "aesy.model", source: .Path { path: "../model" }, caps: [] }
+        Dep { name: "aesy.theme", source: .Path { path: "../theme" }, caps: [] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

@@ -10,6 +10,13 @@ class AesyModule : Module() {
 
         Events("onEvent")
 
+        View(AesyTouchpad::class) {
+            Prop("device") { view: AesyTouchpad, value: String? -> view.setDevice(value) }
+            Prop("speed") { view: AesyTouchpad, value: Double? -> view.setSpeed(value) }
+            Prop("keyboard") { view: AesyTouchpad, value: Boolean? -> view.setKeyboard(value) }
+            Prop("modifiers") { view: AesyTouchpad, value: String? -> view.setModifiers(value) }
+        }
+
         OnCreate {
             AesyService.eventSink = { line ->
                 sendEvent("onEvent", mapOf("line" to line))

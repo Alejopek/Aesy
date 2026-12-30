@@ -1,0 +1,26 @@
+namespace aesy.core
+
+test "una ruta con espacios, acentos y porcentajes va y vuelve" {
+    for path in ["/a", "/home/ñandú/50% listo.txt", "/con\nsalto"] { assert paths_of(file_uri(path)) == [path.clone()] }
+}
+
+test "de una lista se toman solo los archivos de este equipo" {
+    let list = "# comentario\r\nfile:///uno%20dos\r\nhttps://ejemplo.org/x\r\nfile://localhost/tres\r\nfile://otro-equipo/cuatro\r\n"
+    assert paths_of(list) == ["/uno dos".clone(), "/tres"]
+    for bad in ["file:///a%0", "file:///a%zz", "file:///a%00b", "file:///%ff", "file://", ""] { assert paths_of(bad).is_empty() }
+}
+
+test "LI-1: una lista desmedida se rechaza entera" {
+    let uri = "file:///a\n"
+    assert paths_of(uri.repeat(1000)).len() == 1000
+    assert paths_of(uri.repeat(1001)).is_empty()
+    assert paths_of("${uri}file:///${"b".repeat(5000)}").is_empty()
+    assert paths_of("file:///${"c".repeat(300000)}").is_empty()
+}
+
+test "LI-1: el título de lo que suena se guarda recortado" {
+    let long = "ñ".repeat(4000)
+    let .Some(root) = parse_json(std.bytes.of_str("{\"body\":{\"player\":\"p\",\"title\":\"$long\",\"artist\":\"a\\nb\"}}"), 65536) else { assert false; return }
+    let .Some(.Player(p)) = parse_message("kdeconnect.mpris", root) else { assert false; return }
+    assert (p.title ?? "").len() == 1024 && (p.title ?? "").starts_with("ñ") && p.artist is .Some(_) && p.album is .None
+}

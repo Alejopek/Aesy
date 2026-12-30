@@ -12,19 +12,19 @@ pub struct Device {
 }
 
 /// PE-1: sin entrada remota, archivos ni portapapeles hasta que alguien los encienda.
-priv const DEFAULT_ALLOWED: u64 = 0b1101010111
+priv const DEFAULT_ALLOWED: u64 = 0b11101010111
 
 priv fn bit(f: Feature) -> u64 {
     match f {
         .Battery => 1, .Ping => 2, .Find => 4, .Text => 16, .Files => 8, .Clipboard => 32,
-        .Notifications => 64, .Input => 128, .Media => 256, .Volume => 512,
+        .Notifications => 64, .Input => 128, .Media => 256, .Volume => 512, .Theme => 1024,
     }
 }
 
 pub fn Device.allows(d: Device, f: Feature) -> bool { d.allowed & bit(f) != 0 }
 
 pub fn Device.allow(mut d: Device, f: Feature, on: bool) {
-    d.allowed = if on { d.allowed | bit(f) } else { d.allowed & (1023 - bit(f)) }
+    d.allowed = if on { d.allowed | bit(f) } else { d.allowed - (d.allowed & bit(f)) }
 }
 
 pub fn Device.features(d: Device) -> Vec<Feature> { [f for f in FEATURES if d.allows(f)] }
