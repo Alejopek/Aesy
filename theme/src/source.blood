@@ -43,7 +43,7 @@ pub fn Source.palette(s: Source, caelestia: str) -> Option<Palette> {
     }
 }
 
-fn blend(a: u32, b: u32, t: f64) -> u32 {
+pub fn blend(a: u32, b: u32, t: f64) -> u32 {
     let out: u32 = 0
     for shift in [16u32, 8, 0] {
         let mixed = ((a >> shift) & 255).to_f64() * (1.0 - t) + ((b >> shift) & 255).to_f64() * t

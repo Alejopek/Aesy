@@ -5,6 +5,7 @@ namespace aesy.desktop
 @derive(Copy)
 struct Look {
     dark: bool
+    clearest: f32
     surface: ui.Color
     low: ui.Color
     high: ui.Color
@@ -34,28 +35,44 @@ struct Dye { fill: ui.Color, ink: ui.Color, card: ui.Color }
 
 /// Una paleta con todo calculado: sacar un color por función cuesta, y la ventana se dibuja muchas veces por segundo.
 @derive(Copy, Eq)
-struct Paint { base: aesy.theme.Palette, tones: aesy.theme.Tones }
+struct Paint { base: aesy.theme.Palette, tones: aesy.theme.Tones, clearest: f32 }
 
-fn Paint.of(p: aesy.theme.Palette) -> Paint { Paint { base: p, tones: p.tones() } }
+fn Paint.of(p: aesy.theme.Palette) -> Paint { Paint { base: p, tones: p.tones(), clearest: clearest(p) } }
 
-/// Un cambio de paleta pasa por todos los tonos del medio, sin reiniciar nada.
+/// Lo menos que puede tapar el vidrio con esta paleta sin que un fondo blanco o negro se coma el texto. Con las de poco
+/// contraste entre fondo y letra es bastante más que con las otras.
+fn clearest(p: aesy.theme.Palette) -> f32 {
+    for i in 50..100 {
+        let pane = i.to_f32() / 100.0
+        if ![0x000000u32, 0xffffff].any({ behind =>
+            let back = aesy.theme.blend(behind, p.surface, pane.to_f64())
+            let sheet = aesy.theme.blend(back, p.surface_low, SHEET.to_f64())
+            [back, sheet].any { under => aesy.theme.contrast(p.on_surface, under) < 4.6 || aesy.theme.contrast(aesy.theme.blend(p.on_surface_variant, p.on_surface, FIRMER.to_f64()), under) < 4.6 }
+        }) { return pane }
+    }
+    1.0
+}
+
 /// Lo que tapa el fondo de vidrio si Caelestia no dice otra cosa, y lo que suma el panel.
-const PANE: f32 = 0.8
-priv const SHEET: f32 = 0.45
-/// Con menos, un fondo de pantalla cualquiera se come el texto.
-const CLEAREST: f32 = 0.72
+const PANE: f32 = 0.7
+priv const SHEET: f32 = 0.35
+/// En vidrio, cuánto se acerca el texto secundario al principal. Sin esto, para leerlo habría que tapar más el fondo.
+priv const FIRMER: f32 = 0.6
+/// La ventana tiene dos capas: con la opacidad de un panel de Caelestia taparía más que él.
+priv const CLEARER: f32 = 0.1
 
-/// La opacidad de la base en `shell.json`, la misma que usan los paneles de Caelestia.
+/// Sigue a la opacidad de los paneles de Caelestia, la base de `shell.json`.
 fn pane_of(shell: str) -> f32 {
     let doc = std.json.Value.parse(shell) catch { _ => return PANE }
     if doc.get_view("appearance") is .Some(a) && a.get_view("transparency") is .Some(t) && t.get_view("base") is .Some(b) && b.as_f64() is .Some(base) && base == base {
-        return std.num.clamp<f32>(base.to_f32(), CLEAREST, 0.98)
+        return std.num.clamp<f32>(base.to_f32() - CLEARER, 0.0, 1.0)
     }
     PANE
 }
 
-fn Look.glass(k: Look, pane: f32, part: f32) -> Look { Look { pane: mix(1.0, pane, ui.clamp01(part)), sheet: mix(1.0, SHEET, ui.clamp01(part)), ..k } }
+fn Look.glass(k: Look, pane: f32, part: f32) -> Look { Look { pane: mix(1.0, std.num.max<f32>(pane, k.clearest), ui.clamp01(part)), sheet: mix(1.0, SHEET, ui.clamp01(part)), soft: ui.Color.mix_srgb(k.soft, k.ink, FIRMER * ui.clamp01(part)), ..k } }
 
+/// Un cambio de paleta pasa por todos los tonos del medio, sin reiniciar nada.
 fn Look.between(from: Paint, to: Paint, t: f32, time: f32) -> Look {
     let (a, b) = (from.base, to.base)
     let none = ui.Color.clear()
@@ -66,7 +83,7 @@ fn Look.between(from: Paint, to: Paint, t: f32, time: f32) -> Look {
         tones.card[i] = blend(from.tones.card[i], to.tones.card[i], t)
     }
     Look {
-        dark: b.dark, tones, time
+        dark: b.dark, tones, time, clearest: mix(from.clearest, to.clearest, t)
         surface: blend(a.surface, b.surface, t), low: blend(a.surface_low, b.surface_low, t), high: blend(a.surface_high, b.surface_high, t)
         ink: blend(a.on_surface, b.on_surface, t), soft: blend(a.on_surface_variant, b.on_surface_variant, t), line: blend(a.outline, b.outline, t)
         primary: blend(a.primary, b.primary, t), on_primary: blend(a.on_primary, b.on_primary, t)
