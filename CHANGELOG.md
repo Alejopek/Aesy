@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased · Sin publicar
+## 0.4.0 · 2026-12-31
 
 - See the folders the other device shares, on the phone and on the PC: download files from them and leave others there. Each device
   shows only the folders chosen on it, up to eight, and only to the devices you allow. Nothing can be deleted, renamed or overwritten,

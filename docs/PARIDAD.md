@@ -24,7 +24,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Entrada remota | `mousepad.*` | 1 | Usado en el Redmi | Redmi, sin medir la demora. De la PC, con compositor de prueba. Emulado con teclado y con uno, dos y tres dedos: mover, clic, clic derecho y del medio, desplazar en los dos ejes y arrastrar |
 | Multimedia | `mpris.*` | 1 | Usado en el Redmi | Redmi, un video del navegador de la PC. De la PC, falso. Emulado en los dos sentidos |
 | Volumen de la PC | `systemvolume.*` | 1 | Usado en el Redmi | Falso y emulado |
-| Archivos del teléfono | `aesy.folder` en vez de `sftp.*` | 2 | Falta el Redmi | Con mensajes propios: no anda con KDE Connect oficial. Entre dos servicios de Aesy reales (`pruebas/carpetas.sh`); ver «Carpetas compartidas» |
+| Archivos del teléfono | `aesy.folder` en vez de `sftp.*` | 2 | Usado en el Redmi | Redmi: 331 fotos de `DCIM` (1,3 GB) a la PC, todas con el tamaño del original. Con mensajes propios: no anda con KDE Connect oficial. Entre dos servicios de Aesy reales (`pruebas/carpetas.sh`); ver «Carpetas compartidas» |
 | Presentaciones | `presenter` | 2 | Pendiente | |
 | Comandos | `runcommand.*` | 2 | Pendiente | |
 | Pantalla y cámaras del teléfono | scrcpy | 2 | Usado en el Redmi | Redmi: las dos cámaras desde la ventana, abiertas ya derechas. Girando el teléfono en la mano, con y sin bloqueo de giro, las dos se enderezaron solas y el sensor se apagó al cerrarlas. Sin cable: vinculado con el código desde la ventana, y la cámara de atrás se abrió sola por Wi-Fi |
