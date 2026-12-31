@@ -27,7 +27,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Archivos del teléfono | `sftp.*` | 2 | Pendiente | |
 | Presentaciones | `presenter` | 2 | Pendiente | |
 | Comandos | `runcommand.*` | 2 | Pendiente | |
-| Pantalla y cámaras del teléfono | scrcpy | 2 | Usado en el Redmi | Redmi: las dos cámaras desde la ventana, abiertas ya derechas. Girando el teléfono en la mano, con y sin bloqueo de giro, las dos se enderezaron solas y el sensor se apagó al cerrarlas |
+| Pantalla y cámaras del teléfono | scrcpy | 2 | Usado en el Redmi | Redmi: las dos cámaras desde la ventana, abiertas ya derechas. Girando el teléfono en la mano, con y sin bloqueo de giro, las dos se enderezaron solas y el sensor se apagó al cerrarlas. Sin cable: vinculado con el código desde la ventana, y la cámara de atrás se abrió sola por Wi-Fi |
 | SMS | `sms.*` | 2 | Pendiente | |
 | Llamadas | `telephony.*` | 2 | Pendiente | |
 | Señal | `connectivity_report` | 2 | Pendiente | |

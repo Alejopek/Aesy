@@ -42,10 +42,10 @@ fn Prefs.encode(p: Prefs) -> str {
 /// depende de cuál se esté mirando al enviar. `to`: el número de respuesta que tenía el aviso al empezar a
 /// escribir; si después cambia, puede ser de otra conversación.
 @derive(Eq, Show)
-enum Typing { None, Text { device: str }, Address, Reply { device: str, notice: str, to: str }, Seed, Unpair { device: str } }
+enum Typing { None, Text { device: str }, Address, Reply { device: str, notice: str, to: str }, Seed, Unpair { device: str }, Wireless { device: str } }
 
 fn Typing.device(t: Typing) -> Option<str> {
-    match t { .Text { device } | .Reply { device, .. } | .Unpair { device } => .Some(device.clone()), .None | .Address | .Seed => .None }
+    match t { .Text { device } | .Reply { device, .. } | .Unpair { device } | .Wireless { device } => .Some(device.clone()), .None | .Address | .Seed => .None }
 }
 
 @derive(Copy, Eq, Show)
@@ -53,7 +53,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon, Agent, Reread }
+enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Join { show: Feed, id: str }, Unmirror, Release, Browse, Icon, Agent, Reread }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -187,6 +187,9 @@ struct State {
     hypr: str = ""
     /// Es hora de mirar cómo le va a `scrcpy`.
     mirror_due: bool = false
+    radio: Radio = Radio {}
+    /// El último que se abrió.
+    shown: Option<Plugged> = .None
     pictures: Vec<Picture> = []
     /// Las que ya se pidieron, y las que llegaron y todavía no están en la placa.
     asked: Vec<str> = []
@@ -246,6 +249,8 @@ fn State.device(s: State) -> Option<aesy.model.Device> {
 /// Lo que quedó a medio escribir o confirmar se cierra si su equipo ya no es el que se mira, o si su aviso es otro.
 fn State.let_go(mut s: State) {
     if !s.picked.is_empty() && s.model.at(s.picked) is .None { s.picked = "" }
+    // Emparejarlo de nuevo no le devuelve la pantalla. El que se desemparejó estando lejos ya no figura.
+    if s.model.ready { for id in s.prefs.screens.clone() { if !s.model.devices.any({ d => d.id == id && d.paired }) { s.forbid(id) } } }
     if s.typing.device() is .Some(id) && !(s.device() is .Some(d) && d.id == id) { s.write_in(.None) }
     if s.typing.clone() is .Reply { device, notice, to } {
         let n = s.notice(device, notice)
@@ -322,7 +327,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // Otra ventana, o la persona a mano, pudo cambiar el permiso: que Ajustes diga lo que vale.
             if page is .Settings { s.wishes.push(.Reread) }
             s.page = page
-            s.typing = .None
+            s.write_in(.None)
             s.armed = ""
             s.drag = .None
             s.grabbed = .None
@@ -330,7 +335,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Pair(id) => s.orders.push(order_for("pair", id))
         .Confirm { id, code } => s.orders.push(order("confirm", { mut o => o.field_str("id", id); o.field_str("code", code) }))
-        .Reject(id) => { s.typing = .None; s.orders.push(order_for("reject", id)) }
+        .Reject(id) => { s.write_in(.None); s.forbid(id); s.orders.push(order_for("reject", id)) }
         .Allow { id, feature, on } => s.orders.push(order("allow", { mut o => o.field_str("id", id); o.field_str("feature", feature); o.field_bool("on", on) }))
         .Send { id, message } => {
             match message {
@@ -372,20 +377,19 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Hint => if s.now > s.swept + 1500000000 { s.say(s.t("Mantené apretado para descartar todas.", "Press and hold to dismiss all.")) }
         .Spill => s.spilled = !s.spilled
         .Player { id, name } => if s.model.at(id) is .Some(i) { s.model.devices[i].player = move name }
-        .Mirroring => s.mirroring = !s.mirroring
+        .Mirroring => { s.mirroring = !s.mirroring; if s.typing is .Wireless { .. } { s.write_in(.None) } }
         .Clipping => s.clipping = !s.clipping
         .Clip(no) => { s.orders.push(order("clip", { mut o => o.field_u64("no", no) })); s.say(s.t("Copiado.", "Copied.")) }
         .ClearClips => s.orders.push(order("clips_clear", { mut _o => }))
         .Screens { id, on } => {
-            s.prefs.screens.retain { x => x != id }
-            if on { s.prefs.screens.push(id) } else if s.mirror_of == id { s.wishes.push(.Unmirror) }
-            s.wishes.push(.Prefs)
+            s.forbid(id)
+            if on { s.prefs.screens.push(id); s.wishes.push(.Prefs) }
         }
         .Watch(show) => if s.device() is .Some(d) && s.prefs.screens.contains(d.id) {
-            s.wishes.push(.Unmirror)
+            s.call_off()
             s.wishes.push(.Adb { show, id: d.id })
         }
-        .Unmirror => s.wishes.push(.Unmirror)
+        .Unmirror => s.call_off()
         .Tend => s.mirror_due = true
         .News => s.news_due = true
         .Forget(host) => s.orders.push(order("connect", { mut o => o.field_str("host", host); o.field_bool("on", false) }))
@@ -399,9 +403,18 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Source(source) => { s.source = source; s.wishes.push(.Source) }
         .Toast(text) => s.say(text)
         .Hush(no) => if no == s.toast_no { s.toast = "" }
-        .Escape => if s.drag is .Some(_) { s.drag = .None } else if s.grabbed is .Some(_) { s.grabbed = .None } else if !(s.typing is .None) { s.typing = .None } else if !(s.page is .Device) { s.page = .Device } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = "" }
+        .Escape => if s.drag is .Some(_) { s.drag = .None } else if s.grabbed is .Some(_) { s.grabbed = .None } else if !(s.typing is .None) { s.write_in(.None) } else if !(s.page is .Device) { s.page = .Device } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = "" }
         .Quit => cmds.quit()
     }
+}
+
+/// Le saca el permiso de pantalla a un equipo, con lo que tenga abierto o a medio abrir.
+priv fn State.forbid(mut s: State, id: str) {
+    if !s.prefs.screens.contains(id) { return }
+    s.prefs.screens.retain { x => x != id }
+    if s.typing.clone() is .Wireless { device } && device == id { s.write_in(.None) }
+    if s.mirror_of == id { s.call_off() }
+    s.wishes.push(.Prefs)
 }
 
 priv fn State.write_in(mut s: State, what: Typing) { s.typing = what.clone(); s.draft = "" }
@@ -436,15 +449,16 @@ fn State.squeeze(mut s: State) {
 
 /// Dónde dibuja `view` cada campo de texto, para darle el foco al abrirlo.
 fn State.field_of(s: State, what: Typing) -> ui.Id {
+    let id = ui.Id.root()
+    for step in ["root", "page", "panel", "scroll", "center", "body"] { id = id.child(step) }
     let path: Vec<str> = match what {
         .Text { device } => ["d$device", "compose", "body", "form", "text"],
         .Address => ["add", "address", "form", "ip"],
-        .Reply { device, notice, .. } => ["d$device", "board", "wnotices", "lift", "notices", "body", "g${if s.notice(device, notice) is .Some(n) { n.app } else { "" }}", "n$notice", "reply", "text"],
+        .Wireless { device } => { id = card_id(board_id(device), .Mirror); ["body", "wifi", "code"] }
+        .Reply { device, notice, .. } => { id = card_id(board_id(device), .Notices); ["body", "g${if s.notice(device, notice) is .Some(n) { n.app } else { "" }}", "n$notice", "reply", "text"] }
         .Seed => ["settings", "colours", "form", "rgb"],
         .None | .Unpair { .. } => return ui.Id.none(),
     }
-    let id = ui.Id.root()
-    for step in ["root", "page", "panel", "scroll", "center", "body"] { id = id.child(step) }
     for step in path { id = id.child(step) }
     id
 }
@@ -462,6 +476,13 @@ priv fn State.submit(mut s: State) {
         // El teléfono la reconoce por su número de respuesta, no por el del aviso.
         .Reply { device, to, .. } => s.orders.push(send(device, .NoticeReply { id: to.clone(), text: text.clone() }))
         .Address => s.orders.push(order("connect", { mut o => o.field_str("host", text) }))
+        .Wireless { device } => {
+            let code = text.replace(" ", "")
+            if code.len() != 6 || [0u64, 1, 2, 3, 4, 5].any({ i => code.byte(i) < '0' || code.byte(i) > '9' }) { s.say(s.t("Son seis números.", "It is six digits.")); return }
+            // El código no va en el pedido: a los pedidos se los puede imprimir.
+            s.radio = Radio { code }
+            s.wishes.push(.Join { show: if s.mirror is .Nobody { show, .. } { show } else { .Screen }, id: device.clone() })
+        }
         .Seed => {
             let source = aesy.theme.Source.parse("{\"source\":\"seed\",\"rgb\":\"${text.replace("#", "").lower()}\",\"dark\":${s.seed_dark}}") ?? {
                 s.say(s.t("Escribí un color como #9ccfd5.", "Type a colour like #9ccfd5."))

@@ -148,7 +148,9 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 
 ### Pantalla del teléfono
 
-- **SC-1.** Empieza apagada por equipo, y encenderla obliga a leer qué expone la depuración. `adb` y `scrcpy` se lanzan
+- **SC-1.** Empieza apagada por equipo, y encenderla obliga a leer qué expone la depuración. Desemparejarlo la apaga, y se
+  vuelve a mirar justo antes de abrir. **Límite:** si se lo desempareja y se lo vuelve a emparejar con la ventana cerrada, la
+  ventana no se entera y el permiso sigue como estaba. `adb` y `scrcpy` se lanzan
   con una lista de argumentos, sin shell. El número de serie lo da `adb` y se valida antes de usarlo; el nombre del
   equipo solo llega al título de la ventana, limpio. Nada que mande un teléfono puede abrirla.
 - **SC-2.** Se lanza con `--no-clipboard-autosync`: si no, scrcpy pasaría el portapapeles aunque en Aesy esté apagado.
@@ -157,6 +159,14 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
   es, nada más, y solo a quien tiene el permiso de batería. Hay que pedírselo cada minuto: si la PC desaparece, el sensor se
   apaga. También se apaga si la cámara no abrió, si se cancela, si la imagen es de otro teléfono o donde no se la puede ir
   girando. Un teléfono que no dice cuál es no gira nada.
+- **SC-4.** Sin cable se usa la depuración inalámbrica de Android 11, que va cifrada con TLS y pide vincular la PC una vez. Aesy
+  nunca corre `adb tcpip`, que deja un puerto abierto sin cifrar. Enciende la depuración la persona, en el teléfono; la ventana
+  avisa que abre un puerto en la red. El código son seis números y va a `adb` por su entrada, no como argumento: los argumentos
+  los puede leer otro usuario de la PC. No se escribe en ningún lado y se borra al usarlo, al fallar o al salir. La dirección la dan
+  los anuncios de la red; si en una misma respuesta hay más de un teléfono esperando un código, no se elige ninguno. Después se
+  abre el que `adb` dice que se vinculó, aunque haya otro enchufado. **Límites:** en una red hostil alguien puede anunciarse como si
+  fuera el teléfono. Puede impedir que se vinculen, y tiene un intento de adivinar el código por cada vez que se envía (`adb` usa
+  SPAKE2). Y si la persona ya conectó un teléfono con `adb tcpip` por su cuenta, la ventana lo usa: no puede distinguirlo.
 
 ### Tailscale
 
@@ -231,5 +241,5 @@ lo que el agente lee se va a su proveedor.
 ## Qué expone scrcpy
 
 La depuración USB le da a la PC autorizada control casi total del teléfono: instalar apps, leer datos
-compartidos y ver la pantalla. La inalámbrica suma un puerto en la red. Aesy no la activa, explica esto
-antes de usarla y recuerda apagarla.
+compartidos y ver la pantalla. La inalámbrica suma un puerto en la red. Aesy no activa ninguna de las dos, explica esto
+antes de usarlas y recuerda apagarlas.

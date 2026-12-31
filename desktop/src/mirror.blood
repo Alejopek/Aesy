@@ -12,14 +12,20 @@ enum Feed { Screen, Back, Front }
 struct Plugged { serial: str, model: str, state: str }
 
 @derive(Eq, Show)
-enum Mirror { Idle, Looking(Feed), Choose { show: Feed, phones: Vec<Plugged> }, On { show: Feed, model: str }, Trouble(str) }
+enum Mirror { Idle, Looking(Feed), Choose { show: Feed, phones: Vec<Plugged> }, On { show: Feed, model: str }, Trouble(str), Joining(Feed), Nobody { show: Feed, why: str } }
+
+/// Lo que se espera de `adb`, que por Wi-Fi tarda en ver al teléfono: hasta cuándo se le insiste y cuándo es la próxima.
+/// `code`: el que falta darle para vincular. Se borra al usarlo. `paired`: el nombre del que se acaba de vincular, que es el
+/// único que se puede abrir solo después.
+@derive(Eq)
+struct Radio { code: str = "", paired: str = "", until: u64 = 0, again: u64 = 0 }
 
 /// Cómo está parado el teléfono que muestra su cámara y cuánto se giró ya la imagen, en grados como los del reloj.
 /// `next`: hasta dónde la lleva el giro que está en camino. `model`: el del teléfono que contesta, vacío si todavía no lo hizo.
 @derive(Eq)
 struct Tilt { phone: u32 = 0, model: str = "", shown: u32 = 0, next: u32 = 0, began: u64 = 0, asked: u64 = 0, tries: u64 = 0, old: bool = false }
 
-priv const MAX_PLUGGED: u64 = 8
+priv const MAX_PLUGGED: u64 = 32
 /// Unos 18 segundos: lo que puede tardar en aparecer la ventana de scrcpy, con margen.
 priv const MAX_TRIES: u64 = 150
 priv const MAX_SAID: u64 = 65536
@@ -27,11 +33,19 @@ priv const MAX_SAID: u64 = 65536
 priv const TILT_WAIT: u64 = 700000000
 /// La primera vez, `adb` tarda unos segundos en arrancar su servicio.
 priv const ADB_WAIT: u64 = 15000000000
+/// Lo que puede tardar en aparecer un teléfono que se anuncia por Wi-Fi, y cada cuánto se vuelve a preguntar.
+priv const WIFI_WAIT: u64 = 8000000000
+priv const WIFI_AGAIN: u64 = 500000000
+priv const WIFI_NAME: str = "._adb-tls-connect._tcp"
 priv const UNLOCK: str = "--no-window-aspect-ratio-lock"
 
 /// SC-1: va como argumento de un programa. Con esto no puede ser otra opción ni otra cosa.
-fn valid_serial(s: str) -> bool {
-    if s.is_empty() || s.len() > 128 || s.byte(0) == '-' { return false }
+fn valid_serial(serial: str) -> bool {
+    if serial.len() > 128 { return false }
+    let s = serial.clone()
+    // Si el nombre ya estaba tomado en la red, el teléfono se anuncia como `adb-… (2)._adb-tls-connect._tcp`.
+    for n in 2..10 { s = s.replace(" ($n)$WIFI_NAME", WIFI_NAME) }
+    if s.is_empty() || s.byte(0) == '-' { return false }
     for i in 0..s.len() {
         let c = s.byte(i)
         if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '_' || c == '-') { return false }
@@ -49,17 +63,50 @@ priv fn adb_model(raw: str) -> str {
     aesy.core.clean_line(out, 32)
 }
 
+/// Si `far` es, por Wi-Fi, el teléfono que se anuncia como `name`: entero, sin contar el número que agrega la red.
+fn announces(far: Plugged, name: str) -> bool {
+    let base = "$name$WIFI_NAME"
+    far.serial == base || valid_serial(far.serial) && far.serial.starts_with("$name (") && far.serial.len() == base.len() + 4
+}
+
+/// Si `far` es, por Wi-Fi, el mismo que `near` por cable: se anuncia como `adb-SERIE-seis letras`.
+fn same_phone(near: Plugged, far: Plugged) -> bool {
+    let start = "adb-${near.serial}-"
+    if !far.serial.starts_with(start) || far.serial.len() < start.len() + 6 { return false }
+    let name = far.serial[..start.len() + 6].clone()
+    !name[start.len()..].contains("-") && announces(far, name)
+}
+
+/// Lo que se escribe en el botón para elegirlo: con dos del mismo modelo hace falta algo más.
+fn label_of(p: Plugged, all: Vec<Plugged>) -> str {
+    if all.any({ q => q.model == p.model && q.serial != p.serial }) { "${p.model} · ${p.serial.replace(WIFI_NAME, "")}" } else { p.model.clone() }
+}
+
 /// La salida de `adb devices -l`.
 fn plugged(text: str) -> Vec<Plugged> {
     let out: Vec<Plugged> = []
-    for line in std.text.split(text, "\n") {
-        let words = [w.clone() for w in std.text.split(line.replace("\t", " "), " ") if !w.is_empty()]
-        if out.len() == MAX_PLUGGED || words.len() < 2 || !valid_serial(words[0]) { continue }
+    for raw in std.text.split(text, "\n") {
+        let line = raw.replace("\t", " ")
+        let cut = if (try line.find(WIFI_NAME)) is .Ok(at) { at + WIFI_NAME.len() } else { line.find(" ") ?? continue }
+        let serial = line[..cut].clone()
+        let words = [w.clone() for w in std.text.split(line[cut..].clone(), " ") if !w.is_empty()]
+        if out.len() == MAX_PLUGGED || words.is_empty() || !valid_serial(serial) { continue }
         // `List of devices attached` y los avisos del servidor también tienen palabras.
-        if !(words[1] == "device" || words[1] == "unauthorized" || words[1] == "offline" || words[1] == "no") { continue }
-        let model = words[0].clone()
+        if !(words[0] == "device" || words[0] == "unauthorized" || words[0] == "offline" || words[0] == "no") { continue }
+        let model = serial.clone()
         for w in words { if w.starts_with("model:") { model = adb_model(w[6..].clone()) } }
-        out.push(Plugged { serial: words[0].clone(), model, state: words[1].clone() })
+        out.push(Plugged { serial, model, state: words[0].clone() })
+    }
+    out
+}
+
+/// Las direcciones que esperan un código, en la salida de `adb mdns services`: nombre, servicio e `ip:puerto`.
+fn waiting(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.split(text, "\n") {
+        let parts = std.text.split(line.replace("\r", ""), "\t")
+        if parts.len() != 3 || !parts[1].starts_with("_adb-tls-pairing._tcp") || !parts[2].contains(":") || !valid_serial(parts[2]) { continue }
+        if out.len() < MAX_PLUGGED && !out.contains(parts[2]) { out.push(parts[2].clone()) }
     }
     out
 }
@@ -89,14 +136,33 @@ fn complaint(said: str) -> str {
     ""
 }
 
+/// A quién se vinculó, si salió bien: `Successfully paired to 192.168.1.9:41999 [guid=adb-…]`.
+fn guid_of(said: str) -> Option<str> {
+    let at = said.find("Successfully paired to ") ?? return .None
+    let from = at + (said[at..].clone().find("[guid=") ?? return .None) + 6
+    let name = said[from..from + (said[from..].clone().find("]") ?? return .None)].clone()
+    if valid_serial(name) { .Some(name) } else { .None }
+}
+
+/// Qué dijo `adb` antes de rendirse.
+priv fn last_line(said: str) -> str {
+    let last = ""
+    for line in std.text.split(said, "\n") { if !line.trim().is_empty() { last = line.clone() } }
+    aesy.core.clean_line(last, 160)
+}
+
 /// Contestó `adb`: con uno solo se abre, con varios se elige, y si no hay se dice qué falta.
 fn State.found(mut s: State, show: Feed, phones: Vec<Plugged>) {
-    let ready = [p.clone() for p in phones if p.state == "device"]
+    // Por cable y por Wi-Fi a la vez es uno solo: se usa el cable.
+    let ready = [p.clone() for p in phones if p.state == "device" && !phones.any({ q => q.state == "device" && same_phone(q, p) })]
     if ready.len() == 1 { s.wishes.push(.Mirror { show, phone: ready[0].clone() }); return }
     if ready.len() > 1 { s.mirror = .Choose { show, phones: ready }; return }
-    s.fail(if phones.is_empty() { s.t("La PC no ve ningún teléfono. Conectalo con el cable y encendé la depuración USB en Opciones de desarrollador.", "The PC sees no phone. Plug it in and turn on USB debugging in Developer options.") }
-        else if phones.any({ p => p.state == "unauthorized" }) { s.t("Falta aceptar en el teléfono el permiso de depuración para esta PC.", "Accept the debugging permission for this PC on the phone.") }
-        else { s.t("El teléfono está conectado pero no contesta. Desenchufalo y volvé a enchufarlo.", "The phone is plugged in but does not answer. Unplug it and plug it back in.") })
+    if phones.is_empty() {
+        s.nobody(show, s.t("La PC no ve ningún teléfono. Con cable: encendé la depuración USB en Opciones de desarrollador. Sin cable: encendé ahí la depuración inalámbrica y, la primera vez, vinculalo.", "The PC sees no phone. With a cable: turn on USB debugging in Developer options. Without one: turn on wireless debugging there and, the first time, pair it."))
+        return
+    }
+    s.nobody(show, if phones.any({ p => p.state == "unauthorized" }) { s.t("Falta aceptar en el teléfono el permiso de depuración para esta PC.", "Accept the debugging permission for this PC on the phone.") }
+        else { s.t("El teléfono está conectado pero no contesta. Desenchufalo y volvé a enchufarlo, o apagá y encendé la depuración inalámbrica.", "The phone is connected but does not answer. Unplug it and plug it back in, or turn wireless debugging off and on.") })
 }
 
 fn show_name(s: State, show: Feed) -> str {
@@ -122,7 +188,15 @@ fn State.miss(mut s: State) {
 
 priv fn State.fail(mut s: State, why: str) {
     if s.following() { s.ask_tilt(false) }
+    s.radio = Radio {}
     s.mirror = .Trouble(why.clone())
+}
+
+/// Lo mismo, cuando se arregla vinculando el teléfono.
+priv fn State.nobody(mut s: State, show: Feed, why: str) {
+    if s.following() { s.ask_tilt(false) }
+    s.radio = Radio {}
+    s.mirror = .Nobody { show, why: why.clone() }
 }
 
 /// Le pide al teléfono que cuente cómo está parado. Hay que renovarlo: si esto se cierra de golpe, él deja solo.
@@ -152,20 +226,39 @@ fn State.crooked(s: State) -> bool {
 }
 
 /// Cada cuánto se mira cómo le va a lo que corre afuera. Sin el foco también: nadie más le vacía el tubo.
-fn State.tend_ms(s: State) -> i64 { if s.mirror is .Looking(_) || s.crooked() { 120 } else if s.focused { 1000 } else { 5000 } }
+fn State.tend_ms(s: State) -> i64 { if s.mirror is .Looking(_) | .Joining(_) || s.crooked() { 120 } else if s.focused { 1000 } else { 5000 } }
+
+/// Lo que se cancela deja de valer en el acto. El programa se cierra después, y lo que conteste mientras tanto no cuenta.
+fn State.call_off(mut s: State) {
+    if s.following() { s.ask_tilt(false) }
+    s.radio = Radio {}
+    s.mirror = .Idle
+    s.wishes.push(.Unmirror)
+}
 
 fn State.close_mirror(mut s: State, mut helper: Vec<Helper>) needs { std.sys.Process } {
     if s.following() { s.ask_tilt(false) }
     drop_helper(mut helper)
+    s.radio = Radio {}
     s.mirror = .Idle
 }
 
-fn draw_mirror(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
+priv fn feeds(s: State, now: Mirror, k: Look, mut v: ui.View<Msg>) {
+    let dye = k.dye(.Screen)
+    let busy = now is .Looking(_)
+    for show in [Feed.Screen, .Back, .Front] {
+        let icon: aesy.model.Icon = if show is .Screen { .Cast } else { .Camera }
+        let mine = now is .Looking(opening) && opening == show
+        pill(mut v, "s${show_name(s, show)}", .Some(icon), if mine { s.t("Abriendo…", "Opening…") } else { show_name(s, show) }, if show is .Screen && !busy || mine { k.skin(dye.fill, dye.ink) } else { k.inside(dye) }, .Watch(show))
+    }
+}
+
+fn draw_mirror(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
     let dye = k.dye(.Screen)
     let allowed = s.prefs.screens.contains(d.id)
     pool(mut v, s, "mirror", .Cast, s.t("Pantalla del teléfono", "Phone screen"), .Screen, k, 16.0, { v => if allowed { toggle(mut v, "allow", s.t("Pantalla del teléfono", "Phone screen"), true, k, .Screens { id: d.id.clone(), on: false }) } }) { v =>
         if !allowed {
-            write(mut v, "why", s.t("Ves y manejás el teléfono desde acá, y también sus cámaras. Lo hace scrcpy, por la depuración USB de Android. Mientras la depuración está encendida, una PC autorizada puede leer los datos del teléfono, instalar apps y manejarlo. Encendela solo para esto y apagala después: Aesy no la toca.", "See and control the phone from here, and use its cameras. scrcpy does it, over Android's USB debugging. While debugging is on, an authorised PC can read the phone's data, install apps and control it. Turn it on only for this and turn it off afterwards: Aesy never touches it."), 13.0, PLAIN, k.ink)
+            write(mut v, "why", s.t("Ves y manejás el teléfono desde acá, y también sus cámaras. Lo hace scrcpy, por la depuración de Android, con cable o por Wi-Fi. Mientras está encendida, una PC autorizada puede leer los datos del teléfono, instalar apps y manejarlo; la inalámbrica, además, abre un puerto en la red. Encendela solo para esto y apagala después: Aesy no la toca.", "See and control the phone from here, and use its cameras. scrcpy does it, over Android's debugging, by cable or Wi-Fi. While it is on, an authorised PC can read the phone's data, install apps and control it; the wireless one also opens a port on the network. Turn it on only for this and turn it off afterwards: Aesy never touches it."), 13.0, PLAIN, k.ink)
             v.row("go", ui.Box { gap: 10.0 }) { v => pill(mut v, "on", .Some(.Check), s.t("Entiendo, encender", "I understand, turn on"), k.skin(dye.fill, dye.ink), .Screens { id: d.id.clone(), on: true }) }
             return
         }
@@ -181,21 +274,34 @@ fn draw_mirror(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
                 if show != .Screen && !s.following() { write(mut v, "turn", s.t("Si la ves girada: Alt y las flechas, en esa ventana.", "If it looks rotated: Alt and the arrow keys, in that window."), 13.0, PLAIN, k.ink) }
             }
             .Choose { show, phones } => {
-                write(mut v, "which", s.t("Hay más de un teléfono enchufado. ¿Cuál?", "More than one phone is plugged in. Which one?"), 13.5, PLAIN, k.ink)
-                for p in phones { v.row("p${p.serial}", ui.Box {}) { v => pill(mut v, "b", .Some(.Phone), p.model, k.inside(dye), .Wish(.Mirror { show, phone: p.clone() })) } }
+                write(mut v, "which", s.t("Hay más de un teléfono. ¿Cuál?", "There is more than one phone. Which one?"), 13.5, PLAIN, k.ink)
+                for p in phones { v.row("p${p.serial}", ui.Box {}) { v => pill(mut v, "b", .Some(.Phone), label_of(p, phones), k.inside(dye), .Wish(.Mirror { show, phone: p.clone() })) } }
+                v.row("no", ui.Box {}) { v => pill(mut v, "b", .Some(.Close), s.t("Cancelar", "Cancel"), k.quiet(), .Unmirror) }
+            }
+            .Joining(_) | .Looking(_) if s.radio.until != 0 => v.row("joining", ui.Box { gap: 12.0, align: .Center }) { v =>
+                write(mut v, "t", if now is .Joining(_) { s.t("Vinculando…", "Pairing…") } else { s.t("Esperando al teléfono…", "Waiting for the phone…") }, 13.5, MEDIUM, k.ink)
+                v.describe_live_polite()
+                v.space()
+                pill(mut v, "stop", .Some(.Close), s.t("Cancelar", "Cancel"), k.inside(dye), .Unmirror)
             }
             _ => {
-                let busy = now is .Looking(_)
-                v.row("shows", ui.Box { gap: 8.0 }) { v =>
-                    for show in [Feed.Screen, .Back, .Front] {
-                        let icon: aesy.model.Icon = if show is .Screen { .Cast } else { .Camera }
-                        let mine = now is .Looking(opening) && opening == show
-                        pill(mut v, "s${show_name(s, show)}", .Some(icon), if mine { s.t("Abriendo…", "Opening…") } else { show_name(s, show) }, if show is .Screen && !busy || mine { k.skin(dye.fill, dye.ink) } else { k.inside(dye) }, .Watch(show))
+                if s.typing is .Wireless { .. } {
+                    write(mut v, "how", s.t("En el teléfono, en Opciones de desarrollador → Depuración inalámbrica, tocá «Vincular dispositivo con código» y dejá esa pantalla abierta. Los dos tienen que estar en la misma Wi-Fi. Abre un puerto en esa red: usala solo donde confíes y apagala después.", "On the phone, in Developer options → Wireless debugging, tap “Pair device with pairing code” and leave that screen open. Both have to be on the same Wi-Fi. It opens a port on that network: use it only where you trust it and turn it off afterwards."), 13.0, PLAIN, k.ink)
+                    v.row("wifi", ui.Box { gap: 10.0, align: .Center }) { v =>
+                        input(mut v, "code", s.t("Los 6 números", "The 6 digits"), s.draft, k, .Submit)
+                        pill(mut v, "ok", .None, s.t("Vincular", "Pair"), k.skin(dye.fill, dye.ink), .Submit)
+                        round(mut v, "no", .Close, s.t("Cancelar", "Cancel"), 34.0, k.bare(), .Type(.None))
                     }
+                    return
                 }
-                if now is .Trouble(why) {
+                // En una columna angosta no entran las tres en un renglón.
+                if w < 540.0 { v.col("stack", ui.Box { gap: 8.0 }) { v => feeds(s, now, k, mut v) } } else { v.row("shows", ui.Box { gap: 8.0 }) { v => feeds(s, now, k, mut v) } }
+                if now is .Trouble(why) | .Nobody { why, .. } {
                     write(mut v, "trouble", why, 13.0, PLAIN, k.ink)
                     v.describe_live_polite()
+                }
+                if now is .Nobody { .. } {
+                    v.row("join", ui.Box {}) { v => pill(mut v, "b", .Some(.Link), s.t("Vincular por Wi-Fi", "Pair over Wi-Fi"), k.inside(dye), .Type(.Wireless { device: d.id.clone() })) }
                 }
             }
         }
@@ -207,11 +313,11 @@ fn draw_mirror(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
 /// Lo que corre afuera: primero `adb`, para saber qué hay enchufado, y después `scrcpy`.
 linear struct Helper { child: std.sys.IoChild, said: std.bytes.Bytes }
 
-fn start(program: str, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+fn start(program: str, args: Vec<str>, stdin: std.sys.StdinMode = .Null) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     // En una sesión propia: cerrar la ventana de Aesy no cierra la del teléfono.
-    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true })?
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true })?
 }
 
 /// Hay que leerle siempre: con el tubo lleno se quedaría trabado.
@@ -231,7 +337,9 @@ fn Helper.leave(move h: Helper) needs { std.sys.Process } {
     match move child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; child.abort() } }
 }
 
-fn State.look_for(mut s: State, mut helper: Vec<Helper>, show: Feed, id: str) needs { std.sys.Process, std.sys.Clock } {
+/// `paired`: el que se acaba de vincular, que tarda en aparecer. Se lo espera a él.
+fn State.look_for(mut s: State, mut helper: Vec<Helper>, show: Feed, id: str, paired: str = "") needs { std.sys.Process, std.sys.Clock } {
+    if !s.prefs.screens.contains(id) { return }
     drop_helper(mut helper)
     s.mirror = .Looking(show)
     s.mirror_of = id.clone()
@@ -240,18 +348,51 @@ fn State.look_for(mut s: State, mut helper: Vec<Helper>, show: Feed, id: str) ne
     s.tilt = Tilt { began: s.now }
     // Desde ya: así scrcpy se abre derecha.
     if show != .Screen { s.ask_tilt(true) }
-    match move (try start("adb", ["devices", "-l"])) {
-        .Ok(child) => helper.push_linear(Helper { child: move child, said: std.bytes.Bytes.new() }),
+    s.radio = Radio { paired: paired.clone(), until: if paired.is_empty() { 0 } else { s.now + WIFI_WAIT } }
+    s.ask_adb(mut helper, ["devices", "-l"])
+}
+
+/// Vincula un teléfono sin cable: primero dónde espera el código, después el código.
+fn State.join(mut s: State, mut helper: Vec<Helper>, show: Feed, id: str) needs { std.sys.Process, std.sys.Clock } {
+    drop_helper(mut helper)
+    // Se canceló antes de empezar.
+    if s.radio.code.is_empty() || !s.prefs.screens.contains(id) { return }
+    s.mirror = .Joining(show)
+    s.mirror_of = id.clone()
+    s.now = std.sys.Clock.now()
+    s.tilt = Tilt { began: s.now }
+    s.radio.until = s.now + WIFI_WAIT
+    s.ask_adb(mut helper, ["mdns", "services"])
+}
+
+priv fn State.ask_adb(mut s: State, mut helper: Vec<Helper>, args: Vec<str>, tell: str = "") needs { std.sys.Process } {
+    match move (try start("adb", args, if tell.is_empty() { .Null } else { .Pipe })) {
+        .Ok(opened) => {
+            let child = move opened
+            if !tell.is_empty() {
+                // Si se cerró antes de leerlo, lo dice su salida.
+                let _ = try child.write_all(std.bytes.of_str("$tell\n"))
+                child.close_stdin()
+            }
+            helper.push_linear(Helper { child: move child, said: std.bytes.Bytes.new() })
+        }
         .Err(_) => s.fail(s.t("Falta adb. En Arch viene en el paquete android-tools.", "adb is missing. On Arch it comes in the android-tools package.")),
     }
 }
 
+/// SC-1: se mira otra vez justo antes de abrir.
+fn State.awaits(s: State, show: Feed) -> bool {
+    s.prefs.screens.contains(s.mirror_of) && (if s.mirror is .Looking(want) | .Choose { show: want, .. } { want == show } else { false })
+}
+
 fn State.open_mirror(mut s: State, mut helper: Vec<Helper>, show: Feed, phone: Plugged) needs { std.sys.Process } {
-    drop_helper(mut helper)
-    if !valid_serial(phone.serial) { s.mirror = .Idle; return }
+    // Con algo corriendo ya se está atendiendo otro pedido.
+    if !helper.is_empty_linear() || !s.awaits(show) { return }
+    if !valid_serial(phone.serial) { s.close_mirror(mut helper); return }
     let turn = upright(show, if s.tilt.model == phone.model { s.tilt.phone } else { 0 })
     s.tilt.shown = turn
     s.tilt.tries = 0
+    s.shown = .Some(phone.clone())
     let args = mirror_args(show, phone.serial, phone.model, turn)
     // Desde la 4.0 traba la proporción de su ventana: en un escritorio de mosaicos queda a un costado, con el resto hueco.
     if !s.old_scrcpy { args.push(UNLOCK.clone()) }
@@ -268,14 +409,19 @@ fn drop_helper(mut helper: Vec<Helper>) needs { std.sys.Process } {
 }
 
 /// Mira cómo le va al que está corriendo. Nunca espera. `true` si terminó.
-fn State.tend(mut s: State, mut helper: Vec<Helper>) -> bool needs { std.sys.Process } {
-    if helper.is_empty_linear() { return false }
+fn State.tend(mut s: State, mut helper: Vec<Helper>) -> bool needs { std.sys.Process, std.sys.Clock } {
+    if helper.is_empty_linear() {
+        if s.radio.again == 0 || s.now < s.radio.again { return false }
+        s.radio.again = 0
+        s.ask_adb(mut helper, if s.mirror is .Joining(_) { ["mdns", "services"] } else { ["devices", "-l"] })
+        return s.mirror is .Trouble(_)
+    }
     helper[0].listen()
-    if s.mirror is .Looking(_) {
-        if s.tilt.asked != 0 && s.tilt.model.is_empty() && s.now < s.tilt.began + TILT_WAIT { return false }
+    if s.mirror is .Looking(_) | .Joining(_) {
+        if s.mirror is .Looking(_) && s.tilt.asked != 0 && s.tilt.model.is_empty() && s.now < s.tilt.began + TILT_WAIT { return false }
         if s.now > s.tilt.began + ADB_WAIT {
             drop_helper(mut helper)
-            s.fail(s.t("adb no contesta. Desenchufá el teléfono, volvé a enchufarlo y probá de nuevo.", "adb does not answer. Unplug the phone, plug it back in and try again."))
+            s.fail(s.t("adb no contesta. Desconectá el teléfono, volvé a conectarlo y probá de nuevo.", "adb does not answer. Disconnect the phone, connect it again and try once more."))
             return true
         }
     }
@@ -283,12 +429,51 @@ fn State.tend(mut s: State, mut helper: Vec<Helper>) -> bool needs { std.sys.Pro
         if s.following() && !s.tilt.model.is_empty() && s.now > s.tilt.asked + aesy.core.TURN_AGAIN_MS * 1000000 { s.ask_tilt(true) }
         return false
     }
+    // Lo que escribió entre la última lectura y terminar.
+    helper[0].listen()
     let said = std.text.from_utf8_lossy(helper[0].said)
     drop_helper(mut helper)
+    let failed = !(exit is .Code { code } && code == 0)
+    if failed && (s.mirror is .Looking(_) || s.mirror is .Joining(_) && !s.radio.code.is_empty()) {
+        s.fail(s.t("adb falló: ${last_line(said)}", "adb failed: ${last_line(said)}"))
+        return true
+    }
     match s.mirror.clone() {
-        .Looking(show) => s.found(show, plugged(said)),
+        .Looking(show) => {
+            let phones = plugged(said)
+            if !s.radio.paired.is_empty() {
+                let name = s.radio.paired.clone()
+                // Con otro a mano no alcanza: se pidió vincular este.
+                for p in phones { if p.state == "device" && announces(p, name) { s.wishes.push(.Mirror { show, phone: p.clone() }); return true } }
+                if s.now < s.radio.until { s.radio.again = s.now + WIFI_AGAIN; return false }
+                s.nobody(show, s.t("Quedó vinculado, pero todavía no aparece. Fijate que la depuración inalámbrica siga encendida y probá de nuevo.", "It is paired, but it has not shown up yet. Check that wireless debugging is still on and try again."))
+                return true
+            }
+            // Recién arrancado, `adb` todavía no escuchó a los que se anuncian por Wi-Fi.
+            if s.radio.until == 0 && said.contains("daemon started") { s.radio.until = s.now + WIFI_WAIT / 2 }
+            if !phones.any({ p => p.state == "device" }) && s.now < s.radio.until { s.radio.again = s.now + WIFI_AGAIN; return false }
+            s.found(show, phones)
+        }
+        .Joining(show) => {
+            if s.radio.code.is_empty() {
+                if !failed && guid_of(said) is .Some(name) { let id = s.mirror_of.clone(); s.look_for(mut helper, show, id, name) }
+                else { s.nobody(show, s.t("No se pudo vincular. Revisá el código: cada vez que abrís esa pantalla da uno nuevo.", "Pairing failed. Check the code: that screen gives a new one every time you open it.")) }
+                return true
+            }
+            let phones = waiting(said)
+            if phones.is_empty() && s.now < s.radio.until { s.radio.again = s.now + WIFI_AGAIN; return false }
+            let code = std.mem.take(mut s.radio.code)
+            if phones.len() == 1 { s.ask_adb(mut helper, ["pair", phones[0].clone()], code) }
+            else if phones.is_empty() { s.nobody(show, s.t("Ningún teléfono espera un código. La pantalla de «Vincular dispositivo con código» tiene que quedar abierta, y los dos en la misma Wi-Fi.", "No phone is waiting for a code. The “Pair device with pairing code” screen has to stay open, and both on the same Wi-Fi.")) }
+            else { s.nobody(show, s.t("Hay más de un teléfono esperando un código en esta red. Dejá uno solo.", "More than one phone is waiting for a code on this network. Leave only one.")) }
+        }
         .On { show, .. } => {
-            if !s.old_scrcpy && said.contains(UNLOCK) { s.old_scrcpy = true; s.wishes.push(.Adb { show, id: s.mirror_of.clone() }); return true }
+            if !s.old_scrcpy && said.contains(UNLOCK) {
+                // El mismo teléfono: preguntar de nuevo podría traer otro.
+                s.old_scrcpy = true
+                if s.shown.clone() is .Some(phone) { s.mirror = .Looking(show); s.wishes.push(.Mirror { show, phone }) }
+                return true
+            }
             if s.following() { s.ask_tilt(false) }
             s.mirror = if exit is .Code { code } && code == 0 { .Idle } else { .Trouble(s.t("scrcpy se cerró: ${complaint(said)}", "scrcpy closed: ${complaint(said)}")) }
         }

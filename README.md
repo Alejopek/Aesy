@@ -35,7 +35,7 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 | **Clipboard and text** | Copy on one side, paste on the other, and see the last things you copied on the PC from either one. Links open in the browser. |
 | **Touchpad and keyboard** | The phone moves the pointer, with two and three finger gestures, and types in any language. |
 | **Music and volume** | Control what is playing, in both directions, with its cover. |
-| **Screen and cameras** | See the phone's screen and, from Android 12, its cameras on the PC. On Hyprland the picture turns with the phone. It uses [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 or later, which needs USB debugging. |
+| **Screen and cameras** | See the phone's screen and, from Android 12, its cameras on the PC. On Hyprland the picture turns with the phone. It uses [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 or later over Android's debugging: by cable, or over Wi-Fi from Android 11, paired once with a code. |
 | **Find my phone** | It rings even when silenced, and either side can stop it. |
 | **Away from home** | If both devices use the same [Tailscale](https://tailscale.com) account, they find each other. |
 | **AI agents** | `aesy mcp` lets an assistant ask about your phone, read-only. [How to turn it on](#ai-agents). |

@@ -35,7 +35,7 @@ Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Li
 | **Portapapeles y texto** | Copiás de un lado y pegás del otro, y desde los dos ves lo último que copiaste en la PC. Los enlaces se abren en el navegador. |
 | **Touchpad y teclado** | El teléfono mueve el puntero, con gestos de dos y tres dedos, y escribe en cualquier idioma. |
 | **Música y volumen** | Manejás lo que suena, en los dos sentidos y con su carátula. |
-| **Pantalla y cámaras** | Ves la pantalla del teléfono en la PC y, desde Android 12, también sus cámaras. En Hyprland la imagen gira con el teléfono. Usa [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 o más nuevo, que necesita la depuración USB. |
+| **Pantalla y cámaras** | Ves la pantalla del teléfono en la PC y, desde Android 12, también sus cámaras. En Hyprland la imagen gira con el teléfono. Usa [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 o más nuevo, con la depuración de Android: por cable, o por Wi-Fi desde Android 11, que se vincula una vez con un código. |
 | **Encontrar el teléfono** | Suena aunque esté en silencio, y cualquiera de los dos lados lo calla. |
 | **Fuera de casa** | Si los dos equipos usan la misma cuenta de [Tailscale](https://tailscale.com), se encuentran solos. |
 | **Agentes de IA** | `aesy mcp` deja que un asistente pregunte por el teléfono, solo para leer. [Cómo se enciende](#agentes-de-ia). |

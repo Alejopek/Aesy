@@ -365,9 +365,9 @@ test "SC-1: la pantalla del teléfono empieza apagada y solo abre lo que adb ve"
     s.found(.Screen, plugged("${listed}192.168.1.9:5555  device model:Otro\n"))
     assert s.wishes.is_empty() && s.mirror is .Choose { phones, .. } && phones.len() == 2
     s.found(.Screen, plugged("List of devices attached\n\n"))
-    assert s.mirror is .Trouble(_)
+    assert s.mirror is .Nobody { show: .Screen, .. }
     s.found(.Screen, plugged("a1b2c3d4\tunauthorized usb:1-2\n"))
-    assert s.mirror is .Trouble(why) && why.contains("Accept")
+    assert s.mirror is .Nobody { why, .. } && why.contains("Accept")
     // Lo que se le pasa a otro programa no puede ser una opción.
     for bad in ["", "-e", "a b", "a;b", "a/b", "ñ"] { assert !valid_serial(bad) }
     assert plugged("--help device\n").is_empty()
@@ -381,7 +381,111 @@ test "SC-1: la pantalla del teléfono empieza apagada y solo abre lo que adb ve"
     s.mirror_of = A
     press(mut s, .Screens { id: A, on: false })
     assert s.wishes.contains(.Unmirror) && s.prefs.screens.is_empty()
+    // Y lo que ya estaba por abrirse no se abre: ni sin permiso, ni cancelado, ni si se pidió otra cosa.
+    s.mirror = .Looking(.Back)
+    assert !s.awaits(.Back)
+    press(mut s, .Screens { id: A, on: true })
+    assert s.awaits(.Back) && !s.awaits(.Screen)
+    s.mirror = .Idle
+    assert !s.awaits(.Back)
+    // Cancelar vale en el acto: lo que conteste `adb` antes de cerrarlo ya no cuenta.
+    s.mirror = .Joining(.Back)
+    s.radio = Radio { code: "123456", until: 9 }
+    press(mut s, .Unmirror)
+    assert s.mirror is .Idle && s.radio == Radio {}
+    // Desemparejarlo apaga el permiso, lo haga quien lo haga, y también si estaba lejos y ya no figura. Quedarse sin conexión no.
+    s.prefs.screens = [A, B]
+    s.picked = A
+    s.typing = .Wireless { device: A }
+    for (listed, left) in [("${device_json(A, false, true)},${device_json(B, true, true)}", 2u64), ("${device_json(A, true, true)},${device_json(B, true, false)}", 1), ("${device_json(B, true, true)}", 0)] {
+        s.wishes = []
+        s.mirror = .Looking(.Back)
+        let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[$listed]}", 0)
+        for _ in 0..3 { s.let_go() }
+        assert s.prefs.screens.len() == left && s.wishes.len() == (match left { 2 => 0u64, 1 => 1, _ => 2 })
+        assert (s.mirror is .Idle) == (left == 0) && (s.typing is .None) == (left == 0)
+    }
+    // Sin el servicio no hay lista: no se le saca nada a nadie.
+    s.prefs.screens = [A]
+    s.model = aesy.model.Model {}
+    s.let_go()
+    assert s.prefs.screens == [A]
     assert complaint("INFO: x\nERROR: Camera mirroring is not supported\nWARN: y\nERROR: Demuxer error") == "Camera mirroring is not supported"
+}
+
+test "al abrir un campo, el foco va a uno que está dibujado" {
+    let lost: Vec<str> = []
+    for (page, what) in [(Page.Device, Typing.Text { device: A }), (.Device, .Reply { device: A, notice: "aviso-1", to: "r1" }), (.Device, .Wireless { device: A }), (.Add, .Address), (.Settings, .Seed)] {
+        let s = fresh()
+        let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true).replace("\"text\"", "\"notifications\"")}]}", 0)
+        let _ = hear(mut s, notice_json("Ana", ",\"requestReplyId\":\"r1\""), 0)
+        s.fds.daemon = 3
+        s.prefs.screens = [A]
+        s.mirroring = true
+        s.page = page
+        s.app = .Some("x")
+        s.typing = what.clone()
+        let scene = ui.Scene.open<Msg>(256u64, 1100.0, 2000.0)
+        scene.prefer(.Instant)
+        let _ = scene.step_outline_with(s, mut ui.FakeShell {}, ui.OutlineText {}, { s, v => draw(.Main, s, mut v) })
+        if scene.rect_of(s.field_of(what)) is .None { lost.push("$what") }
+    }
+    assert lost == []
+}
+
+test "SC-4: sin cable se reconoce el teléfono y el código son seis números" {
+    let s = fresh()
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
+    press(mut s, .Screens { id: A, on: true })
+    s.mirror_of = A
+    s.wishes = []
+    // Por Wi-Fi solo: con el nombre que anuncia, también cuando la red le agrega un número.
+    for name in ["adb-a1b2c3d4-Xy12Zw._adb-tls-connect._tcp", "adb-a1b2c3d4-Xy12Zw (2)._adb-tls-connect._tcp", "192.168.1.9:37123"] {
+        let one = plugged("List of devices attached\n$name device product:x model:Redmi_Note_13 device:y transport_id:3\n")
+        assert one == [Plugged { serial: name.clone(), model: "Redmi Note 13", state: "device" }] && valid_serial(name)
+        // Con el cable puesto además, es el mismo: no se pregunta cuál.
+        if name.starts_with("adb-") {
+            let both = "a1b2c3d4 device usb:1-2 model:Redmi_Note_13 transport_id:1\n$name device model:Redmi_Note_13 transport_id:3\n"
+            s.found(.Screen, plugged(both))
+            assert s.wishes == [Wish.Mirror { show: .Screen, phone: Plugged { serial: "a1b2c3d4", model: "Redmi Note 13", state: "device" } }]
+            s.wishes = []
+        }
+    }
+    for bad in ["adb-x (2)", "x (22)._adb-tls-connect._tcp", "-e (2)._adb-tls-connect._tcp", "a b._adb-tls-connect._tcp"] { assert !valid_serial(bad) }
+
+    // Quién espera el código: solo lo que se anuncia para vincular, con una dirección que sirva.
+    let said = "List of discovered mdns services\nadb-a1b2c3d4-Xy12Zw\t_adb-tls-connect._tcp\t192.168.1.9:37123\nadb-a1b2c3d4-Xy12Zw\t_adb-tls-pairing._tcp\t192.168.1.9:41999\n"
+    assert waiting(said) == ["192.168.1.9:41999"]
+    assert waiting("x\t_adb-tls-pairing._tcp\t-H evil:1\nx\t_adb-tls-pairing._tcp\t\nx\t_adb-tls-pairing._tcp\n").is_empty()
+
+    // Dos equipos parecidos son dos: solo se descarta el que lleva la serie entera y seis letras más.
+    let near = Plugged { serial: "AA7", model: "x", state: "device" }
+    for (name, same) in [("adb-AA7-Xy12Zw$WIFI_NAME", true), ("adb-AA7-Xy12Zw (3)$WIFI_NAME", true), ("adb-AA7-Pro-Xy12Zw$WIFI_NAME", false), ("adb-AA7-Pro", false), ("adb-AA7-Xy12Zw", false), ("adb-AA7-", false), ("adb-AA71-Xy12Zw$WIFI_NAME", false)] {
+        assert same_phone(near, Plugged { serial: name.clone(), ..near.clone() }) == same
+    }
+    let twins: Vec<Plugged> = [near.clone(), Plugged { serial: "adb-B-Xy12Zw$WIFI_NAME", ..near.clone() }]
+    assert label_of(twins[0], twins) == "x · AA7" && label_of(twins[1], twins) == "x · adb-B-Xy12Zw" && label_of(near, [near.clone()]) == "x"
+    // Después se abre el que `adb` dice, no el que esté a mano.
+    assert guid_of("Enter pairing code: Successfully paired to 192.168.1.9:41999 [guid=adb-B-Xy12Zw]\n") == .Some("adb-B-Xy12Zw")
+    for bad in ["Failed: Successfully paired but server returned unknown response=1", "Successfully paired to x", "Successfully paired to x [guid=a b]", "Successfully paired to x [guid=", ""] { assert guid_of(bad) is .None }
+    assert announces(twins[1], "adb-B-Xy12Zw") && !announces(near, "adb-B-Xy12Zw") && !announces(twins[1], "adb-B-Xy12Z")
+
+    s.found(.Back, [])
+    press(mut s, .Type(.Wireless { device: A }))
+    // Irse con el código a medio escribir lo borra.
+    press(mut s, .Draft("123456"))
+    press(mut s, .Escape)
+    assert s.typing is .None && s.draft.is_empty()
+    press(mut s, .Type(.Wireless { device: A }))
+    for bad in ["12345", "1234567", "12a456", "１２"] {
+        press(mut s, .Draft(bad.clone()))
+        press(mut s, .Submit)
+        assert s.wishes.is_empty() && s.typing is .Wireless { .. }
+    }
+    // Abre lo que se había pedido, y el código no queda escrito.
+    press(mut s, .Draft("123 456"))
+    press(mut s, .Submit)
+    assert s.wishes == [Wish.Join { show: .Back, id: A }] && s.radio.code == "123456" && s.typing is .None && s.draft.is_empty()
 }
 
 priv fn notified(id: str) -> std.json.Value {
@@ -448,7 +552,7 @@ test "la cámara no sigue a otro teléfono, y el sensor se apaga cuando nadie lo
     s.orders = []
     s.mirror = .Looking(.Back)
     s.found(.Back, [])
-    assert s.mirror is .Trouble(_) && last(s).contains("\"on\":false")
+    assert s.mirror is .Nobody { show: .Back, .. } && last(s).contains("\"on\":false")
     s.orders = []
     s.mirror = .Looking(.Screen)
     s.found(.Screen, [])

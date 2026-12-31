@@ -115,6 +115,15 @@ queda, el código en Blood es cerca del 7 %: el resto es lo que cuesta presentar
 
 Una noche con el Redmi por Wi-Fi: 2 h 50 min sin perderlo, 10 a 12 MB y 0,02 % de CPU.
 
+El 31/12, con la PC y el Redmi en casa pero unidos por Tailscale: un pedido de Aesy va y vuelve en 40 ms (p95 138) si se mandan seguidos
+y en 351 ms (p95 435) si se manda uno por segundo, porque el Wi-Fi del teléfono se duerme entre medio. A la red pelada le pasa lo
+mismo: 12 y 149 ms por Wi-Fi, 10 y 102 por Tailscale. El servicio, 11,4 MB (PSS) y 0,02 % de CPU. La ventana 0.3.0 y la de prueba dan
+igual: 30 a 35 MB con contenido y 64 en uso real; 5 % de un núcleo con todo en movimiento, 10 % si además pasa un archivo, 0 en
+«Ahorro» y «Quieto» en reposo. Sin medir: fuera de casa, con datos móviles.
+
+La app 0.2.0 en el Redmi, el mismo día: abierta, 63 % de un núcleo, 48 cuadros por segundo y 192 MB (PSS); se reparten casi en tercios
+el código en Blood (24), el hilo que dibuja (24) y el de la interfaz (20). En segundo plano, 0,03 % en 40 s y 129 MB.
+
 ## Fase 0
 
 ### Salió bien

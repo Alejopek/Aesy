@@ -23,7 +23,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.fds.drop >= 0 { sh.fd(s.fds.drop, .Dropped) }
     if s.measuring > 0 { sh.every("measure", std.time.millis(FAST_MS), .Measure) }
     if !s.toast.is_empty() { sh.every("toast${s.toast_no}", std.time.millis(4500), .Hush(s.toast_no)) }
-    if s.mirror is .Looking(_) | .On { .. } { sh.every("tend", std.time.millis(s.tend_ms()), .Tend) }
+    if s.mirror is .Looking(_) | .Joining(_) | .On { .. } { sh.every("tend", std.time.millis(s.tend_ms()), .Tend) }
     if s.release is .Asking { sh.every("news", std.time.millis(200), .News) }
     // Una ventana tapada o en otro escritorio no tiene el foco: así no se dibuja nada que nadie ve.
     if s.hold is .Some(_) { sh.every("hold", std.time.millis(FAST_MS), .Clock); return }
@@ -175,6 +175,7 @@ priv fn grant(mut s: State, mut o: Outside, mut links: Links, p: aesy.theme.Plac
             }
             .Adb { show, id } => s.look_for(mut links.helper, show, id),
             .Mirror { show, phone } => s.open_mirror(mut links.helper, show, phone),
+            .Join { show, id } => s.join(mut links.helper, show, id),
             .Unmirror => { hang_up(mut links.hypr); s.close_mirror(mut links.helper) }
             .Release => s.ask_release(mut links.news),
             .Browse => o.browse(aesy.model.RELEASES),

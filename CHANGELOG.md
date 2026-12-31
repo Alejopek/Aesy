@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased · Sin publicar
+
+- The phone's screen and cameras also work without a cable, over Android's wireless debugging (Android 11 or later). The first time you
+  pair it from the window, with the six digits the phone shows. *La pantalla y las cámaras del teléfono también andan sin cable, con la
+  depuración inalámbrica de Android (11 o más nuevo). La primera vez se vincula desde la ventana, con los seis números que muestra el
+  teléfono.*
+- Fixed: after tapping Reply on a notification, what you typed was lost until you clicked the field (since 0.3.0). *Arreglado: al tocar
+  Responder en un aviso, lo que escribías se perdía hasta hacer clic en el campo (desde la 0.3.0).*
+- Unpairing a device also turns off its phone screen permission, and turning that off always stops a screen that was about to open.
+  *Desemparejar un equipo también le apaga el permiso de pantalla, y apagarlo frena siempre la que estaba por abrirse.*
+- In a narrow window the buttons for the screen and the cameras no longer get cut off. *En una ventana angosta ya no se cortan los
+  botones de la pantalla y las cámaras.*
+
 ## 0.3.0 · 2026-12-30
 
 Changes for the PC. *Cambios para la PC.*

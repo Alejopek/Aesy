@@ -479,3 +479,21 @@ un aviso es texto de un desconocido y podría dirigirlas.
 La especificación vigente (2026-07-28) sacó `initialize` y `ping` y pide `server/discover` con la versión en cada pedido. Se
 sirven las dos formas: la nueva, y el saludo de 2025-11-25 y 2025-06-18, que es el que usan los clientes de hoy. Las anteriores
 a esas no: 2025-03-26 obliga a aceptar lotes.
+
+## 2026-12-30 · Pantalla y cámaras sin cable
+
+Ale lo pidió. `adb` ya hace lo difícil: desde Android 11 el teléfono se anuncia en la red, la conexión va cifrada y, una vez vinculado,
+`adb` se conecta solo cuando la depuración inalámbrica está encendida. A la ventana le faltaba vincular y tener paciencia, porque un
+teléfono por Wi-Fi tarda unos segundos en aparecer. Las reglas están en SC-4.
+
+Se descartó `adb tcpip`, que anda en cualquier Android pero deja un puerto sin cifrar hasta que se reinicie. También se descartó el QR,
+que obliga a dibujar uno para ahorrar seis números. Tampoco se pide la dirección a mano: si la red no deja pasar los anuncios, queda
+`adb pair` en una terminal, y después la ventana lo ve igual.
+
+La revisión de Codex encontró que, recién vinculado un teléfono, se abría cualquier otro que estuviera enchufado. Ahora se espera al
+que `adb` dice que vinculó. También que apagar el permiso justo cuando `adb` contestaba no frenaba la apertura, desde la 0.2.0: se
+vuelve a mirar antes de abrir. Y desemparejar un equipo ahora le saca el permiso de pantalla. Sigue como estaba: si hay un solo
+teléfono conectado se abre ese, aunque la tarjeta sea de otro, porque Android no dice cuál es el emparejado.
+
+De paso apareció un error de la 0.3.0: al mover las tarjetas cambió dónde vive el campo de «Responder» y nadie le avisó a quien le da
+el foco. Ahora los dos usan la misma función, y una prueba dibuja la ventana y busca cada campo.

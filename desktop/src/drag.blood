@@ -145,7 +145,7 @@ priv fn slot(s: State, d: aesy.model.Device, k: Look, spot: Spot, held: Option<D
             let st = if held is .Some(g) { v.style(ui.Style { scale: 1.0 + small * lift, rotation: 1.2 * lift, anchor_x: g.gx / spot.w, anchor_y: g.gy / std.num.max<f32>(spot.h, 1.0) }) } else { v.style(ui.Style { scale: 1.0 + 0.025 * lift }) }
             v.col("lift", ui.Box { style: st, w: .Fixed(spot.w) }) { v =>
                 match spot.card {
-                    .Mirror => draw_mirror(s, d, k, mut v),
+                    .Mirror => draw_mirror(s, d, k, spot.w, mut v),
                     .Clips => clips(s, k, spot.w, mut v),
                     .Media => media(s, d, k, spot.w, mut v),
                     .Transfers => transfers(s, d, k, spot.w, mut v),
@@ -159,23 +159,23 @@ priv fn slot(s: State, d: aesy.model.Device, k: Look, spot: Spot, held: Option<D
 
 // Lo que se mide
 
-priv fn board_id(d: aesy.model.Device) -> ui.Id {
+fn board_id(device: str) -> ui.Id {
     let id = ui.Id.root()
-    for step in ["root", "page", "panel", "scroll", "center", "body", "d${d.id}", "board"] { id = id.child(step) }
+    for step in ["root", "page", "panel", "scroll", "center", "body", "d$device", "board"] { id = id.child(step) }
     id
 }
 
-priv fn card_id(board: ui.Id, card: Card) -> ui.Id { board.child("r${card.name()}").child("w${card.name()}").child("lift").child(card.name()) }
+fn card_id(board: ui.Id, card: Card) -> ui.Id { board.child("r${card.name()}").child("w${card.name()}").child("lift").child(card.name()) }
 
 fn State.handle_id(s: State, d: aesy.model.Device, card: Card) -> ui.Id {
-    let id = card_id(board_id(d), card)
+    let id = card_id(board_id(d.id), card)
     if card == .Permits { id.child("open").child("hit") } else { id.child("head").child("tab") }
 }
 
 /// Lee del cuadro dibujado. `true` si algo cambió y hay que volver a acomodar.
 fn State.measure(mut s: State, rect: |ui.Id| -> Option<ui.Rect>) -> bool {
     let d = s.device() ?? return false
-    let at = board_id(d)
+    let at = board_id(d.id)
     let area = rect(at) ?? return false
     let changed = std.f32.abs(area.x - s.board.x) > 0.5 || std.f32.abs(area.y - s.board.y) > 0.5 || std.f32.abs(area.w - s.board.w) > 0.5
     s.board.x = area.x
