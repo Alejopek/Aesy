@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 · sin publicar
+## 0.3.0 · 2026-12-30
 
 Changes for the PC. *Cambios para la PC.*
 

@@ -34,3 +34,5 @@ poner 644 "$arma/fuente/ffi/wgpu.h" "$destino/include/webgpu/wgpu.h"
 cat "$arma"/fuente/LICENSE.* | poner 644 /dev/stdin "$destino/LICENSE"
 poner 755 wgpu-clang "$destino/bin/wgpu-clang"
 poner 755 "$arma/target/release/libwgpu_native.so" "$destino/lib/libwgpu_native.so"
+# Con qué receta se hizo: `paquetes/compilar.sh` la rehace si esta cambió.
+sha256sum instalar.sh | poner 644 /dev/stdin "$destino/receta"

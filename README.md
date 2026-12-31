@@ -39,7 +39,7 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 | **Find my phone** | It rings even when silenced, and either side can stop it. |
 | **Away from home** | If both devices use the same [Tailscale](https://tailscale.com) account, they find each other. |
 | **AI agents** | `aesy mcp` lets an assistant ask about your phone, read-only. [How to turn it on](#ai-agents). |
-| **One look** | Material You colours that follow your desktop, and the phone changes with it. Eight icons to choose from. English and Spanish. |
+| **One look** | Material You colours that follow your desktop, and the phone changes with it. Arrange the cards your way, and choose from eight icons. English and Spanish. |
 
 It speaks KDE Connect's protocol, version 8, with its own code: it also pairs with KDE Connect on another PC. SMS, calls,
 remote commands, slides and browsing the phone's files are not there yet. [What works, and how it was checked](docs/PARIDAD.md).
@@ -57,12 +57,12 @@ Install it on both sides. Every file is on the [releases page](https://github.co
 
 | System | |
 |---|---|
-| **Android 9 or later** (arm64) | `Aesy-0.2.0-arm64.apk` |
+| **Android 9 or later** (arm64) | `Aesy-0.3.0-arm64.apk` |
 | **Arch Linux** | `yay -S aesy-bin` |
-| **Debian 13, Ubuntu 24.04** or later | `sudo apt install ./aesy_0.2.0_amd64.deb` |
-| **Fedora 40** or later | `sudo dnf install ./aesy-0.2.0-1.x86_64.rpm` |
-| **Any other** with systemd, glibc 2.39 and OpenSSL 3 | `Aesy-0.2.0-x86_64.AppImage` |
-| **Just the binaries**, for any folder | `aesy-0.2.0-linux-x86_64.tar.gz` |
+| **Debian 13, Ubuntu 24.04** or later | `sudo apt install ./aesy_0.3.0_amd64.deb` |
+| **Fedora 40** or later | `sudo dnf install ./aesy-0.3.0-1.x86_64.rpm` |
+| **Any other** with systemd, glibc 2.39 and OpenSSL 3 | `Aesy-0.3.0-x86_64.AppImage` |
+| **Just the binaries**, for any folder | `aesy-0.3.0-linux-x86_64.tar.gz` |
 
 You need Wayland and a graphics card with Vulkan or OpenGL. The touchpad, the keyboard and the clipboard ask the
 compositor for protocols that Hyprland, Sway, niri and others have, and GNOME does not. So far it has only been used on Hyprland.

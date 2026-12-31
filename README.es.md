@@ -39,7 +39,7 @@ Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Li
 | **Encontrar el teléfono** | Suena aunque esté en silencio, y cualquiera de los dos lados lo calla. |
 | **Fuera de casa** | Si los dos equipos usan la misma cuenta de [Tailscale](https://tailscale.com), se encuentran solos. |
 | **Agentes de IA** | `aesy mcp` deja que un asistente pregunte por el teléfono, solo para leer. [Cómo se enciende](#agentes-de-ia). |
-| **Una sola cara** | Colores Material You que siguen a tu escritorio, y el teléfono cambia con él. Ocho íconos para elegir. En español y en inglés. |
+| **Una sola cara** | Colores Material You que siguen a tu escritorio, y el teléfono cambia con él. Las tarjetas se acomodan como quieras y hay ocho íconos para elegir. En español y en inglés. |
 
 Habla el protocolo 8 de KDE Connect con código propio: también se empareja con el KDE Connect de otra PC. Todavía faltan SMS,
 llamadas, comandos remotos, diapositivas y ver los archivos del teléfono. [Qué anda y cómo se comprobó](docs/PARIDAD.md).
@@ -57,12 +57,12 @@ Se instala en los dos lados. Todo está en la [página de versiones](https://git
 
 | Sistema | |
 |---|---|
-| **Android 9 o posterior** (arm64) | `Aesy-0.2.0-arm64.apk` |
+| **Android 9 o posterior** (arm64) | `Aesy-0.3.0-arm64.apk` |
 | **Arch Linux** | `yay -S aesy-bin` |
-| **Debian 13, Ubuntu 24.04** o posterior | `sudo apt install ./aesy_0.2.0_amd64.deb` |
-| **Fedora 40** o posterior | `sudo dnf install ./aesy-0.2.0-1.x86_64.rpm` |
-| **Cualquier otro** con systemd, glibc 2.39 y OpenSSL 3 | `Aesy-0.2.0-x86_64.AppImage` |
-| **Solo los binarios**, para cualquier carpeta | `aesy-0.2.0-linux-x86_64.tar.gz` |
+| **Debian 13, Ubuntu 24.04** o posterior | `sudo apt install ./aesy_0.3.0_amd64.deb` |
+| **Fedora 40** o posterior | `sudo dnf install ./aesy-0.3.0-1.x86_64.rpm` |
+| **Cualquier otro** con systemd, glibc 2.39 y OpenSSL 3 | `Aesy-0.3.0-x86_64.AppImage` |
+| **Solo los binarios**, para cualquier carpeta | `aesy-0.3.0-linux-x86_64.tar.gz` |
 
 Hace falta Wayland y una placa con Vulkan u OpenGL. El touchpad, el teclado y el portapapeles le piden al compositor
 protocolos que tienen Hyprland, Sway, niri y otros, y GNOME no. Por ahora solo se usó en Hyprland.

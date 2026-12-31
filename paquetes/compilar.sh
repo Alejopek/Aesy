@@ -8,7 +8,7 @@ cd -- "$(dirname -- "$0")/.."
 export BLOOD_CPU=generic
 export CC=/usr/lib/llvm22/bin/clang CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/lib/llvm22/bin/clang
 wgpu=$HOME/.local/wgpu-native
-[[ -f $wgpu/lib/libwgpu_native.so ]] || native/wgpu/instalar.sh
+(cd native/wgpu && sha256sum --status -c "$wgpu/receta") || native/wgpu/instalar.sh
 mkdir -p build
 BLOOD_CC=$CC blood build daemon -o build/aesyd
 BLOOD_CC=$CC blood build cli -o build/aesy
