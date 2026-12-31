@@ -512,3 +512,26 @@ repite la misma regla porque corre antes que el servicio y no le cree.
 
 `std` de Blood no tiene `openat`. Se abre `/proc/self/fd/N/<nombre>` sin seguir el último enlace, que en Linux es lo mismo: parte de la
 carpeta ya abierta y no de una ruta que alguien pudo cambiar.
+
+## 2026-12-31 · Varias cosas y carpetas enteras en un pedido
+
+Un pedido nombra hasta 1000 cosas y cada una puede ser una carpeta. La cola no guarda el árbol: guarda la carpeta y la abre cuando
+le toca, de a un paso por vuelta, así un árbol enorme no frena al servicio ni abre archivos de más. Se descartó recorrerlo al
+recibir el pedido (frena al único hilo y muestra una foto vieja) y comprimirlo (hay que escribirlo entero antes de mandar).
+El cupo es de 10000 por equipo, sin tope compartido: los equipos emparejados son pocos y ninguno puede dejar sin lugar a otro.
+
+## 2026-12-31 · Marcar, ordenar y agrandar las carpetas en la ventana
+
+Lo pidió Ale antes de la 0.4.0. Un clic marca, dos abren, y mantener apretado 400 ms enciende el modo de marcar: desde ahí cada clic
+suma o saca hasta que no queda nada marcado. Arrastrar hace el marco, también si se empieza sobre un renglón, porque en la lista no hay
+lugar vacío. Ctrl, Mayúsculas, Ctrl+A, Espacio y Escape hacen lo de cualquier explorador, y con el teclado Enter abre.
+
+El panel grande flota **adentro** de la ventana. Una segunda ventana del sistema se descartó: Hyprland la pondría en mosaico, y habría dos
+lugares mostrando la misma carpeta. Mientras está abierto, lo que se anima detrás del velo descansa: con cien fichas quietas la
+ventana mide 0,0 % de CPU.
+
+Lo marcado viaja en un solo pedido, `{"take":[carpeta],"names":[…]}`, y puede tener carpetas enteras: quien comparte las recorre. La
+alternativa, que quien pide las recorra, multiplica los mensajes y ve la carpeta en momentos distintos.
+
+En vidrio se invirtió qué tapa más: ahora el panel del medio es lo más transparente, y la barra es del tono de las tarjetas. Con un
+fondo casi negro, como el de Ale, una barra más oscura que el panel no se distinguía de nada.

@@ -188,14 +188,15 @@ class Engine(
         return out.get()
     }
 
-    fun sendPacket(deviceId: String, packet: JsonObj, timeoutMs: Long = 2000): Boolean {
-        if (Thread.currentThread() === engineThread) return sendPacketOnEngine(deviceId, packet)
+    /** `wanted` se mira en el hilo del motor, justo antes de enviar: algo que el motor procesó antes puede haberlo cortado. */
+    fun sendPacket(deviceId: String, packet: JsonObj, timeoutMs: Long = 2000, wanted: () -> Boolean = { true }): Boolean {
+        if (Thread.currentThread() === engineThread) return wanted() && sendPacketOnEngine(deviceId, packet)
         val out = AtomicBoolean(false)
         // De quién es el paquete: de quien lo manda o de quien se cansó de esperar. Si se dice que no salió, no sale después.
         val taken = AtomicBoolean(false)
         val latch = CountDownLatch(1)
         host.scheduler.post {
-            try { if (taken.compareAndSet(false, true)) out.set(sendPacketOnEngine(deviceId, packet)) } finally { latch.countDown() }
+            try { if (taken.compareAndSet(false, true)) out.set(wanted() && sendPacketOnEngine(deviceId, packet)) } finally { latch.countDown() }
         }
         if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS) && taken.compareAndSet(false, true)) return false
         latch.await()

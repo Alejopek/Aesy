@@ -194,25 +194,39 @@ roban o lo comprometen, eso es lo que ve: por eso se comparte carpeta por carpet
 
 - **CA-1.** Un permiso propio por equipo, **apagado** de fábrica, y hace falta además el de archivos. Encenderlo acá no abre
   nada del otro lado. Sin ninguna carpeta elegida no se ve nada, aunque esté encendido. Apagarlo corta lo que esté pasando.
+  **Límite:** en la PC una compartida se abre por su ruta cada vez: quien pueda escribir en la carpeta que la contiene puede
+  reemplazarla por otra.
 - **CA-2.** Qué se comparte se elige solo en el equipo que comparte, hasta 8 carpetas; ningún mensaje lo cambia. En la PC
   tiene que estar dentro de la carpeta personal o de un disco aparte (`/mnt`, `/media`, `/run/media`), y nunca es la personal
   entera ni algo oculto o dentro de algo oculto. Se decide con la ruta ya sin enlaces y en cada pedido. En Android es el
   permiso que da el selector del sistema. Quitar una en la app o en la ventana corta lo que esté pasando; editar el archivo a
   mano vale desde el pedido siguiente. Si la lista no se puede leer no se comparte nada, y la ventana no la reescribe.
-- **CA-3.** Una ruta viaja como lista de hasta 17 nombres, contando la compartida y el archivo. Un nombre vacío, `.`, `..`, con
+- **CA-3.** Una ruta viaja como lista de hasta 17 nombres, contando la compartida y el archivo; un pedido nombra de 1 a 1000
+  cosas de una misma carpeta, o compartidas enteras. Lo que está dentro de una carpeta pedida y pasa de los 17 no se manda, y
+  se avisa. Un nombre vacío, `.`, `..`, con
   separadores, control o que empiece con punto descarta el paquete: no se corrige. Lo oculto (`.env`, `.git`) no se muestra
   ni se entrega. **Límite:** un nombre de más de 200 bytes tampoco aparece.
 - **CA-4.** La PC baja nombre por nombre desde la carpeta ya abierta y no atraviesa ningún enlace: cambiar una carpeta por un
   enlace a mitad de camino no lleva a otro lado. Un enlace no se muestra. Solo se entregan archivos comunes. Una ruta que no
-  existe y una que no se comparte se contestan igual.
-- **CA-5.** Se puede ver, bajar y dejar; no se puede borrar, renombrar, crear carpetas vacías ni pisar. Lo que se deja cumple
+  existe y una que no se comparte se contestan igual. Una carpeta pedida se abre recién cuando le toca, de a una, y cada
+  cosa de adentro se vuelve a abrir desde la compartida al mandarla, comprobando otra vez que se comparta. En Android lo nombrado se
+  busca por nombre desde la compartida, y lo de adentro se abre con el identificador que dio el proveedor al listarlo, que
+  nunca viaja por la red; el proveedor comprueba que siga dentro del árbol elegido.
+- **CA-5.** Se puede ver, bajar y dejar; no se puede borrar, renombrar, pedir que se cree una carpeta vacía ni pisar. Lo que se deja cumple
   AR-1 a AR-4, tampoco puede ser oculto y nunca nace ejecutable. **Límite:** quien puede dejar archivos en una carpeta de
   código puede dejar uno que después alguien ejecute; se avisa al elegirla. En la PC, el encierro del servicio solo deja
-  escribir en las elegidas.
+  escribir en las elegidas. **Límite:** la carpeta se crea antes que el archivo, así que si falla el primero puede quedar
+  vacía. Bajar una carpeta que ya está en Descargas la completa sin pisar nada y los repetidos quedan numerados, también si
+  la de antes vino de otro equipo.
 - **CA-6.** Hasta 1000 nombres por respuesta, primero las carpetas y después los archivos del más nuevo al más viejo, elegidos
-  entre los primeros 5000 que se miran; si falta algo, se dice. Hasta 64 archivos pedidos en espera por equipo. Cada lista
-  cuenta 128 KiB del cupo de LI-1. Los nombres ajenos se muestran como texto (EN-2) y no se registran (RE-1). **Límite:** una
-  carpeta de red que no contesta frena al servicio, que tiene un solo hilo.
+  entre los primeros 5000 que se miran; si falta algo, se dice. Lo pedido en espera llega a 10000 cosas por equipo, con un cupo
+  para cada uno: así ninguno deja sin lugar a otro ni a lo que manda la persona, que además sale antes que lo que el otro
+  tiene en espera. También llega a 4 MiB de rutas y nombres por equipo, porque con rutas enormes 10000 no entran en memoria.
+  Lo que no entra o no se puede mandar se avisa una vez por cada nombre pedido; al dejar de compartir, una vez por cada carpeta
+  desde la que se pidió. `stop` saca todo lo que ese equipo pidió y corta lo que se esté mandando por eso; no toca lo
+  demás. **Límite:** en Android, de una carpeta con más de 5000 cosas salen las primeras y se avisa. En la
+  PC cada lista cuenta 128 KiB del cupo de LI-1; en Android se contestan hasta ocho listas por segundo. Los nombres ajenos se
+  muestran como texto (EN-2) y no se registran (RE-1). **Límite:** una carpeta de red que no contesta frena al servicio, que tiene un solo hilo.
 
 ### Equipo local
 

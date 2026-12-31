@@ -1,0 +1,230 @@
+namespace app
+
+// Las carpetas compartidas de la PC: en cuadrícula, se entra tocando, se marca manteniendo apretado.
+
+priv const GAP: f32 = 12.0
+priv const BAR: f32 = 80.0
+
+/// Con la letra del sistema más grande crece igual: la lista necesita saber cuánto mide cada renglón.
+priv fn tile_height(env: native.Env) -> f32 { 80.0 + 70.0 * std.num.max<f32>(env.font_scale, 1.0) }
+
+/// Hace cuánto cambió. Vacío si no se sabe, o si los relojes no coinciden.
+priv fn ago(s: State, modified: u64, now: i64) -> str {
+    let then = modified.to_i64()
+    if then == 0 || then > now { return "" }
+    let minutes = (now - then) / 60000
+    if minutes < 1 { s.t("recién", "just now") }
+    else if minutes < 60 { s.t("hace $minutes min", "$minutes min ago") }
+    else if minutes < 1440 { s.t("hace ${minutes / 60} h", "${minutes / 60} h ago") }
+    else if minutes < 2880 { s.t("ayer", "yesterday") }
+    else { s.t("hace ${minutes / 1440} días", "${minutes / 1440} days ago") }
+}
+
+priv fn kind_tone(kind: aesy.model.Kind) -> Option<aesy.theme.Tone> {
+    match kind {
+        .Folder => .Some(.Files), .Image => .Some(.Screen), .Video => .Some(.Ring), .Audio => .Some(.Media), .Page => .Some(.Text),
+        .Archive => .Some(.Notices), .App => .Some(.Good), .Code => .Some(.Ping), .Other => .None,
+    }
+}
+
+/// La extensión, si es corta: ayuda a reconocer sin leer el nombre entero.
+priv fn tag_of(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() < 2 { return "" }
+    let end = parts[parts.len() - 1].clone()
+    if end.is_empty() || end.len() > 4 || parts[0].is_empty() { "" } else { end.upper() }
+}
+
+/// El sello de cada tipo, con forma propia además del color.
+priv fn medal(s: State, mut c: Ink, kind: aesy.model.Kind, fill: native.Color, ink: native.Color) {
+    let (x, y) = (38.0f32, 38.0f32)
+    match kind {
+        .Image => c.fill_at(s.cookie, fill, Spot { x, y, scale: 0.53 }),
+        // Un disco.
+        .Audio => { c.dot(x, y, 25.0, fill); c.ring(x, y, 18.0, ink.fade(0.35), 1.5) }
+        .Video => c.fill(box_path(13.0, 19.0, 50.0, 38.0, 12.0), fill),
+        .App => c.fill(body_path(x, y, 24.0, 24.0, 1.0, 1.8, 2.0), fill),
+        // Una caja con su tapa.
+        .Archive => { c.fill(box_path(14.0, 14.0, 48.0, 13.0, 5.0), fill); c.fill(box_path(16.0, 29.0, 44.0, 33.0, 9.0), fill) }
+        .Code => c.fill(box_path(14.0, 14.0, 48.0, 48.0, 9.0), fill),
+        .Page => c.fill(box_path(17.0, 12.0, 42.0, 52.0, 12.0), fill),
+        _ => c.dot(x, y, 24.0, fill),
+    }
+    c.icon(kind.icon(), 27.0, ink, Spot { x, y: if kind is .Archive { y + 6.0 } else { y } })
+}
+
+/// Una entrada: las carpetas tienen forma de carpeta y los archivos, de hoja con el color de lo que son.
+priv fn draw_entry(s: State, e: aesy.core.Entry, k: Look, key: str, folder: FolderShape, w: f32, marked: bool, picking: bool, mut v: native.View<Msg>) {
+    let h = tile_height(v.env)
+    let kind = aesy.model.kind_of(e)
+    let tone = kind_tone(kind)
+    let dye = if tone is .Some(t) { k.dye(t) } else { Dye { fill: k.soft, ink: k.surface, card: k.high } }
+    let file = e.size is .Some(_)
+    let when = ago(s, e.modified, v.time())
+    let size = if e.size is .Some(bytes) { aesy.model.size_text(s.spanish(), bytes) } else { "" }
+    let detail = if size.is_empty() { when.clone() } else if when.is_empty() { size.clone() } else { "$size · $when" }
+    let what = if picking { if marked { s.t("Desmarcar ${e.name}", "Unselect ${e.name}") } else { s.t("Marcar ${e.name}", "Select ${e.name}") } }
+        else if file { s.t("Bajar ${e.name}", "Download ${e.name}") }
+        else { s.t("Abrir la carpeta ${e.name}", "Open folder ${e.name}") }
+    // Con el lector de pantalla nada muestra que mantener apretado marca.
+    let hold = if picking { "" } else { s.t(". Mantené apretado para marcar", ". Hold to select") }
+    let said = "$what${if detail.is_empty() { "" } else { ", $detail" }}$hold"
+    let m = unit(v.spring("m$key${e.name}", if marked { 1.0 } else { 0.0 }, native.SNAPPY))
+    let press = if picking { Msg.Mark(e.name.clone()) } else if file { Msg.Take(e.name.clone()) } else { Msg.Enter(e.name.clone()) }
+    v.col(key, native.Style { width: w, height: h, scale: 1.0 - 0.04 * m, press_scale: 0.94, press_opacity: 0.9 }) { v =>
+        v.on_press(press.clone())
+        v.on_long_press(.Mark(e.name.clone()))
+        v.label(if marked { s.t("$said, marcado", "$said, selected") } else { said })
+        v.role(.Button)
+        let c = Ink {}
+        // Marcada: un aro del color principal asoma por detrás.
+        let rim = k.primary
+        if file {
+            let body = if tone is .None { k.high } else { k.wash(dye.card, dye.fill, 0.08) }
+            let shape = box_path(0.0, 0.0, w, h, 22.0, 30.0)
+            if marked { c.fill(shape, rim, 3.5 * m) }
+            c.fill(shape, body.mix(k.wash(body, dye.fill, if k.dark { 0.22 } else { 0.08 }), m))
+            c.fill(fold_path(0.0, 0.0, w, 30.0), body.mix(dye.fill, 0.55))
+            medal(s, mut c, kind, dye.fill, dye.ink)
+        } else {
+            let paper = native.rgb(0xffffff)
+            if marked { c.fill(box_path(0.0, h * 0.13, w, h * 0.87, h * 0.17), rim, 3.5 * m) }
+            folder_art(mut c, folder, 0.0, 0.0, 1.0, 17.0 + 12.0 * m, dye.fill, k.wash(dye.card, dye.fill, if k.dark { 0.34 } else { 0.14 }), paper, (e.name.len() % 7).to_f32())
+        }
+        if m > 0.02 {
+            c.dot(w - 24.0, h * 0.5 - 14.0, 17.0 * m, k.primary)
+            c.icon(.Check, 22.0, k.on_primary, Spot { x: w - 24.0, y: h * 0.5 - 14.0, scale: m })
+        }
+        c.show(mut v, "art", w, h, native.Style { position: .Absolute, left: 0.0, top: 0.0 })
+        let tag = if file { tag_of(e.name) } else { "" }
+        if !tag.is_empty() { v.text("tag", tag, native.Style { position: .Absolute, left: 70.0, top: 30.0, color: k.ink, font_size: 11.0, weight: .Bold, letter_spacing: 0.6 }) }
+        v.col("t", native.Style { position: .Absolute, left: 14.0, right: 14.0, bottom: 10.0, gap: 1.0 }) { v =>
+            v.lines("n", e.name, 2, native.Style { color: k.ink, font_size: 14.0, line_height: 18.0, weight: .Semibold })
+            if !detail.is_empty() { v.lines("d", detail, 1, native.Style { color: k.ink, font_size: 12.0, line_height: 16.0, tabular: true }) }
+        }
+    }
+}
+
+/// Qué decir, y qué dibujar, cuando no hay nada que mostrar. `.None`: hay.
+priv fn folder_state(s: State, b: aesy.model.Browser, pc: str, linked: bool, now: i64) -> Option<(Void, str)> {
+    if !linked { return .Some((.Cut, s.t("Sin conexión.", "Offline."))) }
+    let f = b.folder.clone() ?? return if b.silent(now.to_u64() * 1000000) {
+        .Some((.Cut, s.t("No contesta. Fijate que en $pc estén encendidos Archivos y Mis carpetas compartidas para este teléfono.", "No answer. Check that Files and My shared folders are on for this phone on $pc.")))
+    } else { .Some((.Waiting, s.t("Esperando a $pc…", "Waiting for $pc…"))) }
+    if f.snag is .Some(snag) { return .Some((.Trouble, aesy.model.snag_text(s.spanish(), snag))) }
+    if !f.entries.is_empty() { return .None }
+    if b.path.is_empty() { .Some((.Unshared, s.t("$pc todavía no comparte ninguna carpeta. Se eligen en Aesy, en Ajustes.", "$pc is not sharing any folder yet. They are chosen in Aesy, in Settings."))) }
+    else { .Some((.Empty, s.t("Está vacía.", "It is empty."))) }
+}
+
+/// El camino: cada parte se toca para volver ahí.
+priv fn draw_crumbs(s: State, b: aesy.model.Browser, pc: str, k: Look, mut v: native.View<Msg>) {
+    let dye = k.dye(.Files)
+    let depth = b.path.len()
+    v.row("head", native.Style { wrap: true, gap: 4.0, row_gap: 6.0 }) { v =>
+        v.role(.Header)
+        for i in 0..(depth + 1) {
+            let here = i == depth
+            let name = if i == 0 { pc.clone() } else { b.path[i - 1].clone() }
+            let ink = if here { dye.ink } else { k.ink }
+            if i > 0 { v.text("s$i", "›", native.Style { color: k.soft, font_size: 20.0 }) }
+            v.row("c$i", native.Style { min_height: 48.0, min_width: 48.0, max_width: 220.0, padding_x: 14.0, radius: 24.0, gap: 8.0, justify: .Center, background: if here { dye.fill } else { k.high }, press_scale: 0.93 }) { v =>
+                if !here {
+                    v.on_press(.Climb(i))
+                    v.role(.Button)
+                    v.label(s.t("Volver a $name", "Back to $name"))
+                } else { v.label(name) }
+                if i == 0 { draw_icon(mut v, "i", .Computer, 20.0, ink) }
+                // En la raíz, o donde se está, va el nombre; atrás, con la computadora alcanza.
+                if i > 0 || here { v.lines("t", name, 1, native.Style { color: ink, shrink: 1.0, font_size: 15.0, weight: if here { .Bold } else { .Medium } }) }
+            }
+        }
+    }
+}
+
+/// Un botón por criterio. El elegido se estira, dice cuál es y para qué lado va.
+priv fn draw_sort(s: State, order: aesy.model.Order, k: Look, mut v: native.View<Msg>) {
+    let dye = k.dye(.Files)
+    v.row("sort", native.Style { gap: 6.0 }) { v =>
+        v.col("lead", native.Style { width: 28.0, height: 48.0, justify: .Center }) { v => draw_icon(mut v, "i", .Sort, 24.0, k.soft) }
+        for by in [aesy.model.By.Name, .Date, .Size, .Kind] {
+            let on = order.by == by
+            let ink = if on { dye.ink } else { k.ink }
+            let label = by.label(s.spanish())
+            v.row(by.name(), native.Style { height: 48.0, min_width: 48.0, padding_x: 12.0, radius: 24.0, gap: 6.0, justify: .Center, grow: if on { 1.0 } else { 0.0 }, background: if on { dye.fill } else { k.high }, press_scale: 0.9 }) { v =>
+                v.on_press(.Sort(by))
+                v.role(.Button)
+                v.label(if on { s.t("Ordenado por $label. Tocá para dar vuelta.", "Sorted by $label. Tap to reverse.") } else { s.t("Ordenar por $label", "Sort by $label") })
+                draw_icon(mut v, "i", by.icon(), 20.0, ink)
+                if on {
+                    v.lines("t", label, 1, native.Style { color: ink, shrink: 1.0, font_size: 14.0, weight: .Bold })
+                    draw_icon(mut v, "way", if order.back { .Up } else { .Down }, 16.0, ink)
+                }
+            }
+        }
+    }
+}
+
+/// Lo marcado: cuántos, bajarlos y soltarlos.
+priv fn draw_picks(s: State, n: u64, k: Look, bottom: f32, mut v: native.View<Msg>) {
+    let dye = k.dye(.Files)
+    let style = native.Style { position: .Absolute, left: 14.0, right: 14.0, bottom, min_height: BAR, padding_x: 12.0, radius: BAR * 0.5, gap: 14.0, background: k.wash(dye.card, dye.fill, 0.28), shadow_y: 6.0, shadow_blur: 18.0, shadow_color: native.rgb(0).fade(0.35) }
+    v.row("picks", arrive(mut v, "picks", style)) { v =>
+        round(mut v, "no", .Close, s.t("Soltar lo marcado", "Clear the selection"), 52.0, Skin { bg: k.surface, ink: k.ink }, .Unmark)
+        // El número salta cada vez que cambia.
+        let pop = v.spring_from("n$n", 0.0, 1.0, JELLY)
+        v.col("count", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0 }) { v =>
+            v.text("n", "$n", native.Style { color: k.ink, font_size: 30.0, line_height: 34.0, weight: .Bold, tabular: true, scale: mix(0.7, 1.0, pop) })
+            v.lines("t", if n == 1 { s.t("marcado", "selected") } else { s.t("marcados", "selected") }, 1, small_type(k.ink))
+        }
+        round(mut v, "down", .Down, if n == 1 { s.t("Bajar 1", "Download 1") } else { s.t("Bajar $n", "Download $n") }, 64.0, Skin { bg: dye.fill, ink: dye.ink }, .TakePicks)
+    }
+}
+
+fn draw_folders(s: State, k: Look, mut v: native.View<Msg>) {
+    let b = s.browser.clone() ?? return
+    let d = s.model.devices[s.model.at(b.device) ?? return].clone()
+    let linked = s.folders_link() is .Some(_)
+    let now = v.time()
+    // Sin esto, nada vuelve a dibujar cuando se termina la paciencia.
+    if linked && b.folder is .None && !b.silent(now.to_u64() * 1000000) { v.after("quiet${b.asked}", 6100.0, .Tick) }
+    let state = folder_state(s, b, d.name, linked, now)
+    let picks = if state is .None { b.picks.len() } else { 0 }
+    let bottom = covered(v.env) + 14.0
+    let width = v.env.width - v.env.left - v.env.right - SIDE * 2.0
+    let can_upload = picks == 0 && linked && !b.path.is_empty() && b.folder is .Some(f) && f.snag is .None
+    v.col("page", native.Style { flex: 1.0, background: k.surface }) { v =>
+        v.col("top", native.Style { padding_x: SIDE, padding_top: 8.0, padding_bottom: 12.0, gap: 10.0 }) { v =>
+            draw_crumbs(s, b, d.name, k, mut v)
+            if linked && b.folder is .Some(f) && f.cut { v.text("cut", s.t("Hay más de lo que se ve acá.", "There is more than what is shown here."), small_type(k.soft)) }
+            if state is .None { draw_sort(s, b.order, k, mut v) }
+            if state is .Some(x) {
+                v.space("air", native.Style { height: 24.0 })
+                draw_void(s, x.0, k, width, mut v)
+                v.text("why", x.1, native.Style { text_align: .Center, ..body_type(k.ink) })
+            }
+        }
+        if state is .None && b.folder is .Some(f) {
+            let n = f.entries.len()
+            let h = tile_height(v.env)
+            let w = (width - GAP) * 0.5 - 0.5
+            let folder = folder_shape(w, h, 8)
+            // Abajo queda lugar para correr lo último de abajo del botón o de la barra.
+            v.list("rows", (n + 1) / 2, h + GAP, native.Style { flex: 1.0, padding_x: SIDE, padding_bottom: bottom + BAR + 8.0 }) { v, i =>
+                v.row("g", native.Style { gap: GAP, height: h, align: .Start }) { v =>
+                    for j in 0u64..2 {
+                        if i * 2 + j >= n { break }
+                        let e = f.entries[i * 2 + j]
+                        draw_entry(s, e, k, "e$j", folder, w, b.picks.contains(e.name), picks > 0, mut v)
+                    }
+                }
+            }
+        }
+    }
+    if can_upload {
+        v.col("fab", arrive(mut v, "fab", native.Style { position: .Absolute, right: SIDE, bottom: bottom + 4.0, radius: 32.0, shadow_y: 5.0, shadow_blur: 14.0, shadow_color: native.rgb(0).fade(0.35) })) { v =>
+            round(mut v, "upload", .Up, s.t("Subir acá", "Upload here"), 64.0, k.filled(), .Upload)
+        }
+    }
+    if picks > 0 { draw_picks(s, picks, k, bottom, mut v) }
+}

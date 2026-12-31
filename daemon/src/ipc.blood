@@ -207,7 +207,12 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
                 return
             }
         },
-        "cancel" => no_if(!d.cancel(at, aesy.core.count(root, "transfer"), id), "refused"),
+        "cancel" => {
+            let no = aesy.core.count(root, "transfer")
+            // Sin número es todo: si no se le avisa, el otro equipo sigue mandando el resto de la carpeta que se le pidió.
+            if no is .None { let _ = d.core.send(at, id, .FileStop, mut queue) }
+            no_if(!d.cancel(at, no, id), "refused")
+        }
         "connect" => d.set_host(aesy.core.text(root, "host") ?? "", aesy.core.flag(root, "on") ?? true),
         // Salir a buscar ahora: alguien está mirando a ver quién aparece.
         "seek" => { d.shout = true; d.announce_at = 0; .None }

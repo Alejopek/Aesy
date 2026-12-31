@@ -20,24 +20,30 @@ fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
         .Forget(_) | .Clear => .Some(.Drop),
         .Allow { on, .. } | .Filter { on, .. } | .RemoteMedia(on) | .WebCovers(on) => .Some(if on { .On } else { .Off }),
         .Pair(_) | .Confirm { .. } | .AllowThen { .. } | .Paint(_) | .Motion(_) | .Language(_) | .Speed(_) => .Some(.On),
-        .Reject(_) | .Cancel(_) => .Some(.Close),
+        .Reject(_) | .Cancel(_) | .StopAll(_) => .Some(.Close),
         .HushMe => .Some(.Hush),
         _ => .None,
     }
 }
 
-/// Lo que pasó solo: alguien llegó o se fue, o terminó una transferencia. La primera vez no suena nada.
+/// Lo que pasó solo: alguien llegó o se fue, o empezó o terminó una tanda de archivos. La primera vez no suena nada.
 fn State.sound_changes(mut s: State, first: bool, mut cmds: native.Cmds<Msg>) {
     let present = [d.id.clone() for d in s.model.devices if d.paired && d.online]
-    let moving = [t.no for t in s.model.transfers if t.progress is .Active]
     let cue: Option<aesy.sound.Cue> = .None
     if present.any({ id => !s.present.contains(id) }) { cue = .Some(.Join) }
     else if s.present.any({ id => !present.contains(id) }) { cue = .Some(.Leave) }
-    if moving.any({ no => !s.moving.contains(no) }) { cue = .Some(.Send) }
-    for t in s.model.transfers {
-        if s.moving.contains(t.no) && !(t.progress is .Active) { cue = .Some(if t.progress is .Done { .Done } else { .Fail }) }
-    }
+    // La vuelta que la cierra pudo no llegar, si la app estuvo escondida.
+    s.sound_end(mut cmds)
+    let waiting = s.batch.ending()
+    if s.batch.hear(s.model.transfers, cmds.time().to_u64() * 1000000) is .Some(tide) { cue = .Some(cue_of(tide)) }
+    if s.batch.ending() && !waiting { cmds.after(650.0, .Lull) }
     s.present = present
-    s.moving = moving
     if !first && cue is .Some(c) { s.cue(c, mut cmds) }
+}
+
+priv fn cue_of(tide: aesy.model.Tide) -> aesy.sound.Cue { match tide { .Start => .Send, .End => .Done, .Fail => .Fail } }
+
+/// Hace un rato que no pasa ningún archivo.
+fn State.sound_end(mut s: State, mut cmds: native.Cmds<Msg>) {
+    if s.batch.settle(cmds.time().to_u64() * 1000000) is .Some(tide) { cmds.haptic(.Success); s.cue(cue_of(tide), mut cmds) }
 }

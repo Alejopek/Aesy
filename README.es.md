@@ -32,7 +32,7 @@ Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Li
 |---|---|
 | **Notificaciones** | Las ves en la PC, agrupadas por app y con sus imágenes. Respondé, usá sus botones o descartalas. |
 | **Archivos y carpetas** | Arrastralos a la ventana o compartilos desde Android. Entre dos Aesy, las carpetas conservan su estructura y quien manda sabe qué llegó entero. En los dos elegís en qué carpeta se guarda. |
-| **Carpetas compartidas** | Mirá desde un equipo las carpetas que elegiste compartir en el otro, bajá archivos y dejá otros ahí. No se borra ni se pisa nada. |
+| **Carpetas compartidas** | Mirá desde un equipo las carpetas que elegiste compartir en el otro, bajá archivos o carpetas enteras y dejá otros ahí. No se borra ni se pisa nada. |
 | **Portapapeles y texto** | Copiás de un lado y pegás del otro, y desde los dos ves lo último que copiaste en la PC. Los enlaces se abren en el navegador. |
 | **Touchpad y teclado** | El teléfono mueve el puntero, con gestos de dos y tres dedos, y escribe en cualquier idioma. |
 | **Música y volumen** | Manejás lo que suena, en los dos sentidos y con su carátula. |
@@ -48,7 +48,7 @@ llamadas, comandos remotos y diapositivas. [Qué anda y cómo se comprobó](docs
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/phone-dark.webp">
-  <img src="docs/img/phone-light.webp" alt="La app: inicio, touchpad, permisos y ajustes.">
+  <img src="docs/img/phone-light.webp" alt="La app: el inicio, las carpetas compartidas de la PC con un dibujo por tipo de archivo, y lo copiado en ella como papelitos.">
 </picture>
 </div>
 

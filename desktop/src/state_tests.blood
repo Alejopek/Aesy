@@ -329,7 +329,7 @@ test "cada acción pide su sonido, y apagado no pide ninguno" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)
     s.prefs.sound = true
-    s.sound_changes(true)
+    s.sound_changes(true, 0)
     assert s.orders.is_empty()
     let steps: Vec<(Msg, str)> = [(.Open(.Settings), "page"), (.Open(.Device), "page"), (.Permits, "open"), (.Permits, "close"), (.Fold, "close"), (.Fold, "open"), (.Sound(true), "on"), (.Rail, "close"), (.Rail, "open"), (.Type(.Address), "open")]
     for (msg, cue) in steps {
@@ -339,8 +339,8 @@ test "cada acción pide su sonido, y apagado no pide ninguno" {
     }
     s.orders = []
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, false, true)}]}", 0)
-    s.sound_changes(false)
-    s.sound_changes(false)
+    s.sound_changes(false, 0)
+    s.sound_changes(false, 0)
     assert s.orders.len() == 1 && s.orders[0].line == order("play", { mut o => o.field_str("cue", "leave") }).line
     press(mut s, .Sound(false))
     s.orders = []
@@ -642,8 +642,9 @@ test "CA-4: tocar un archivo lo pide, y si no se puede mandar se dice" {
     connected(mut s, sharer(A))
     press(mut s, .Folders)
     press(mut s, .FolderGo(["F"]))
-    press(mut s, .Send { id: A, message: .FileAsk(["F", "a.txt"]) })
-    assert s.orders[2].line == asks(A, .FileAsk(["F", "a.txt"])) && s.toast == "Downloading a.txt"
+    answered(mut s, A, "{\"path\":[\"F\"],\"entries\":[{\"name\":\"a.txt\",\"size\":1}]}")
+    press(mut s, .Enter("a.txt"))
+    assert s.orders[2].line == asks(A, .FileAsk { path: ["F"], names: ["a.txt"] }) && s.toast == "Downloading a.txt"
     answered(mut s, A, "{\"path\":[\"F\",\"a.txt\"],\"why\":\"gone\"}")
     assert s.toast.starts_with("Could not download it.") && looking(s) == ["F"]
 }
@@ -758,11 +759,12 @@ test "LI-1: con 1000 nombres se dibujan de a 100" {
     for (page, first) in [(0u64, 0u64), (9, 900)] {
         press(mut s, .FolderPage(page))
         let scene = drawn(s, 900.0)
-        let list = body.child("list$page")
-        assert scene.rect_of(list.child("e$first").child("hit")) is .Some(_)
-        assert scene.rect_of(list.child("e${first + 99}").child("hit")) is .Some(_)
-        assert scene.rect_of(list.child("e${first + 100}").child("hit")) is .None
-        if first > 0 { assert scene.rect_of(list.child("e${first - 1}").child("hit")) is .None }
+        let list = body.child("pane").child("list$first").child("all").child("in")
+        // Por nombre van salteados: `n0`, `n1`, `n10`…
+        let shown = 0u64
+        for i in 0..1000 { if scene.rect_of(list.child("en$i").child("hit")) is .Some(_) { shown += 1 } }
+        assert shown == 100 && s.in_view().0 == first
+        for e in s.in_view().1 { assert scene.rect_of(list.child("e${e.name}").child("hit")) is .Some(_) }
         assert scene.rect_of(body.child("pages")) is .Some(_) && scene.rect_of(body.child("cut")) is .Some(_)
     }
 }
@@ -778,8 +780,8 @@ test "a 400 de ancho todo entra, con nombres y caminos largos" {
     let card = card_id(board_id(A), .Folders)
     let scene = drawn(s, 400.0)
     let body = card.child("body")
-    for id in [card, body.child("here").child("send"), body.child("list0").child("e0").child("hit"), card.child("head").child("tools"), card.child("head").child("tools").child("close").child("hit")] { assert inside(scene, id, 400.0) }
-    let path = body.child("path")
+    for id in [card, body.child("here").child("send"), body.child("pane").child("list0").child("all").child("in").child("e$long").child("hit"), body.child("bar").child("sort").child("hit"), body.child("bar").child("view").child("hit"), card.child("head").child("tools"), card.child("head").child("tools").child("close").child("hit")] { assert inside(scene, id, 400.0) }
+    let path = body.child("bar").child("path")
     let crumbs: u64 = 0
     for line in 0..4 {
         for i in 0..4 {

@@ -41,6 +41,8 @@ linear struct Daemon {
     next_client: u64 = 1
     downloads: str
     jobs: Vec<Job> = []
+    /// Queda un paso de la cola por dar ya, sin esperar ningún evento.
+    more_jobs: bool = false
     transfers: Vec<Transfer>
     last_transfer: u64 = 0
     desk: Desk
@@ -280,6 +282,7 @@ fn Daemon.announce(mut d: Daemon, at: aesy.core.Now) needs { World } {
 }
 
 fn Daemon.wait_ms(d: Daemon, at: aesy.core.Now) -> u64 {
+    if d.more_jobs { return 0 }
     let next = std.num.min(d.addresses_at, d.announce_at)
     for i in 0..d.transfers.len_linear() { next = std.num.min(next, d.transfers[i].until) }
     let own = if next > at.mono { next - at.mono } else { 0 }

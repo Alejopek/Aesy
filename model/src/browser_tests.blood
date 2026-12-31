@@ -40,3 +40,40 @@ test "las compartidas de esta PC y lo que muestra otro equipo" {
     let line = "{\"event\":\"packet\",\"id\":\"a\",\"packet\":{\"type\":\"aesy.folder\",\"body\":{\"path\":[]}}}"
     assert m.apply(std.json.Value.parse(line) catch { _ => .Null }, 0) == .Some(.Folder { id: "a", folder: aesy.core.Folder { path: [] } })
 }
+
+priv fn listed(files: Vec<(str, Option<u64>, u64)>) -> Browser {
+    let b = Browser { device: "a" }
+    let _ = b.go(["F"], 0)
+    let _ = b.hear("a", aesy.core.Folder { path: ["F"], entries: [aesy.core.Entry { name: n.clone(), size, modified } for (n, size, modified) in files] })
+    b
+}
+
+priv fn names(b: Browser) -> Vec<str> { if b.folder is .Some(f) { [e.name.clone() for e in f.entries] } else { [] } }
+
+test "se ordena por lo que se elija, con las carpetas primero, y tocarlo de nuevo lo da vuelta" {
+    let b = listed([("b.mp4", .Some(9), 1), ("Zeta", .None, 5), ("A.jpg", .Some(1), 3), ("c.JPG", .Some(5), 2), ("alfa", .None, 4)])
+    assert names(b) == ["alfa", "Zeta", "A.jpg", "b.mp4", "c.JPG"]
+    let steps: Vec<(By, Vec<str>)> = [(.Date, ["Zeta", "alfa", "A.jpg", "c.JPG", "b.mp4"]), (.Size, ["alfa", "Zeta", "b.mp4", "c.JPG", "A.jpg"]), (.Kind, ["alfa", "Zeta", "A.jpg", "c.JPG", "b.mp4"])]
+    for (by, want) in steps { b.sort(b.order.tap(by)); assert names(b) == want }
+    b.sort(b.order.tap(.Name))
+    b.sort(b.order.tap(.Name))
+    assert b.order == Order { by: .Name, back: true } && names(b) == ["Zeta", "alfa", "c.JPG", "b.mp4", "A.jpg"]
+    for o in [Order {}, Order { by: .Size, back: true }, Order { by: .Kind }] { assert Order.parse(o.encode()) == o }
+    assert Order.parse("--date") == Order {} && Order.parse("") == Order {}
+}
+
+test "lo marcado se va al cambiar de carpeta, y lo que ya no está se desmarca solo" {
+    let b = listed([("a", .Some(1), 0), ("b", .Some(1), 0), ("c", .None, 0)])
+    for n in ["a", "c", "a", "b"] { b.toggle(n) }
+    assert b.picks == ["c".clone(), "b"]
+    let _ = b.hear("a", aesy.core.Folder { path: ["F"], entries: [aesy.core.Entry { name: "c" }] })
+    assert b.picks == ["c".clone()] && b.take(b.picks.clone()) == .FileAsk { path: ["F"], names: ["c"] } && b.picks.is_empty()
+    b.toggle("c")
+    let _ = b.go([], 1)
+    assert b.picks.is_empty()
+}
+
+test "qué es un archivo se sabe por cómo termina" {
+    let cases: Vec<(str, Option<u64>, Kind)> = [("a.JPG", .Some(1), .Image), ("a.jpg", .None, .Folder), ("jpg", .Some(1), .Other), ("x.tar.gz", .Some(1), .Archive), ("n.", .Some(1), .Other), ("v.kt", .Some(1), .Code)]
+    for (name, size, kind) in cases { assert kind_of(aesy.core.Entry { name: name.clone(), size }) == kind }
+}

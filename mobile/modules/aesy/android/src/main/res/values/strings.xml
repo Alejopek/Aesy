@@ -44,7 +44,14 @@
     <string name="aesy_transfer_cancel">Cancel</string>
     <string name="aesy_transfer_receiving">Receiving %1$s</string>
     <string name="aesy_transfer_sending">Sending %1$s</string>
-    <string name="aesy_transfer_done">Completed: %1$s</string>
+    <plurals name="aesy_transfer_received">
+        <item quantity="one">%1$d file received</item>
+        <item quantity="other">%1$d files received</item>
+    </plurals>
+    <plurals name="aesy_transfer_sent">
+        <item quantity="one">%1$d file sent</item>
+        <item quantity="other">%1$d files sent</item>
+    </plurals>
     <string name="aesy_transfer_failed">Failed: %1$s</string>
     <string name="aesy_transfer_ignored">The other device did not take it. Check that it allows files.</string>
     <string name="aesy_transfer_full">No space left</string>

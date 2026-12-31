@@ -173,7 +173,26 @@ fn paint_fillet(mut c: ui.canvas.Ctx, r: f32, mirrored: bool, ink: ui.Color) {
 
 /// La gota que sale del panel y abraza al equipo elegido, vista con el panel a la derecha: `edge` es su borde y `from` y
 /// `to` son la punta y la cola del que viaja. `flip` la dibuja con el panel abajo.
-fn paint_bay(mut c: ui.canvas.Ctx, edge: f32, deep: f32, from: f32, to: f32, half: f32, flip: bool, ink: ui.Color) {
+fn paint_bay(mut c: ui.canvas.Ctx, b: Bay, flip: bool, ink: ui.Color) {
+    let spots = b.outline()
+    for i in 1..spots.len() {
+        let (a, z) = (spots[i - 1], spots[i])
+        if z.y - a.y < 0.01 { continue }
+        // Transparente, el trazo que tapa los dientes se vería como un borde.
+        if ink.a >= 1.0 { c.line(if flip { pt(a.y, a.x) } else { a }, if flip { pt(z.y, z.x) } else { z }, hem(ink)) }
+        if flip { strip(mut c, pt(a.y, a.x), pt(z.y, z.x), pt(z.y, b.edge), pt(a.y, b.edge), ink, ink, true) }
+        else { strip(mut c, a, z, pt(b.edge, z.y), pt(b.edge, a.y), ink, ink, true) }
+    }
+}
+
+/// `edge`: dónde empieza el panel. `deep`: cuánto sale de él; 0, nada. `from` y `to`: la punta y la cola del que viaja.
+@derive(Copy)
+struct Bay { edge: f32, deep: f32, from: f32, to: f32, half: f32 }
+
+/// Su borde, de arriba abajo.
+priv fn Bay.outline(b: Bay) -> Vec<ui.canvas.Pt> {
+    let Bay { edge, deep, from, to, half } = b
+    if deep <= 0.0 { return [] }
     let bend = std.num.min<f32>(16.0, deep * 0.4)
     let r = std.num.min<f32>(half * 0.82, deep - bend)
     let top = std.num.min<f32>(from, to) - half
@@ -186,12 +205,42 @@ fn paint_bay(mut c: ui.canvas.Ctx, edge: f32, deep: f32, from: f32, to: f32, hal
     for i in 0..(n + 1) { let a = TAU * 0.25 * i.to_f32() / n.to_f32(); spots.push(pt(x0 + r - r * std.f32.sin(a), top + r - r * std.f32.cos(a))) }
     for i in 0..(n + 1) { let a = TAU * 0.25 * i.to_f32() / n.to_f32(); spots.push(pt(x0 + r - r * std.f32.cos(a), low - r + r * std.f32.sin(a))) }
     for i in 0..(n + 1) { let a = TAU * 0.25 * i.to_f32() / n.to_f32(); spots.push(pt(edge - bend + bend * std.f32.sin(a), low + bend - bend * std.f32.cos(a))) }
-    for i in 1..spots.len() {
-        let (a, b) = (spots[i - 1], spots[i])
-        if b.y - a.y < 0.01 { continue }
-        c.line(if flip { pt(a.y, a.x) } else { a }, if flip { pt(b.y, b.x) } else { b }, hem(ink))
-        if flip { strip(mut c, pt(a.y, a.x), pt(b.y, b.x), pt(b.y, edge), pt(a.y, edge), ink, ink, true) }
-        else { strip(mut c, a, b, pt(edge, b.y), pt(edge, a.y), ink, ink, true) }
+    spots
+}
+
+/// Lo que se piensa con la barra al costado, llevado a la barra acostada.
+priv fn laid(x: f32, y: f32, flip: bool) -> ui.canvas.Pt { if flip { pt(y, x) } else { pt(x, y) } }
+
+priv fn slab(mut c: ui.canvas.Ctx, flip: bool, ink: ui.Color, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if x1 > x0 && y1 > y0 { strip(mut c, laid(x0, y0, flip), laid(x1, y0, flip), laid(x1, y1, flip), laid(x0, y1, flip), ink, ink, true) }
+}
+
+/// Todo lo que rodea al panel, menos la gota que sale de él: la barra, los márgenes y lo que falta en las esquinas. En vidrio va
+/// aparte, porque tapa más que el panel. `long` es el lado de la barra y `wide` el otro; `margin` y `r`, los del panel.
+fn paint_frame(mut c: ui.canvas.Ctx, wide: f32, long: f32, b: Bay, margin: f32, r: f32, flip: bool, ink: ui.Color) {
+    let spots = b.outline()
+    if spots.is_empty() { slab(mut c, flip, ink, 0.0, 0.0, b.edge, long) }
+    else {
+        slab(mut c, flip, ink, 0.0, 0.0, b.edge, spots[0].y)
+        slab(mut c, flip, ink, 0.0, spots[spots.len() - 1].y, b.edge, long)
+        for i in 1..spots.len() {
+            let (a, z) = (spots[i - 1], spots[i])
+            if z.y - a.y >= 0.01 { strip(mut c, laid(a.x, a.y, flip), laid(z.x, z.y, flip), laid(0.0, z.y, flip), laid(0.0, a.y, flip), ink, ink, true) }
+        }
+    }
+    let (left, right, top, low) = (b.edge, wide - margin, margin, long - margin)
+    slab(mut c, flip, ink, right, 0.0, wide, long)
+    slab(mut c, flip, ink, left, 0.0, right, top)
+    slab(mut c, flip, ink, left, low, right, long)
+    for (x, y, sx, sy) in [(left, top, 1.0f32, 1.0f32), (right, top, -1.0, 1.0), (left, low, 1.0, -1.0), (right, low, -1.0, -1.0)] {
+        let was = laid(x + sx * r, y, flip)
+        for i in 1u64..9 {
+            let a = TAU * 0.25 * i.to_f32() / 8.0
+            // Medio punto debajo del panel: si solo se tocaran, por los bordes suavizados se colaría un hilo del fondo.
+            let here = laid(x + sx * (r - (r - 0.5) * std.f32.sin(a)), y + sy * (r - (r - 0.5) * std.f32.cos(a)), flip)
+            c.tri_solid(laid(x, y, flip), was, here, ink, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+            was = here
+        }
     }
 }
 

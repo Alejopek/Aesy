@@ -19,9 +19,11 @@ struct Look {
     error: ui.Color
     on_error: ui.Color
     tones: Dyes
-    /// Cuánto tapan la ventana y el panel que va encima. En vidrio, menos de 1.
-    pane: f32 = 1.0
-    sheet: f32 = 1.0
+    /// Cuánto se volvió de vidrio, de 0 a 1.
+    glass: f32 = 0.0
+    /// El panel del medio, y el marco que lo rodea con la barra. En vidrio dejan pasar parte de lo de atrás.
+    panel: ui.Color
+    frame: ui.Color
     /// Segundos de vida de la ventana: mueve lo que nunca se queda quieto. Con el movimiento apagado no avanza.
     time: f32
 }
@@ -39,26 +41,27 @@ struct Paint { base: aesy.theme.Palette, tones: aesy.theme.Tones, clearest: f32 
 
 fn Paint.of(p: aesy.theme.Palette) -> Paint { Paint { base: p, tones: p.tones(), clearest: clearest(p) } }
 
-/// Lo menos que puede tapar el vidrio con esta paleta sin que un fondo blanco o negro se coma el texto. Con las de poco
+/// Lo menos que puede tapar el panel con esta paleta sin que un fondo blanco o negro se coma el texto. Con las de poco
 /// contraste entre fondo y letra es bastante más que con las otras.
 fn clearest(p: aesy.theme.Palette) -> f32 {
     for i in 50..100 {
         let pane = i.to_f32() / 100.0
         if ![0x000000u32, 0xffffff].any({ behind =>
-            let back = aesy.theme.blend(behind, p.surface, pane.to_f64())
-            let sheet = aesy.theme.blend(back, p.surface_low, SHEET.to_f64())
-            [back, sheet].any { under => aesy.theme.contrast(p.on_surface, under) < 4.6 || aesy.theme.contrast(aesy.theme.blend(p.on_surface_variant, p.on_surface, FIRMER.to_f64()), under) < 4.6 }
+            let panel = aesy.theme.blend(behind, p.surface, pane.to_f64())
+            let frame = aesy.theme.blend(behind, p.surface_high, framed(pane).to_f64())
+            [panel, frame].any { under => aesy.theme.contrast(p.on_surface, under) < 4.6 || aesy.theme.contrast(aesy.theme.blend(p.on_surface_variant, p.on_surface, FIRMER.to_f64()), under) < 4.6 }
         }) { return pane }
     }
     1.0
 }
 
-/// Lo que tapa el fondo de vidrio si Caelestia no dice otra cosa, y lo que suma el panel.
+/// Lo que tapa el panel de vidrio si Caelestia no dice otra cosa.
 const PANE: f32 = 0.7
-priv const SHEET: f32 = 0.35
+/// El marco deja pasar menos, y es del tono de las tarjetas: así la barra se distingue con un fondo claro y con uno negro.
+priv fn framed(pane: f32) -> f32 { 1.0 - (1.0 - pane) * 0.3 }
 /// En vidrio, cuánto se acerca el texto secundario al principal. Sin esto, para leerlo habría que tapar más el fondo.
 priv const FIRMER: f32 = 0.6
-/// La ventana tiene dos capas: con la opacidad de un panel de Caelestia taparía más que él.
+/// Encima del panel van tarjetas que no dejan pasar nada: con la opacidad de los de Caelestia taparía más que ellos.
 priv const CLEARER: f32 = 0.1
 
 /// Sigue a la opacidad de los paneles de Caelestia, la base de `shell.json`.
@@ -70,7 +73,13 @@ fn pane_of(shell: str) -> f32 {
     PANE
 }
 
-fn Look.glass(k: Look, pane: f32, part: f32) -> Look { Look { pane: mix(1.0, std.num.max<f32>(pane, k.clearest), ui.clamp01(part)), sheet: mix(1.0, SHEET, ui.clamp01(part)), soft: ui.Color.mix_srgb(k.soft, k.ink, FIRMER * ui.clamp01(part)), ..k } }
+fn Look.glass(k: Look, pane: f32, part: f32) -> Look {
+    let part = ui.clamp01(part)
+    let pane = std.num.max<f32>(pane, k.clearest)
+    let panel = ui.Color.mix_srgb(k.low, k.surface, part).with_alpha(mix(1.0, pane, part))
+    let frame = ui.Color.mix_srgb(k.surface, k.high, part).with_alpha(mix(1.0, framed(pane), part))
+    Look { glass: part, panel, frame, soft: ui.Color.mix_srgb(k.soft, k.ink, FIRMER * part), ..k }
+}
 
 /// Un cambio de paleta pasa por todos los tonos del medio, sin reiniciar nada.
 fn Look.between(from: Paint, to: Paint, t: f32, time: f32) -> Look {
@@ -84,6 +93,7 @@ fn Look.between(from: Paint, to: Paint, t: f32, time: f32) -> Look {
     }
     Look {
         dark: b.dark, tones, time, clearest: mix(from.clearest, to.clearest, t)
+        panel: blend(a.surface_low, b.surface_low, t), frame: blend(a.surface, b.surface, t)
         surface: blend(a.surface, b.surface, t), low: blend(a.surface_low, b.surface_low, t), high: blend(a.surface_high, b.surface_high, t)
         ink: blend(a.on_surface, b.on_surface, t), soft: blend(a.on_surface_variant, b.on_surface_variant, t), line: blend(a.outline, b.outline, t)
         primary: blend(a.primary, b.primary, t), on_primary: blend(a.on_primary, b.on_primary, t)

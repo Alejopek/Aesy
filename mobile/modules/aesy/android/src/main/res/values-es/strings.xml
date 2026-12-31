@@ -44,7 +44,14 @@
     <string name="aesy_transfer_cancel">Cancelar</string>
     <string name="aesy_transfer_receiving">Recibiendo %1$s</string>
     <string name="aesy_transfer_sending">Enviando %1$s</string>
-    <string name="aesy_transfer_done">Completado: %1$s</string>
+    <plurals name="aesy_transfer_received">
+        <item quantity="one">%1$d archivo recibido</item>
+        <item quantity="other">%1$d archivos recibidos</item>
+    </plurals>
+    <plurals name="aesy_transfer_sent">
+        <item quantity="one">%1$d archivo enviado</item>
+        <item quantity="other">%1$d archivos enviados</item>
+    </plurals>
     <string name="aesy_transfer_failed">Falló: %1$s</string>
     <string name="aesy_transfer_ignored">El otro equipo no lo aceptó. Fijate que tenga permitidos los archivos.</string>
     <string name="aesy_transfer_full">No queda lugar</string>

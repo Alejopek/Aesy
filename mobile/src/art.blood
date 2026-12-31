@@ -1,0 +1,142 @@
+namespace app
+
+// Los dibujos grandes: la carpeta, los papelitos y lo que se muestra cuando no hay nada. De la misma mano que la escena:
+// formas blandas que flotan.
+
+/// Un renglón escrito, de punta a punta.
+priv fn dash(from: f32, to: f32, y: f32, half: f32) -> str { ribbon([Knot { x: from, y, half }, Knot { x: to, y, half }]) }
+
+/// Los contornos de una carpeta de `w` por `h`. No cambian: al pintarlos solo se ubican, y calcularlos en cada cuadro costaba
+/// casi tanto como todo el resto del inicio. Lo único que ondea es el bolsillo, y trae su vuelta completa ya hecha.
+struct FolderShape { w: f32, h: f32, tab: str, body: str, sheet: str, lines: [str; 2], pockets: Vec<str> }
+
+fn folder_shape(w: f32, h: f32, steps: u64) -> FolderShape {
+    let r = h * 0.15
+    let (a, b) = (w * 0.36, h * 0.50)
+    FolderShape {
+        w, h
+        tab: box_path(0.0, 0.0, w * 0.46, h * 0.34, h * 0.11), body: box_path(0.0, h * 0.12, w, h * 0.88, r)
+        sheet: box_path(-a * 0.5, -b * 0.5, a, b, 6.0), lines: [dash(-a * 0.30, a * 0.28, -b * 0.32, 1.5), dash(-a * 0.30, a * 0.10, 7.0 - b * 0.32, 1.5)]
+        pockets: [pocket_path(0.0, 0.0, w, h * 0.54, r, h * 0.035, TAU * i.to_f32() / steps.to_f32()) for i in 0..steps]
+    }
+}
+
+/// Una carpeta que se entreabre. `lift` es cuánto asoman las hojas por encima de la tapa, en puntos.
+fn folder_art(mut c: Ink, f: FolderShape, x: f32, y: f32, scale: f32, lift: f32, back: native.Color, front: native.Color, paper: native.Color, time: f32) {
+    let top = y + f.h * 0.46 * scale
+    c.fill_at(f.tab, back, Spot { x, y, scale })
+    c.fill_at(f.body, back, Spot { x, y, scale })
+    // Las hojas van detrás de la tapa, cada una a su ritmo.
+    if lift > 0.0 {
+        for i in 0u64..3 {
+            let n = i.to_f32()
+            let up = lift * (1.0 + 0.25 * std.f32.sin(time * 1.4 + n * 2.1))
+            let at = Spot { x: x + f.w * scale * (0.29 + 0.21 * n), y: top - up + (f.h * 0.25 - 4.0) * scale, scale, turn: -9.0 + 9.0 * n + 2.5 * std.f32.sin(time * 0.9 + n) }
+            c.fill_at(f.sheet, paper.mix(back, 0.20 - 0.10 * n), at)
+            for line in f.lines { c.fill_at(line, back.mix(paper, 0.1), at) }
+        }
+    }
+    // Un filo claro en la superficie, y la tapa encima.
+    let n = f.pockets.len()
+    let pocket = f.pockets[(time * 1.6 / TAU * n.to_f32()).to_u64() % n].clone()
+    c.fill_at(pocket, front.mix(back, 0.7), Spot { x, y: top - 2.5 * scale, scale })
+    c.fill_at(pocket, front, Spot { x, y: top, scale })
+}
+
+/// Un papelito de alto `PAPER`, con su borde y sus renglones.
+priv const PAPER: f32 = 86.0
+struct PaperShape { rim: str, sheet: str, lines: [str; 4] }
+
+priv fn paper_shape() -> PaperShape {
+    let (w, h) = (PAPER * 0.72, PAPER * 0.86)
+    PaperShape {
+        rim: box_path(-w * 0.5 - 3.0, -h * 0.5 - 3.0, w + 6.0, h + 6.0, 14.0), sheet: box_path(-w * 0.5, -h * 0.5, w, h, 12.0)
+        lines: [dash(-w * 0.30, w * 0.30, -h * 0.24, 2.4), dash(-w * 0.30, w * 0.24, -h * 0.07, 2.4), dash(-w * 0.30, w * 0.30, h * 0.10, 2.4), dash(-w * 0.30, w * 0.02, h * 0.27, 2.4)]
+    }
+}
+
+/// Lo que se calcula una sola vez, al abrir.
+struct Drawings { folder: FolderShape, paper: PaperShape, pool: str }
+fn drawings() -> Drawings { Drawings { folder: folder_shape(108.0, 80.0, 32), paper: paper_shape(), pool: body_path(0.0, 0.0, 62.0, 46.0, 0.6, 3.0, 0.0) } }
+
+/// Tres papelitos apilados que se deslizan unos sobre otros.
+fn papers_art(mut c: Ink, p: PaperShape, cx: f32, cy: f32, size: f32, back: native.Color, paper: native.Color, ink: native.Color, time: f32) {
+    for i in 0u64..3 {
+        let f = i.to_f32()
+        let slide = std.f32.sin(time * 0.9 + f * 2.1)
+        let at = Spot { x: cx + size * 0.21 * (f - 1.0) + 4.0 * slide, y: cy + size * 0.05 * (1.0 - f) + 2.5 * std.f32.sin(time * 1.2 + f), scale: size / PAPER, turn: 12.0 * (f - 1.0) + 2.0 * slide }
+        // Un borde del color de atrás los despega entre sí.
+        c.fill_at(p.rim, back, at)
+        c.fill_at(p.sheet, paper.mix(back, 0.55 - 0.275 * f), at)
+        if i == 2 { for line in 0u64..4 { c.fill_at(p.lines[line], ink.fade(if line == 0 { 1.0 } else { 0.45 }), at) } }
+    }
+}
+
+@derive(Copy, Eq)
+enum Void { Waiting, Empty, Unshared, Cut, Trouble, Blank }
+
+const VOID_TALL: f32 = 232.0
+
+/// Una gota: la cola arriba y el peso abajo.
+priv fn drip(mut c: Ink, x: f32, y: f32, r: f32, ink: native.Color) {
+    c.fill(ribbon([{
+        let t = i.to_f32() / 10.0
+        Knot { x, y: y - r * 2.2 * (1.0 - t), half: r * t * t }
+    } for i in 0..11]), ink)
+    c.dot(x, y, r, ink)
+}
+
+/// Lo que se ve cuando no hay nada para mostrar.
+fn draw_void(s: State, what: Void, k: Look, w: f32, mut v: native.View<Msg>) {
+    let time = s.clock(v)
+    let dye = k.dye(if what is .Blank { .Media } else { .Files })
+    let paper = native.rgb(0xffffff)
+    let front = dye.card.mix(dye.fill, 0.42)
+    let (x, y) = (w * 0.5, VOID_TALL * 0.5 + 5.0 * std.f32.sin(time * 0.9))
+    let c = Ink {}
+    c.fill(body_path(x, VOID_TALL * 0.5, 118.0, 104.0, 0.7, 4.0, time), dye.card)
+    // Unas burbujas sueltas alrededor.
+    for i in 0u64..4 {
+        let f = i.to_f32()
+        let a = f * 1.7 + time * 0.25
+        c.dot(x + 134.0 * std.f32.cos(a), VOID_TALL * 0.5 + 92.0 * std.f32.sin(a), 3.0 + f * 1.3, dye.fill.fade(0.55))
+    }
+    match what {
+        .Blank => papers_art(mut c, s.drawings.paper, x, y, 138.0, dye.card, paper, dye.fill, time),
+        // Los dos cuerpos de la escena, con el hilo cortado.
+        .Cut => {
+            let (a, b) = (w * 0.5 - 104.0, w * 0.5 + 100.0)
+            for (from, to) in [(a + 28.0, x - 20.0), (b - 40.0, x + 20.0)] {
+                c.fill(ribbon([{
+                    let t = i.to_f32() / 12.0
+                    Knot { x: mix(from, to, t), y: y + 38.0 * t * t + 4.0 * t * std.f32.sin(time * 2.0 + from), half: 4.2 * (1.0 - t) + 0.9 }
+                } for i in 0..13]), dye.fill)
+            }
+            c.fill(body_path(a, y, 30.0, 50.0, 0.0, 1.4, time), k.tint)
+            c.fill(body_path(b, y + 2.0, 52.0, 39.0, 0.0, 1.4, time + 2.0), k.tint)
+            c.icon(.Phone, 28.0, k.on_tint, Spot { x: a, y })
+            c.icon(.Computer, 34.0, k.on_tint, Spot { x: b, y: y + 2.0 })
+            for i in 0u64..3 { c.dot(x - 10.0 + 10.0 * i.to_f32(), y + 6.0 - 34.0 * unit(std.f32.sin(time * 3.0 - i.to_f32())), 3.5, dye.fill) }
+        }
+        _ => {
+            folder_art(mut c, s.drawings.folder, x - 73.0, y - 48.0, 1.35, if what is .Waiting { 22.0 } else { 0.0 }, dye.fill, front, paper, time)
+            if what is .Waiting {
+                for i in 0u64..3 {
+                    let up = unit(std.f32.sin(time * 4.0 - i.to_f32() * 0.9))
+                    c.dot(x - 18.0 + 18.0 * i.to_f32(), y + 36.0 - 12.0 * up, 6.0, k.ink.fade(0.55 + 0.45 * up))
+                }
+            } else if what is .Empty {
+                // Invita a dejar algo: cae una gota y la superficie hace una onda.
+                let part = time * 0.55 - std.f32.floor(time * 0.55)
+                let fall = unit(part * 1.6)
+                if fall < 1.0 { drip(mut c, x + 12.0, mix(y - 92.0, y + 2.0, fall * fall), 9.0, dye.fill) }
+                else { c.ring(x + 12.0, y + 8.0, 6.0 + 34.0 * (part - 0.625), dye.fill.fade(unit(1.0 - (part - 0.625) * 2.6)), 3.0) }
+            } else {
+                let (bx, by) = (x + 66.0, y - 44.0 + 4.0 * std.f32.sin(time * 1.7))
+                c.fill_at(s.cookie, if what is .Trouble { k.error } else { k.filled().bg }, Spot { x: bx, y: by, scale: 0.62, turn: time * 12.0 })
+                c.icon(if what is .Trouble { .Warning } else { .Plus }, 30.0, if what is .Trouble { k.on_error } else { k.filled().ink }, Spot { x: bx, y: by })
+            }
+        }
+    }
+    c.show(mut v, "art", w, VOID_TALL, native.Style {})
+}

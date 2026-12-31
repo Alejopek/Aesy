@@ -49,8 +49,9 @@ priv fn Pen.close(p: Pen) -> str { "${p.d}Z" }
 @derive(Copy)
 struct Knot { x: f32, y: f32, half: f32 }
 
-/// El contorno de una línea con grosor propio en cada punto.
-fn ribbon(knots: Vec<Knot>) -> str {
+/// El contorno de una línea con grosor propio en cada punto. `upright`: el grosor va de arriba abajo y no de través, para que
+/// una línea gorda y corta no se corra de costado al inclinarse.
+fn ribbon(knots: Vec<Knot>, upright: bool = false) -> str {
     let n = knots.len()
     if n < 2 { return "" }
     let pen = Pen {}
@@ -61,7 +62,7 @@ fn ribbon(knots: Vec<Knot>) -> str {
         let (dx, dy) = (b.x - a.x, b.y - a.y)
         let len = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 0.01)
         let k = knots[i]
-        let (nx, ny) = (dy / len * k.half, -dx / len * k.half)
+        let (nx, ny) = if upright { (0.0f32, k.half) } else { (dy / len * k.half, -dx / len * k.half) }
         pen.to(k.x + nx, k.y + ny)
         below.push((k.x - nx, k.y - ny))
     }
@@ -101,6 +102,57 @@ priv fn soft_reach(angle: f32, a: f32, b: f32) -> f32 {
 
 /// Una galleta de borde ondulado en una grilla de 100 con el centro en 0. No cambia: se gira al pintarla.
 fn cookie_path() -> str { round_path(0.0, 0.0, 72) { a => 46.0 + 2.4 * std.f32.cos(9.0 * a) } }
+
+/// El contorno de un polígono con los puntos repartidos parejo. El lienzo lo suaviza pasando una curva por ellos, y con
+/// tramos muy desparejos la curva se pasa de largo y deja púas en las esquinas.
+priv fn even_path(corners: Vec<(f32, f32)>) -> str {
+    let points: Vec<(f32, f32)> = []
+    for i in 0..corners.len() {
+        let (a, b) = (corners[i], corners[(i + 1) % corners.len()])
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+        let steps = std.num.max((std.f32.sqrt(dx * dx + dy * dy) / 6.0).to_u64(), 1)
+        for n in 0..steps {
+            let t = n.to_f32() / steps.to_f32()
+            points.push((a.0 + dx * t, a.1 + dy * t))
+        }
+    }
+    let pen = Pen { d: "C" }
+    for p in points { pen.to(p.0, p.1) }
+    // Van de a pares: si sobra uno, se repite el primero.
+    if points.len() % 2 == 1 { pen.to(points[0].0, points[0].1) }
+    pen.close()
+}
+
+/// Un cuarto de vuelta desde `from`.
+priv fn quarter(mut to: Vec<(f32, f32)>, x: f32, y: f32, r: f32, from: f32) {
+    let steps = std.num.clamp((r / 4.0).to_u64(), 2, 8)
+    for i in 0..(steps + 1) {
+        let a = TAU * (from + 0.25 * i.to_f32() / steps.to_f32())
+        to.push((x + r * std.f32.cos(a), y + r * std.f32.sin(a)))
+    }
+}
+
+/// Un rectángulo de puntas blandas. `cut` le saca la esquina de arriba a la derecha, como a una hoja doblada.
+fn box_path(x: f32, y: f32, w: f32, h: f32, r: f32, cut: f32 = 0.0) -> str {
+    let r = std.num.min<f32>(r, std.num.min<f32>(w, h) * 0.5)
+    let c: Vec<(f32, f32)> = []
+    quarter(mut c, x + r, y + r, r, 0.5)
+    if cut > 0.0 { c.push((x + w - cut, y)); c.push((x + w, y + cut)) } else { quarter(mut c, x + w - r, y + r, r, 0.75) }
+    quarter(mut c, x + w - r, y + h - r, r, 0.0)
+    quarter(mut c, x + r, y + h - r, r, 0.25)
+    even_path(c)
+}
+
+/// El doblez de esa hoja.
+fn fold_path(x: f32, y: f32, w: f32, cut: f32) -> str { even_path([(x + w - cut, y), (x + w, y + cut), (x + w - cut, y + cut)]) }
+
+/// Como `box_path`, pero el borde de arriba es la superficie de algo líquido: el bolsillo de una carpeta.
+fn pocket_path(x: f32, y: f32, w: f32, h: f32, r: f32, wave: f32, phase: f32) -> str {
+    let c: Vec<(f32, f32)> = [(x + w * i.to_f32() / 20.0, y + wave * std.f32.sin(TAU * i.to_f32() / 20.0 + phase)) for i in 0..21]
+    quarter(mut c, x + w - r, y + h - r, r, 0.0)
+    quarter(mut c, x + r, y + h - r, r, 0.25)
+    even_path(c)
+}
 
 /// Un cuerpo que respira. `ball` de 0 a 1 lo vuelve una gota redonda; `live`, cuánto se mueve el borde.
 fn body_path(x: f32, y: f32, a: f32, b: f32, ball: f32, live: f32, time: f32) -> str {

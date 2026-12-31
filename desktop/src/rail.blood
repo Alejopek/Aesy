@@ -32,15 +32,18 @@ priv fn step_of(count: u64, long: f32, flat: bool) -> f32 {
     std.num.min<f32>(usual, (long - (if flat { 190.0 } else { TOP + 150.0 })) / count.to_f32())
 }
 
-/// `long`: el largo de la barra. `edge`: dónde empieza el panel ahora. `open`: 1 a la vista, 0 escondida. `flat`:
-/// acostada arriba, en una ventana angosta.
-fn rail(s: State, k: Look, long: f32, edge: f32, open: f32, flat: bool, mut v: ui.View<Msg>) {
-    let shelf = s.shelf()
-    let step = step_of(shelf.len(), long, flat)
+/// Dónde empieza cada equipo, cuánto ocupa, y dónde van «Agregar» y «Ajustes».
+priv fn State.stops(s: State, count: u64, long: f32, flat: bool) -> (f32, f32, f32, f32) {
+    let step = step_of(count, long, flat)
     let start: f32 = if flat { 8.0 } else { TOP }
-    let add = start + step * shelf.len().to_f32() + (if flat { 26.0 } else { 30.0 })
-    let gear = long - (if flat { 34.0 } else { 40.0 })
-    let target = add
+    (start, step, start + step * count.to_f32() + (if flat { 26.0 } else { 30.0 }), long - (if flat { 34.0 } else { 80.0 }))
+}
+
+/// La gota que sale del panel hacia lo elegido. `long`: el largo de la barra. `edge`: dónde empieza el panel ahora. `flat`:
+/// acostada arriba, en una ventana angosta.
+fn bay_of(s: State, long: f32, edge: f32, flat: bool, mut v: ui.View<Msg>) -> Bay {
+    let shelf = s.shelf()
+    let (start, step, target, gear) = s.stops(shelf.len(), long, flat)
     let half: f32 = if flat { 26.0 } else { 40.0 }
     match s.page {
         .Settings => { target = gear; half = 26.0 }
@@ -49,16 +52,22 @@ fn rail(s: State, k: Look, long: f32, edge: f32, open: f32, flat: bool, mut v: u
             if s.device() is .Some(d) { for i in 0..shelf.len() { if shelf[i].id == d.id { target = start + step * (i.to_f32() + 0.5) } } } else { half = 26.0 }
         }
     }
+    // La punta llega primero y la cola después: en el medio la gota está estirada.
+    let (from, to, half) = (v.spring("head", target, HEAD), v.spring("tail", target, TAIL), v.spring("half", half, JELLY))
+    let gap = if flat { 6.0 } else { 8.0 }
+    Bay { edge, deep: if edge > gap + 24.0 { edge - gap } else { 0.0 }, from, to, half }
+}
+
+/// `open`: 1 a la vista, 0 escondida.
+fn rail(s: State, k: Look, long: f32, bay: Bay, open: f32, flat: bool, mut v: ui.View<Msg>) {
+    let shelf = s.shelf()
+    let (start, step, add, gear) = s.stops(shelf.len(), long, flat)
     let size = if flat { ui.Size { w: long, h: STRIP + 8.0 } } else { ui.Size { w: RAIL + 12.0, h: long } }
     v.stack("rail", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { v =>
-        // La punta llega primero y la cola después: en el medio la gota está estirada.
-        let (head, tail) = (v.spring("head", target, HEAD), v.spring("tail", target, TAIL))
-        let half = v.spring("half", half, JELLY)
         let near = s.near()
         if open < 0.5 { handle(s, k, long, 1.0 - open * 2.0, near, flat, mut v) }
         if open < 0.02 { return }
-        let gap = if flat { 6.0 } else { 8.0 }
-        if edge > gap + 24.0 { v.canvas("bay", size) { mut c, _ => paint_bay(mut c, edge, edge - gap, head, tail, half, flat, k.low.with_alpha(k.sheet)) } }
+        if bay.deep > 0.0 { v.canvas("bay", size) { mut c, _ => paint_bay(mut c, bay, flat, k.panel) } }
         v.decorative()
         let brand = if flat { gear - 50.0 } else { 34.0 }
         spot(mut v, "brand", brand, 48.0, left_of(open, brand / long), flat) { v =>

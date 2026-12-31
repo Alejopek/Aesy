@@ -24,7 +24,7 @@ test "cada mensaje sobrevive a escribirlo y volver a leerlo" {
         .File(File { name: "vacío", payload: .None, folder: "viaje/día 1", sum: true }),
         .File(File { name: "x", payload: .Some(Payload { size: .None, port: 1764 }) }),
         .File(File { name: "x", payload: .None, into: ["Fotos", "día 1"] }), .Batch { files: 3, bytes: 99 },
-        .FolderAsk([]), .FolderAsk(["Fotos"]), .FileAsk(["Fotos", "a.jpg"]), .Folder(Folder { path: ["Fotos"], snag: .Some(.Gone) }),
+        .FolderAsk([]), .FolderAsk(["Fotos"]), .FileAsk { path: ["Fotos"], names: ["a.jpg", "Viaje"] }, .FileStop, .Folder(Folder { path: ["Fotos"], snag: .Some(.Gone) }),
         .Folder(Folder { path: [], entries: [Entry { name: "Fotos" }, Entry { name: "vacío", size: .Some(0), modified: 5 }], cut: true }),
         .Clipboard { text: "x\t\"y\"", at: 0 }, .Clipboard { text: "", at: 7 },
         .ClipsAsk, .ClipTake(3), .Clips([]), .Clips([Clip { no: 2, peek: "dos", from: "Redmi" }, Clip { no: 1, peek: "uno" }]),

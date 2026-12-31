@@ -2,7 +2,6 @@ package dev.aesy
 
 import android.content.Context
 import android.os.SystemClock
-import android.provider.DocumentsContract
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
@@ -15,23 +14,25 @@ class FoldersPlugin(private val context: Context, private val files: FilesPlugin
     override fun onPacket(deviceId: String, packet: JsonObj, send: (String, JsonObj) -> Unit) {
         if (packet.str("type") != "aesy.folder.request") return
         val body = packet.obj("body") ?: return
+        if (body.bool("stop") == true) return files.stopAsked(deviceId)
         val take = body["take"] != null
         val path = FilesCore.parts(body[if (take) "take" else "list"]) ?: return
-        if (take && path.size < 2) return
-        val busy = { send(deviceId, reply(path).also { it.obj("body")?.put("why", "busy") }) }
-        val room = if (take) gate.take(deviceId, files.askedWaiting(deviceId)) else gate.list(deviceId, SystemClock.elapsedRealtime())
-        if (!room) return busy()
+        // Pedir archivos no lee nada todavía: cada cosa se abre cuando le toca salir.
+        if (take) {
+            val names = FilesCore.names(body["names"]) ?: return
+            if (path.size < FilesCore.MAX_PARTS) files.enqueueAsked(deviceId, FilesCore.askedFor(path, names))
+            return
+        }
+        if (!gate.list(deviceId, SystemClock.elapsedRealtime())) return send(deviceId, FilesCore.folderReply(path, "busy"))
         try {
             worker.execute {
-                if (!take) gate.listStarted(deviceId)
+                gate.listStarted(deviceId)
                 try {
-                    if (take) give(deviceId, path) else show(deviceId, path)
+                    show(deviceId, path)
                 } catch (_: SecurityException) {
                     fail(deviceId, path, "gone")
                 } catch (_: Exception) {
                     fail(deviceId, path, "io")
-                } finally {
-                    if (take) gate.takeDone(deviceId)
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -42,12 +43,8 @@ class FoldersPlugin(private val context: Context, private val files: FilesPlugin
         worker.shutdownNow()
     }
 
-    private fun reply(path: List<String>): JsonObj = JsonObj()
-        .put("type", "aesy.folder")
-        .put("body", JsonObj().put("path", JsonArray(path.map { JsonStr(it) }.toMutableList<JsonValue>())))
-
     private fun fail(deviceId: String, path: List<String>, why: String) {
-        files.send(deviceId, reply(path).also { it.obj("body")?.put("why", why) })
+        files.send(deviceId, FilesCore.folderReply(path, why))
     }
 
     private fun show(deviceId: String, path: List<String>) {
@@ -64,23 +61,9 @@ class FoldersPlugin(private val context: Context, private val files: FilesPlugin
             if (e.modified > 0) o.put("modified", e.modified)
             o as JsonValue
         }
-        val out = reply(path)
+        val out = FilesCore.folderReply(path)
         out.obj("body")?.put("entries", JsonArray(list.toMutableList()))
         if (cut || more) out.obj("body")?.put("cut", true)
         files.send(deviceId, out)
-    }
-
-    private fun give(deviceId: String, path: List<String>) {
-        val file = Shares.find(context, path)?.takeIf { !it.dir } ?: return fail(deviceId, path, "gone")
-        val descriptor = context.contentResolver.openAssetFileDescriptor(file.uri, "r") ?: return fail(deviceId, path, "io")
-        // La fecha viaja para que el archivo llegue con la suya.
-        val modified = try {
-            context.contentResolver.query(file.uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getLong(0).takeIf { at -> at > 0 } else null }
-        } catch (_: Exception) {
-            null
-        }
-        val opened = FilesPlugin.OpenedShare(descriptor, path.last(), descriptor.length.takeIf { it >= 0 }, modified)
-        files.enqueueOpenedSend(deviceId, listOf(opened), asked = path.first())
     }
 }

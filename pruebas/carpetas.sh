@@ -11,4 +11,4 @@ ln -s "$tmp/b/privado" "$c/Fotos/enlace"; ln -s "$tmp/b/privado/clave" "$c/Fotos
 touch -d '2020-01-02' "$c/Fotos/a.txt"; head -c 30M /dev/urandom > "$c/Fotos/grande"
 ln -s "$c/Fotos" "$tmp/b/atajo"
 a allow Dos files on; b allow Uno files on
-python3 -I "$raiz/pruebas/carpetas.py" "$tmp"
+python3 -I "$raiz/pruebas/carpetas.py" "$tmp" "$pb"

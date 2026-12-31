@@ -39,8 +39,10 @@ priv fn snag_of(b: std.json.Value) -> Option<Snag> {
 pub fn is_open_name(name: str) -> bool { !name.starts_with(".") && safe_name(name) == .Some(name.clone()) }
 
 /// CA-3: una ruta viaja como lista de partes, así que no hay separadores que interpretar.
-priv fn parts_of(list: std.json.Value) -> Option<Vec<str>> {
-    if !list.is_array() || list.len() > MAX_PARTS { return .None }
+priv fn parts_of(list: std.json.Value) -> Option<Vec<str>> { names_of(list, MAX_PARTS) }
+
+priv fn names_of(list: std.json.Value, max: u64) -> Option<Vec<str>> {
+    if !list.is_array() || list.len() > max { return .None }
     let out: Vec<str> = []
     for i in 0..list.len() {
         let part = list.at_view(i)?.as_str()?
@@ -50,8 +52,12 @@ priv fn parts_of(list: std.json.Value) -> Option<Vec<str>> {
     .Some(out)
 }
 
-/// Un archivo está siempre dentro de una compartida.
-priv fn inner_parts(list: std.json.Value) -> Option<Vec<str>> { parts_of(list).filter { p => p.len() > 1 } }
+/// Lo pedido es de una sola carpeta, y no puede ser más de lo que ella mostró.
+priv fn parse_take(path: std.json.Value, names: std.json.Value) -> Option<Message> {
+    let path = parts_of(path)?
+    let names = names_of(names, MAX_ENTRIES)?
+    if names.is_empty() || path.len() == MAX_PARTS { .None } else { .Some(.FileAsk { path, names }) }
+}
 
 priv fn parse_folder(b: std.json.Value) -> Option<Folder> {
     let path = parts_of(b.get_view("path")?)?

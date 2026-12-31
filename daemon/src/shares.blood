@@ -7,7 +7,11 @@ namespace aesy.daemon
 priv const LOOK_COST: u64 = 131072
 /// shortcut: de una carpeta con más nombres se miran los primeros por orden alfabético; subirlo si alguien lo nota.
 priv const MAX_LOOKED: u64 = 5000
-priv const MAX_ASKED: u64 = 64
+/// LI-1: lo que espera salir a pedido de un equipo. El cupo es de cada uno: así ninguno deja sin lugar a otro.
+priv const MAX_ASKED: u64 = 10000
+/// Y en bytes de rutas y nombres: cada trabajo guarda los suyos, y con rutas de 16 partes largas 10000 pasan de 90 MiB.
+/// Una carpeta de 10000 archivos con rutas corrientes ocupa menos de la mitad.
+priv const MAX_ASKED_BYTES: u64 = 4194304
 
 fn here(fd: std.os.Fd) -> str { "/proc/self/fd/${fd.borrow().raw_fd()}" }
 
@@ -113,16 +117,88 @@ fn Daemon.show_folder(mut d: Daemon, at: aesy.core.Now, id: str, path: Vec<str>,
     let _ = d.core.send(at, id, .Folder(f), mut queue)
 }
 
-/// Va a la cola de siempre y se abre recién cuando le toca: si mientras tanto dejó de compartirse, no sale.
-fn Daemon.give_file(mut d: Daemon, at: aesy.core.Now, id: str, path: Vec<str>, mut queue: Vec<aesy.core.Action>) needs { World } {
+/// Lo que pesa en la cola un trabajo pedido.
+fn Job.weight(job: Job) -> u64 {
+    let bytes = job.folder.len() + job.name.len()
+    for part in job.shared { bytes += part.len() }
+    for part in job.asked { bytes += part.len() }
+    bytes
+}
+
+/// Cuántos trabajos pedidos esperan de un equipo, y cuánto pesan.
+fn Daemon.asked_waiting(d: Daemon, id: str) -> (u64, u64) {
     let waiting: u64 = 0
-    for job in d.jobs { if job.device == id && !job.shared.is_empty() { waiting += 1 } }
-    if waiting >= MAX_ASKED || d.jobs.len() >= MAX_JOBS {
-        let _ = d.core.send(at, id, .Folder(aesy.core.Folder { path: path.clone(), snag: .Some(.Busy) }), mut queue)
-        return
+    let bytes: u64 = 0
+    for job in d.jobs { if job.device == id && !job.shared.is_empty() { waiting += 1; bytes += job.weight() } }
+    (waiting, bytes)
+}
+
+/// Va a la cola de siempre y se abre recién cuando le toca: si mientras tanto dejó de compartirse, no sale.
+fn Daemon.give_files(mut d: Daemon, at: aesy.core.Now, id: str, path: Vec<str>, names: Vec<str>, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let (waiting, bytes) = d.asked_waiting(id)
+    for name in names {
+        let whole = path.clone()
+        whole.push(name.clone())
+        let no = d.next_transfer()
+        let job = Job { no, device: id.clone(), path: "", folder: "", name: name.clone(), nested: true, shared: whole.clone(), asked: whole, root: no }
+        if waiting >= MAX_ASKED || bytes + job.weight() > MAX_ASKED_BYTES { d.snag(at, job, .Busy, mut queue); continue }
+        waiting += 1
+        bytes += job.weight()
+        d.jobs.push(job)
     }
-    let name = path[path.len() - 1].clone()
-    d.jobs.push(Job { no: d.next_transfer(), device: id.clone(), path: "", folder: "", name, nested: true, shared: path.clone() })
+}
+
+/// Una vez por cada nombre pedido, aunque fallen cien de adentro.
+fn Daemon.snag(mut d: Daemon, at: aesy.core.Now, job: Job, why: aesy.core.Snag, mut queue: Vec<aesy.core.Action>) needs { World } {
+    if job.quiet { return }
+    let _ = d.core.send(at, job.device, .Folder(aesy.core.Folder { path: job.asked.clone(), snag: .Some(why) }), mut queue)
+    for k in 0..d.jobs.len() { if d.jobs[k].root == job.root { d.jobs[k].quiet = true } }
+}
+
+/// CA-3, CA-4: lo de `dir` que puede salir, sin lo oculto, sin enlaces y sin nada que no sea carpeta o archivo común, hasta
+/// `room`. Además, si algo de la lista ya no estaba y si quedó algo afuera.
+priv fn sendable(dir: str, names: Vec<str>, room: u64) -> (Vec<str>, bool, bool) needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let gone = false
+    for name in names {
+        if !aesy.core.is_open_name(name) { continue }
+        let .Ok(st) = (try std.sys.Fs.lstat("$dir/$name")) else { gone = true; continue }
+        if st.kind != .File && st.kind != .Dir { continue }
+        if out.len() >= room { return (out, gone, true) }
+        out.push(name.clone())
+    }
+    (out, gone, false)
+}
+
+/// `false`: es un archivo y hay que mandarlo. Una carpeta se cambia, en su lugar de la cola, por lo que hay adentro.
+fn Daemon.unfold(mut d: Daemon, at: aesy.core.Now, job: Job, i: u64, mut queue: Vec<aesy.core.Action>) -> bool needs { World } {
+    let .Ok(fd) = move (try open_shared(job.shared)) else { d.snag(at, job, .Gone, mut queue); return true }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(top) = (try std.sys.Fs.stat_fd(fd)) else { d.snag(at, job, .Io, mut queue); return true }
+    if top.kind == .File { return false }
+    if top.kind != .Dir { d.snag(at, job, .Gone, mut queue); return true }
+    // shortcut: la carpeta se lista entera de una vez, que `std` no da por tandas: medido en esta PC, con 10000 o con 50000 cosas frena unos 30 ms.
+    // Si se nota, leerla con `opendir` por tandas.
+    let .Ok(list) = (try std.sys.Fs.list(here(fd))) else { d.snag(at, job, .Io, mut queue); return true }
+    let folder = if job.folder.is_empty() { job.name.clone() } else { "${job.folder}/${job.name}" }
+    let deepest = job.shared.len() >= aesy.core.MAX_PARTS
+    let (waiting, bytes) = d.asked_waiting(job.device)
+    let room = if deepest { 0 } else { MAX_ASKED - std.num.min(MAX_ASKED, waiting) }
+    let (names, gone, more) = sendable(here(fd), [e.name.clone() for e in list], room)
+    let over = false
+    let inside: Vec<Job> = []
+    for name in names {
+        let shared = job.shared.clone()
+        shared.push(name.clone())
+        let child = Job { no: d.next_transfer(), device: job.device.clone(), path: "", folder: folder.clone(), name: name.clone(), nested: true, shared, asked: job.asked.clone(), quiet: job.quiet, root: job.root }
+        if bytes + child.weight() > MAX_ASKED_BYTES { over = true; break }
+        bytes += child.weight()
+        inside.push(move child)
+    }
+    let left: Option<aesy.core.Snag> = if more || over { .Some(if deepest { .Io } else { .Busy }) } else if gone { .Some(.Gone) } else { .None }
+    d.insert_jobs(i, move inside)
+    if left is .Some(why) { d.snag(at, job, why, mut queue) }
+    true
 }
 
 fn Daemon.shares_line(d: Daemon) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {

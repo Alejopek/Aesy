@@ -15,6 +15,91 @@ pub struct Browser {
     pub asked: u64 = 0
     /// La que se dejó sin esperar que contestara: si falla, ya no importa.
     pub left: Vec<str> = []
+    pub order: Order = Order {}
+    /// Lo marcado de `folder`, para bajarlo junto.
+    pub picks: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum By { Name, Date, Size, Kind }
+
+/// `back`: al revés de lo que se espera de cada uno, que es de la A a la Z, lo más nuevo y lo más grande primero.
+@derive(Copy, Eq, Show)
+pub struct Order { pub by: By = .Name, pub back: bool = false }
+
+pub fn By.name(by: By) -> str { match by { .Name => "name", .Date => "date", .Size => "size", .Kind => "kind" } }
+
+pub fn By.label(by: By, spanish: bool) -> str {
+    match by { .Name => say(spanish, "Nombre", "Name"), .Date => say(spanish, "Fecha", "Date"), .Size => say(spanish, "Tamaño", "Size"), .Kind => say(spanish, "Tipo", "Type") }
+}
+
+pub fn By.icon(by: By) -> Icon { match by { .Name => .Text, .Date => .Clock, .Size => .Weight, .Kind => .Page } }
+
+/// `date` o `-date`. Lo que no se entiende es el orden de siempre.
+pub fn Order.parse(raw: str) -> Order {
+    for by in [By.Name, .Date, .Size, .Kind] { if raw == by.name() || raw == "-${by.name()}" { return Order { by, back: raw.starts_with("-") } } }
+    Order {}
+}
+
+pub fn Order.encode(o: Order) -> str { "${if o.back { "-" } else { "" }}${o.by.name()}" }
+
+/// Tocar el que ya está lo da vuelta.
+pub fn Order.tap(o: Order, by: By) -> Order { Order { by, back: o.by == by && !o.back } }
+
+/// Qué es, por su nombre.
+@derive(Copy, Eq, Show)
+pub enum Kind { Folder, Image, Video, Audio, Page, Archive, App, Code, Other }
+
+pub fn kind_of(e: aesy.core.Entry) -> Kind {
+    if e.size is .None { return .Folder }
+    let parts = e.name.split(".")
+    match if parts.len() > 1 { parts[parts.len() - 1].lower() } else { "" } {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "heic" | "bmp" | "svg" | "tif" | "tiff" | "raw" | "dng" => .Image,
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "3gp" => .Video,
+        "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" | "wma" | "mid" => .Audio,
+        "pdf" | "doc" | "docx" | "odt" | "txt" | "md" | "rtf" | "epub" | "xls" | "xlsx" | "ods" | "csv" | "ppt" | "pptx" | "odp" => .Page,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "zst" | "bz2" | "iso" => .Archive,
+        "apk" | "apks" | "appimage" | "deb" | "rpm" | "exe" | "msi" | "flatpak" => .App,
+        "blood" | "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "json" | "html" | "css" | "sh" | "c" | "h" | "cpp" | "java" | "kt" | "go" | "lua" | "toml" | "yaml" | "yml" | "xml" | "sql" => .Code,
+        _ => .Other,
+    }
+}
+
+pub fn Kind.icon(k: Kind) -> Icon {
+    match k { .Folder => .Folder, .Image => .Image, .Video => .Film, .Audio => .Music, .Page => .Page, .Archive => .Archive, .App => .Package, .Code => .Code, .Other => .Text }
+}
+
+/// El día en que se tocó, en milisegundos. `zone`: segundos al este de UTC.
+pub fn day_text(spanish: bool, ms: u64, zone: i64) -> str {
+    // Lo dice el otro equipo: una fecha imposible no tiene que romper nada.
+    if ms > 9_000_000_000_000 { return "" }
+    let day = std.time.at_offset(std.time.Timestamp { ns: ms.to_i64() * 1_000_000 }, zone).date
+    let month = (if spanish { ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"] } else { ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] })[day.month.to_u64() - 1].clone()
+    "${day.day.to_u64()} $month ${day.year}"
+}
+
+priv fn Kind.rank(k: Kind) -> u8 { match k { .Folder => 0, .Image => 1, .Video => 2, .Audio => 3, .Page => 4, .Archive => 5, .App => 6, .Code => 7, .Other => 8 } }
+
+/// Las carpetas van siempre primero.
+pub fn Browser.sort(mut b: Browser, order: Order) {
+    b.order = order
+    let f = b.folder.clone() ?? return
+    f.entries.sort_by { x, y =>
+        if x.size.is_some() != y.size.is_some() { return if x.size is .None { .Less } else { .Greater } }
+        let first = match order.by { .Name => std.Ordering.Equal, .Date => y.modified.cmp(x.modified), .Size => (y.size ?? 0).cmp(x.size ?? 0), .Kind => kind_of(x).rank().cmp(kind_of(y).rank()) }
+        let next = if first == .Equal { x.name.lower().cmp(y.name.lower()) } else { first }
+        let next = if next == .Equal { x.name.cmp(y.name) } else { next }
+        if order.back { next.reverse() } else { next }
+    }
+    b.folder = .Some(f)
+}
+
+pub fn Browser.toggle(mut b: Browser, name: str) { if b.picks.contains(name) { b.picks.retain { p => p != name } } else { b.picks.push(name.clone()) } }
+
+/// Pide lo marcado y lo desmarca.
+pub fn Browser.take(mut b: Browser, names: Vec<str>) -> aesy.core.Message {
+    b.picks = []
+    .FileAsk { path: b.path.clone(), names: names.clone() }
 }
 
 /// Va a otra carpeta. Lo que devuelve hay que mandarlo.
@@ -22,6 +107,7 @@ pub fn Browser.go(mut b: Browser, path: Vec<str>, now: u64) -> aesy.core.Message
     b.left = if b.folder is .None { b.path.clone() } else { [] }
     b.path = path.clone()
     b.folder = .None
+    b.picks = []
     b.asked = now
     .FolderAsk(path.clone())
 }
@@ -46,7 +132,10 @@ pub fn Browser.hear(mut b: Browser, id: str, f: aesy.core.Folder) -> bool {
         let own = f.clone()
         // Más abajo no se podría bajar nada: no se ofrece entrar.
         if b.path.len() + 1 == aesy.core.MAX_PARTS { own.entries.retain { e => e.size is .Some(_) }; own.cut = own.cut || own.entries.len() < f.entries.len() }
+        b.picks.retain { p => own.entries.any({ e => e.name == p }) }
         b.folder = .Some(own)
+        let order = b.order
+        b.sort(order)
         return false
     }
     f.path != b.left && f.snag is .Some(_) && f.path.len() == b.path.len() + 1 && f.path[..b.path.len()] == b.path[..]

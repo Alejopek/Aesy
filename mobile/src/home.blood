@@ -6,8 +6,11 @@ const SIDE: f32 = 20.0
 
 /// Si hay algo que se mueve solo, y cada cuánto hay que dibujarlo.
 fn State.tempo(s: State, reduced: bool) -> Option<f32> {
-    // Solo la escena y el radar se mueven solos.
-    if !s.awake || !(s.pages.is_empty() || s.pages[s.pages.len() - 1] is .Add) { return .None }
+    if !s.awake { return .None }
+    if !s.pages.is_empty() && !(s.pages[s.pages.len() - 1] is .Add) {
+        // Además de la escena y el radar, solo se mueve sola la figura de cuando no hay nada.
+        return if s.empty_page() && s.prefs.motion is .Full && !reduced { .Some(33.0) } else { .None }
+    }
     if s.prefs.motion is .Full && !reduced { return .Some(33.0) }
     let d = s.device() ?? return .None
     if !d.online || !d.paired { return .None }
@@ -15,10 +18,21 @@ fn State.tempo(s: State, reduced: bool) -> Option<f32> {
     if d.current() is .Some(p) && p.playing == .Some(true) { .Some(1000.0) } else { .None }
 }
 
+priv fn State.empty_page(s: State) -> bool {
+    match s.pages[s.pages.len() - 1] {
+        .Folders => s.folders_link() is .None || !(s.browser is .Some(b) && b.folder is .Some(f) && f.snag is .None && !f.entries.is_empty()),
+        .Clips => s.device() is .Some(d) && (d.clips.is_empty() || !(d.online && d.paired)),
+        _ => false,
+    }
+}
+
 /// Segundos para lo que se mueve solo. Quieto: siempre el mismo.
 fn State.clock(s: State, v: native.View<Msg>) -> f32 {
     if s.prefs.motion is .Full && !v.env.reduce_motion { (v.time() % 3600000).to_f32() / 1000.0 } else { 0.0 }
 }
+
+/// Para lo que se mueve un par de puntos por segundo: entre un paso y otro el dibujo es el mismo, y Android no lo rehace.
+fn State.slow(s: State, v: native.View<Msg>) -> f32 { std.f32.floor(s.clock(v) * 8.0) / 8.0 }
 
 fn device_icon(d: aesy.model.Device) -> aesy.model.Icon { if d.kind == "phone" || d.kind == "tablet" { .Phone } else { .Computer } }
 
@@ -167,19 +181,72 @@ priv fn draw_device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: nati
         draw_transfers(s, d, k, w, mut v)
         draw_address(s, k, mut v)
     }
-    if linked && d.allows("clipboard") { draw_door(mut v, "clips", .Copy, s.t("Copiado en ${d.name}", "Copied on ${d.name}"), k, .Clips) }
-    if linked && d.folders && d.allows("files") { draw_door(mut v, "folders", .Folder, s.t("Carpetas de ${d.name}", "Folders on ${d.name}"), k, .Folders) }
-    draw_door(mut v, "permits", .Shield, s.t("Permisos de ${d.name}", "Permissions for ${d.name}"), k, .Permits)
+    if linked { draw_doors(s, d, k, w, mut v) }
+    draw_permit_door(s, d, k, mut v)
 }
 
-/// Un renglón que abre otra página.
-priv fn draw_door(mut v: native.View<Msg>, key: str, icon: aesy.model.Icon, label: str, k: Look, page: Page) {
-    v.row(key, native.Style { min_height: 60.0, padding_x: 18.0, radius: 26.0, gap: 12.0, align: .Center, background: k.high, press_background: k.low }) { v =>
-        v.on_press(.Open(page))
+/// Las dos cosas que se miran de la PC, en grande: cada una con su color y un dibujo que dice qué es.
+priv fn draw_doors(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
+    let clips = d.allows("clipboard")
+    let folders = d.folders && d.allows("files")
+    if !clips && !folders { return }
+    let wide = if clips && folders { (w - 12.0) * 0.5 - 0.5 } else { w }
+    v.row("doors", native.Style { gap: 12.0, align: .Stretch }) { v =>
+        if clips { draw_door(s, d, k, wide, false, mut v) }
+        if folders { draw_door(s, d, k, wide, true, mut v) }
+    }
+}
+
+priv const ART: f32 = 112.0
+
+priv fn draw_door(s: State, d: aesy.model.Device, k: Look, w: f32, folders: bool, mut v: native.View<Msg>) {
+    let dye = k.dye(if folders { .Files } else { .Media })
+    let key = if folders { "folders" } else { "clips" }
+    let label = if folders { s.t("Carpetas de ${d.name}", "Folders on ${d.name}") } else { s.t("Copiado en ${d.name}", "Copied on ${d.name}") }
+    v.col(key, native.Style { width: w, padding_bottom: 16.0, radius: 32.0, background: dye.card, press_scale: 0.95, press_opacity: 0.92 }) { v =>
+        v.on_press(.Open(if folders { .Folders } else { .Clips }))
         v.label(label)
         v.role(.Button)
-        draw_icon(mut v, "i", icon, 22.0, k.soft)
-        v.lines("t", label, 1, native.Style { grow: 1.0, shrink: 1.0, weight: .Medium, ..body_type(k.ink) })
+        let touch = v.spring("touch", if v.pressed() { 1.0 } else { 0.0 }, JELLY)
+        let time = s.slow(v)
+        let paper = native.rgb(0xffffff)
+        let c = Ink {}
+        // El charco de color sobre el que flota.
+        c.fill_at(s.drawings.pool, dye.card.mix(dye.fill, 0.18), Spot { x: w * 0.5, y: ART * 0.55, turn: 8.0 * std.f32.sin(time * 0.5) })
+        if folders {
+            let float = 2.0 * std.f32.sin(time * 0.9)
+            folder_art(mut c, s.drawings.folder, w * 0.5 - 54.0, 24.0 + float, 1.0, 19.0 + 3.0 * std.f32.sin(time * 0.7) + 9.0 * touch, dye.fill, dye.card.mix(dye.fill, 0.6), paper, time)
+        } else {
+            papers_art(mut c, s.drawings.paper, w * 0.5, ART * 0.56, 86.0 + 8.0 * touch, dye.card, paper, dye.fill, time + 2.0 * touch)
+        }
+        c.show(mut v, "art", w, ART, native.Style {})
+        v.col("t", native.Style { padding_x: 16.0 }) { v =>
+            v.lines("a", if folders { s.t("Carpetas", "Folders") } else { s.t("Copiado", "Copied") }, 1, head_type(k.ink))
+            v.lines("b", if folders { s.t("de ${d.name}", "on ${d.name}") } else { s.t("en ${d.name}", "on ${d.name}") }, 1, small_type(k.ink))
+        }
+    }
+}
+
+/// Los permisos: el escudo gira despacio y cada función es un punto, lleno si está encendida.
+priv fn draw_permit_door(s: State, d: aesy.model.Device, k: Look, mut v: native.View<Msg>) {
+    let label = s.t("Permisos de ${d.name}", "Permissions for ${d.name}")
+    v.row("permits", native.Style { min_height: 72.0, padding_x: 12.0, padding_y: 10.0, radius: 36.0, gap: 14.0, background: k.high, press_scale: 0.97, press_background: k.low }) { v =>
+        v.on_press(.Open(.Permits))
+        v.label(label)
+        v.role(.Button)
+        let seal = Ink {}
+        seal.fill_at(s.cookie, k.tint, Spot { x: 26.0, y: 26.0, scale: 0.53, turn: (s.slow(v) * 9.0) % 360.0 })
+        seal.icon(.Shield, 24.0, k.on_tint, Spot { x: 26.0, y: 26.0 })
+        seal.show(mut v, "i", 52.0, 52.0, native.Style {})
+        v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 6.0 }) { v =>
+            v.lines("a", s.t("Permisos", "Permissions"), 1, head_type(k.ink))
+            let dots = Ink {}
+            for i in 0..aesy.core.FEATURES.len() {
+                let x = 5.0 + 13.0 * i.to_f32()
+                if d.allows(aesy.core.FEATURES[i].name()) { dots.dot(x, 5.0, 4.5, k.primary) } else { dots.ring(x, 5.0, 3.5, k.line, 1.5) }
+            }
+            dots.show(mut v, "dots", 13.0 * aesy.core.FEATURES.len().to_f32(), 10.0, native.Style {})
+        }
     }
 }
 
@@ -282,16 +349,13 @@ fn draw_wave(mut v: native.View<Msg>, key: str, w: f32, h: f32, part: f32, swell
     c.show(mut v, key, w, h, native.Style {})
 }
 
-priv const SHOWN: u64 = 6
-
 priv fn draw_transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: native.View<Msg>) {
-    let mine = [t.clone() for t in s.model.transfers if t.device == d.id]
-    if mine.is_empty() { return }
+    let (seen, more) = s.model.recent(d.id)
+    if seen.is_empty() { return }
     let k = k.dyed(.Files)
     let phase = if s.prefs.motion is .Still { 0.0f32 } else { (v.time() % 1200).to_f32() / 1200.0 }
     card(mut v, "transfers", s.t("Archivos", "Files"), k) { v =>
-        for i in 0..std.num.min(mine.len(), SHOWN) {
-            let t = mine[i]
+        for t in seen {
             v.row("t${t.no}", arrive(mut v, "t${t.no}", native.Style { gap: 12.0, align: .Center })) { v =>
                 let failed = t.progress is .Failed
                 let active = t.progress is .Active
@@ -307,8 +371,10 @@ priv fn draw_transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: n
                 if active { round(mut v, "x", .Close, s.t("Cancelar ${t.name}", "Cancel ${t.name}"), 44.0, Skin { bg: k.high, ink: k.soft }, .Cancel(t.no)) }
             }
         }
-        if mine.len() > SHOWN { v.text("rest", s.t("y ${mine.len() - SHOWN} más", "and ${mine.len() - SHOWN} more"), small_type(k.soft)) }
-        if s.model.flowing(d.id) is .None {
+        if more { v.text("rest", s.t("Acá están los últimos. El resto ya terminó.", "These are the latest. The rest are done."), small_type(k.soft)) }
+        let coming = d.browsable() && seen.any({ t => t.incoming && t.progress is .Active })
+        if coming { v.row("end", native.Style {}) { v => pill(mut v, "stop", .Some(.Close), s.t("Parar todo", "Stop everything"), k.tonal(), .StopAll(d.id.clone())) } }
+        else if s.model.flowing(d.id) is .None {
             v.row("end", native.Style {}) { v => pill(mut v, "clear", .None, s.t("Limpiar la lista", "Clear the list"), Skin { bg: k.low, ink: k.ink }, .Clear) }
         }
     }

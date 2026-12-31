@@ -24,17 +24,20 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.measuring > 0 { sh.every("measure", std.time.millis(FAST_MS), .Measure) }
     if !s.toast.is_empty() { sh.every("toast${s.toast_no}", std.time.millis(4500), .Hush(s.toast_no)) }
     if s.mirror is .Looking(_) | .Joining(_) | .On { .. } { sh.every("tend", std.time.millis(s.tend_ms()), .Tend) }
+    if s.batch.ending() { sh.every("batch", std.time.millis(200), .Clock) }
     if s.release is .Asking { sh.every("news", std.time.millis(200), .News) }
     // Un solo aviso a la hora en que se da por que no contesta.
     if s.focused && s.page is .Device && s.folders is .Some(b) && b.folder is .None && !s.unanswered() { sh.every("folder${b.asked}", std.time.millis(6001), .Clock) }
     // Una ventana tapada o en otro escritorio no tiene el foco: así no se dibuja nada que nadie ve.
-    if s.hold is .Some(_) { sh.every("hold", std.time.millis(FAST_MS), .Clock); return }
+    if s.hold is .Some(_) || s.lingering() { sh.every("hold", std.time.millis(FAST_MS), .Clock); return }
     if !s.focused || s.prefs.motion is .Still { return }
     let d = s.device()
     if s.page is .Device && (!s.flights.is_empty() || (d is .Some(d) && s.model.flowing(d.id) is .Some(_))) {
         // No es `sh.frame()`: ese despierta sin dibujar y gira a un núcleo entero.
         // shortcut: 60 cuadros por segundo, cambiarlo si pkg/ui ofrece un aviso por cuadro del compositor.
         sh.every("flow", std.time.millis(FAST_MS), .Clock)
+    } else if s.float && s.page is .Device {
+        // Con las carpetas en grande, lo que vive detrás del velo descansa.
     } else if s.prefs.motion is .Full { sh.every("live", std.time.millis(IDLE_MS), .Clock) }
     else if d is .Some(d) && d.current() is .Some(p) && p.playing == .Some(true) { sh.every("clock", std.time.millis(1000), .Clock) }
 }
@@ -45,6 +48,8 @@ priv fn State.advance(mut s: State, now: u64) {
     s.now = now
     s.land()
     s.squeeze()
+    s.linger()
+    s.sound_end(now)
     s.stamp_folder()
     // Una hora alcanza: más allá, un `f32` ya no distingue un cuadro del siguiente.
     if s.prefs.motion is .Full { s.time = if s.time > 3600.0 { 0.0 } else { s.time + dt } }
@@ -133,7 +138,7 @@ priv fn hear_daemon(mut s: State, mut links: Links) -> bool needs { World } {
             .Err(_) => { links.daemon[0].broken = true; break }
         }
     }
-    if changed { s.ask_pictures(); s.want_faces(); s.sound_changes(first) }
+    if changed { s.ask_pictures(); s.want_faces(); s.sound_changes(first, std.sys.Clock.now()) }
     changed
 }
 
@@ -279,6 +284,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
     if std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") is .Some(name) && !name.is_empty() { s.hypr = runtime("hypr/$name/.socket.sock") }
     s.wire_ready = true
     let was_dark = s.to.base.dark
+    s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { _ => 0 }
     s.pane = pane_of(read("${std.path.parent(p.config) ?? ""}/caelestia/shell.json", MAX_CONFIG))
     let glass = false
     loop {
@@ -306,7 +312,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
                 hang_up(mut links.daemon)
                 s.model = aesy.model.Model {}
                 s.asked = []
-                s.folders = .None
+                s.shut_folders()
                 s.shares_known = false
                 r.invalidate_all()
             }

@@ -399,13 +399,13 @@ test "al apagar las portadas de internet, la que venía en camino no se muestra"
 
 test "PO-2: el historial de la PC se pide al abrirlo, y tocar uno pide solo ese" {
     let t = open(devices(PC))
-    t.tap("root/nav/home/page/body/clips")
+    t.tap("root/nav/home/page/body/doors/clips")
     assert t.called("Aesy", "request").contains("aesy.clips.request")
     let body = "root/nav/clips/page/body"
     assert t.has("$body/none")
     let list = "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.clips\",\"body\":{\"clips\":[{\"no\":7,\"text\":\"lo último\"},{\"no\":3,\"text\":\"de antes\",\"from\":\"Redmi\"}]}}}"
     hear(mut t, list)
-    assert t.text("$body/c7/t/p") == "lo último" && t.text("$body/c3/t/f") == "De Redmi" && !t.has("$body/none")
+    assert t.text("$body/c7/t/p") == "lo último" && t.text("$body/c3/t/o/f") == "De Redmi" && !t.has("$body/none")
     t.tap("$body/c3")
     let asked = t.called("Aesy", "request")
     assert asked.contains("take") && asked.contains("3")
@@ -417,14 +417,14 @@ test "PO-2: el historial de la PC se pide al abrirlo, y tocar uno pide solo ese"
     t.settle()
     hear(mut t, list)
     assert t.app.state.model.devices[0].clips.is_empty()
-    t.tap("root/nav/home/page/body/clips")
+    t.tap("root/nav/home/page/body/doors/clips")
     hear(mut t, list)
     assert t.has("$body/c7")
     // Al volver no queda nada, y al abrirlo de nuevo no aparece lo de antes: pudieron borrarlo o sacarle el permiso.
     t.back()
     t.settle()
     assert t.app.state.model.devices[0].clips.is_empty()
-    t.tap("root/nav/home/page/body/clips")
+    t.tap("root/nav/home/page/body/doors/clips")
     assert t.has("$body/none")
     hear(mut t, list)
     // La PC lo borró.
@@ -438,7 +438,7 @@ test "PO-2: el historial de la PC se pide al abrirlo, y tocar uno pide solo ese"
 
 test "PE-1: con el portapapeles apagado no se ofrece el historial" {
     let t = open(devices(PC.replace("\"clipboard\",", "")))
-    assert !t.has("root/nav/home/page/body/clips") && t.has("root/nav/home/page/body/permits")
+    assert !t.has("root/nav/home/page/body/doors/clips") && t.has("root/nav/home/page/body/permits")
 }
 
 test "el ícono se elige entre los que dibuja Android, y queda marcado" {
@@ -472,12 +472,13 @@ test "la carpeta para lo que llega se elige en Android, y si no se puede usar lo
 }
 
 priv const SHARER: str = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"desktop\",\"paired\":true,\"online\":true,\"folders\":true,\"allowed\":[\"files\"]}"
-priv const DOOR: str = "root/nav/home/page/body/folders"
+priv const DOOR: str = "root/nav/home/page/body/doors/folders"
 priv const FOLDERS_AT: str = "root/nav/folders/page"
+priv const SCREEN: str = "root/nav/folders"
 priv const ROOTS: str = "{\"path\":[],\"entries\":[{\"name\":\"Fotos\"}]}"
 
 priv fn folder(body: str) -> str { "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.folder\",\"body\":$body}}" }
-priv fn row(at: u64) -> str { "$FOLDERS_AT/rows/$at/e" }
+priv fn row(at: u64) -> str { "$FOLDERS_AT/rows/${at / 2}/g/e${at % 2}" }
 priv fn folder_asks(t: native.Test<State, Msg>) -> u64 { [a.no for a in t.app.state.asks if a.body.contains("aesy.folder.request")].len() }
 priv fn last_ask(t: native.Test<State, Msg>) -> str { t.app.state.asks[t.app.state.asks.len() - 1].body.clone() }
 
@@ -499,7 +500,7 @@ test "CA-3: explorar pide la lista, entra, baja, sube y vuelve" {
     let t = browsing()
     assert last_ask(t).contains("\"list\":[]") && t.text("$FOLDERS_AT/top/why").contains("Esperando")
     hear(mut t, folder(ROOTS))
-    assert t.prop(row(0), "accessibilityLabel") == "Abrir la carpeta Fotos" && !t.has("$FOLDERS_AT/top/go")
+    assert t.prop(row(0), "accessibilityLabel") == "Abrir la carpeta Fotos. Mantené apretado para marcar" && !t.has("$SCREEN/fab")
     t.tap(row(0))
     assert last_ask(t).contains("\"list\":[\"Fotos\"]")
     // Una respuesta tarde de otra carpeta no cambia lo que se ve.
@@ -508,14 +509,14 @@ test "CA-3: explorar pide la lista, entra, baja, sube y vuelve" {
     hear(mut t, folder("{\"path\":[\"Fotos\"],\"entries\":[{\"name\":\"Viaje\"},{\"name\":\"<b>$$x {y}.jpg\",\"size\":2048}],\"cut\":true}"))
     assert t.text("${row(1)}/t/n") == "<b>$$x {y}.jpg" && t.text("${row(1)}/t/d") == "2,0 KiB" && t.has("$FOLDERS_AT/top/cut")
     t.tap(row(1))
-    assert last_ask(t).contains("\"take\":[\"Fotos\",\"<b>$$x {y}.jpg\"]") && t.text("root/toast").contains("Bajando")
+    assert last_ask(t).contains("\"take\":[\"Fotos\"],\"names\":[\"<b>$$x {y}.jpg\"]") && t.text("root/toast").contains("Bajando")
     hear(mut t, folder("{\"path\":[\"Fotos\",\"<b>$$x {y}.jpg\"],\"why\":\"busy\"}"))
     assert t.text("root/toast").contains("ocupado") && t.has(row(1))
-    t.tap("$FOLDERS_AT/top/go/upload")
+    t.tap("$SCREEN/fab/upload")
     assert last_ask(t) == "{\"do\":\"pick\",\"id\":\"pc\",\"into\":[\"Fotos\"]}"
     t.tap(row(0))
     hear(mut t, folder("{\"path\":[\"Fotos\",\"Viaje\"],\"entries\":[]}"))
-    assert t.text("$FOLDERS_AT/top/why") == "Está vacía." && t.text("$FOLDERS_AT/top/head/path") == "Fotos / Viaje"
+    assert t.text("$FOLDERS_AT/top/why") == "Está vacía." && t.text("$FOLDERS_AT/top/head/c2/t") == "Viaje" && t.prop("$FOLDERS_AT/top/head/c1", "accessibilityLabel") == "Volver a Fotos"
     t.back()
     assert last_ask(t).contains("\"list\":[\"Fotos\"]")
     t.back()
@@ -583,4 +584,167 @@ test "LI-1: con mil nombres se dibujan solo los renglones a la vista" {
     let many = std.text.join(["{\"name\":\"a$i\",\"size\":1}".clone() for i in 0..1000], ",")
     hear(mut t, folder("{\"path\":[],\"entries\":[$many]}"))
     assert t.has(row(0)) && !t.has(row(999))
+}
+
+priv const MIXED: str = "{\"path\":[],\"entries\":[{\"name\":\"Viaje\",\"modified\":2},{\"name\":\"a.txt\",\"size\":900,\"modified\":1},{\"name\":\"b.jpg\",\"size\":10,\"modified\":5}]}"
+
+test "mantener apretado marca, tocar suma y bajar manda un solo pedido" {
+    let t = browsing()
+    hear(mut t, folder(MIXED))
+    t.press(row(1))
+    t.wait(600.0)
+    t.release(row(1))
+    assert t.app.state.browser is .Some(b) && b.picks == ["a.txt"]
+    assert t.text("$SCREEN/picks/count/n") == "1" && t.prop(row(1), "accessibilityLabel").ends_with("marcado")
+    // Con algo marcado, tocar suma o saca, y no entra ni baja.
+    t.tap(row(0))
+    t.tap(row(2))
+    t.tap(row(2))
+    assert t.app.state.browser is .Some(b) && b.picks == ["a.txt", "Viaje"] && b.path.is_empty()
+    let asked = t.app.state.asks.len()
+    t.tap("$SCREEN/picks/down")
+    assert t.app.state.asks.len() == asked + 1 && last_ask(t).contains("\"take\":[],\"names\":[\"a.txt\",\"Viaje\"]")
+    assert t.app.state.browser is .Some(b) && b.picks.is_empty() && !t.has("$SCREEN/picks")
+}
+
+test "atrás primero suelta lo marcado, y la X también" {
+    let t = browsing()
+    hear(mut t, folder(MIXED))
+    for how in [true, false] {
+        t.press(row(0))
+        t.wait(600.0)
+        t.release(row(0))
+        assert t.has("$SCREEN/picks")
+        if how { t.back() } else { t.tap("$SCREEN/picks/no") }
+        assert t.app.state.browser is .Some(b) && b.picks.is_empty() && !t.app.state.pages.is_empty() && !t.has("$SCREEN/picks")
+    }
+}
+
+priv fn second_name(t: native.Test<State, Msg>) -> str { t.text("${row(1)}/t/n") }
+
+test "el orden se toca, se da vuelta y se recuerda" {
+    let t = browsing()
+    // Esperando se mueve el dibujo; con la cuadrícula a la vista, nada.
+    assert t.app.state.tempo(false) == .Some(33.0) && t.app.state.tempo(true) is .None
+    hear(mut t, folder(MIXED))
+    assert t.app.state.tempo(false) is .None
+    assert second_name(t) == "a.txt"
+    t.tap("$FOLDERS_AT/top/sort/date")
+    assert second_name(t) == "b.jpg" && t.app.state.prefs.order.encode() == "date" && t.called("storage", "set").contains("date")
+    t.tap("$FOLDERS_AT/top/sort/date")
+    assert second_name(t) == "a.txt" && t.app.state.prefs.order.encode() == "-date"
+    assert Prefs.parse(t.app.state.prefs.encode()).order == t.app.state.prefs.order
+}
+
+test "lo copiado se reconoce, y el sitio de un enlace no se deja disfrazar" {
+    assert copied_of("https://www.Ejemplo.com/a?b#c") == .Link("ejemplo.com")
+    assert copied_of("https://google.com@malo.example/x") == .Link("malo.example")
+    assert copied_of("https://malo.example\\@google.com") == .Link("malo.example")
+    assert copied_of("#9ccfd5") == .Colour(0x9ccfd5) && copied_of("#FA0") == .Colour(0xffaa00)
+    for code in ["482913", "AB12-CD34", "+54 9 11 5555-0000"] { assert copied_of(code) == .Code }
+    for note in ["#hola", "comprar 3 panes", "ARTICULO", "https://con espacios", "#12345"] { assert copied_of(note) == .Note }
+}
+
+test "al tocar un papelito, él mismo muestra que se copió, y después se le pasa" {
+    let t = open(devices(PC))
+    t.tap("root/nav/home/page/body/doors/clips")
+    hear(mut t, "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.clips\",\"body\":{\"clips\":[{\"no\":1,\"text\":\"482913\"}]}}}")
+    let card = "root/nav/clips/page/body/c1"
+    assert t.text("$card/t/o/f") == "De arch-ale"
+    t.tap(card)
+    assert t.text("$card/t/o/f") == "Copiado"
+    t.wait(1700.0)
+    assert t.text("$card/t/o/f") == "De arch-ale"
+}
+
+priv fn passing(no: u64, state: str) -> str { "{\"event\":\"transfer\",\"id\":\"pc\",\"no\":$no,\"name\":\"f$no\",\"incoming\":true,\"done\":1,\"total\":9,\"state\":\"$state\"}" }
+priv fn cued(t: native.Test<State, Msg>, name: str) -> bool { t.called("Aesy", "request").contains("\\\"cue\\\":\\\"$name\\\"") }
+
+test "muchos archivos seguidos suenan dos veces, la tarjeta muestra los últimos y se paran todos juntos" {
+    let t = open(devices(SHARER))
+    t.app.state.prefs.sound = true
+    for no in 1u64..9 {
+        hear(mut t, passing(no, "active"))
+        hear(mut t, passing(no, "done"))
+        t.wait(100.0)
+        assert cued(t, "send")
+    }
+    let card = "root/nav/home/page/body/transfers"
+    assert t.has("$card/t8") && t.has("$card/t5") && !t.has("$card/t4") && t.has("$card/rest") && t.has("$card/end/clear")
+    hear(mut t, passing(9, "active"))
+    assert !t.has("$card/end/clear")
+    t.app.state.asks.clear()
+    t.tap("$card/end/stop")
+    let sent = [a.body.clone() for a in t.app.state.asks]
+    assert sent.contains("{\"do\":\"cancel\",\"transfer\":9}") && sent.any({ b => b.contains("\"stop\":true") })
+    hear(mut t, passing(9, "done"))
+    assert !cued(t, "done")
+    t.wait(1000.0)
+    assert cued(t, "done")
+}
+
+test "los nombres se leen sobre carpetas, hojas y papelitos con cualquier paleta" {
+    let all = [x.palette for x in aesy.theme.schemes()]
+    for seed in [0x808080u32, 0xE53935, 0x43A047, 0x1E88E5, 0xFDD835, 0x8E24AA, 0x000000, 0xFFFFFF] {
+        for dark in [true, false] { all.push(aesy.theme.Palette.from_seed(seed, dark)) }
+    }
+    for raw in all {
+        let p = raw.layered()
+        let k = Look.between(p, p, p.tones(), p.tones(), 1.0)
+        for tone in aesy.theme.TONES {
+            let d = k.dye(tone)
+            for want in [0.0f32, 0.08, 0.14, 0.28, 0.34] { std.test.assert_msg(contrast(k.ink, k.wash(d.card, d.fill, want)) >= 4.5, "$tone $want") }
+            assert contrast(d.ink, d.fill) >= 4.5
+        }
+    }
+    // Donde alcanza, queda el color pedido.
+    let p = aesy.theme.Palette.from_seed(0x1E88E5, true).layered()
+    let k = Look.between(p, p, p.tones(), p.tones(), 1.0)
+    let d = k.dye(.Files)
+    assert k.wash(d.card, d.fill, 0.34) == d.card.mix(d.fill, 0.34)
+}
+
+/// Los puntos de cada contorno, en puntos de pantalla.
+priv fn contours(path: str) -> Vec<Vec<(f32, f32)>> {
+    let out: Vec<Vec<(f32, f32)>> = []
+    for shape in path.split("Z") {
+        let run: Vec<(f32, f32)> = []
+        let (x, y, across) = (0.0f32, 0.0f32, true)
+        for word in shape.replace("M", "").replace("-", " -").split(" ") {
+            let value = std.json.Value.parse(word) catch { _ => continue }
+            let n = (value.as_f64() ?? continue).to_f32()
+            if across { x += n / 10.0 } else { y += n / 10.0; run.push((x, y)) }
+            across = !across
+        }
+        if !run.is_empty() { out.push(run) }
+    }
+    out
+}
+
+test "al tirar de una cuenta, la gota que sale de cada cuerpo no asoma una punta ni un hombro" {
+    for w in [300.0f32, 360.0, 412.0, 600.0] {
+        for mobile in [false, true] {
+            for bead in 0u64..5 {
+                // Con el rebote, pasa de 1.
+                for pull in [0.0f32, 1.0, 1.5] {
+                    let n = Scene.new(w, Pulse { join: 1.0 }, mobile, [if i == bead { pull } else { 0.0 } for i in 0u64..5])
+                    let roots = contours(n.roots_path())
+                    assert roots.len() == 2 && roots[0].len() == 26 && roots[1].len() == 26
+                    for i in 0u64..2 {
+                        let (body, away) = if i == 0 { (n.mine, 1.0f32) } else { (n.theirs, -1.0f32) }
+                        let r = roots[i]
+                        // El corte del principio, adentro del cuerpo.
+                        for p in [r[0], r[25]] {
+                            let (x, y) = ((p.0 - body.x) / body.a, (p.1 - body.y) / body.b)
+                            std.test.assert_msg(x * x * x * x + y * y * y * y < 0.7, "ancho $w, cuenta $bead, tirón $pull: $x, $y")
+                        }
+                        // Y los dos bordes se alejan de él a la par, sin volver atrás.
+                        for j in 0u64..12 {
+                            std.test.assert_msg((r[j + 1].0 - r[j].0) * away > 0.0 && std.f32.abs(r[j].0 - r[25 - j].0) < 0.11, "ancho $w, cuenta $bead, tirón $pull, punto $j")
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

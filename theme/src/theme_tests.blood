@@ -128,3 +128,12 @@ test "dominant elige el color vivo aunque el gris sea mayoría y da None con gri
     ]
     assert dominant(mixed) == .Some(0x1e88e5)
 }
+
+test "en una paleta clara todas las funciones llevan la misma tinta" {
+    for s in schemes() {
+        let p = s.palette.layered()
+        if p.dark { continue }
+        let t = p.tones()
+        for i in 0u64..10 { std.test.assert_msg(contrast(t.ink[i], 0) > contrast(t.ink[i], 0xffffff) && contrast(t.ink[i], t.fill[i]) >= 4.5, "${s.id} ${TONES[i]}") }
+    }
+}

@@ -1,0 +1,170 @@
+namespace aesy.desktop
+
+// Marcar lo que hay en una carpeta con la mano: un clic, Ctrl, Mayúsculas, mantener apretado o arrastrar un marco.
+
+/// Cuánto hay que mantener apretado para empezar a marcar.
+priv const LINGER: u64 = 400000000
+priv const SPLIT: f32 = 6.0
+
+/// Cómo se reparten: en lista, uno debajo del otro; en cuadrícula, los que entren por renglón. `w` y `h`, los de cada uno.
+@derive(Copy, Eq)
+struct Mesh { cols: u64, w: f32, h: f32 }
+
+fn Mesh.of(room: f32, tiles: bool) -> Mesh {
+    if !tiles { return Mesh { cols: 1, w: room, h: 48.0 } }
+    let cols = std.num.max(((room + SPLIT) / (112.0 + SPLIT)).to_u64(), 2)
+    Mesh { cols, w: (room - SPLIT * (cols - 1).to_f32()) / cols.to_f32(), h: 118.0 }
+}
+
+fn Mesh.spot(m: Mesh, i: u64) -> (f32, f32) { ((i % m.cols).to_f32() * (m.w + SPLIT), (i / m.cols).to_f32() * (m.h + SPLIT)) }
+
+fn Mesh.tall(m: Mesh, n: u64) -> f32 { std.num.max<f32>(((n + m.cols - 1) / m.cols).to_f32() * (m.h + SPLIT) - SPLIT, 0.0) }
+
+/// La mano apretada. Los puntos se miden desde la esquina de lo que se lista: así la rueda no los corre.
+/// `keep`: suma a lo ya marcado. `span`: desde lo último que se marcó. `spent`: ya hizo lo suyo, soltar no hace nada.
+@derive(Eq)
+struct Touch { on: Option<str>, mesh: Mesh, x0: f32, y0: f32, x: f32, y: f32, keep: bool, span: bool, at: u64 = 0, band: bool = false, spent: bool = false, base: Vec<str> = [] }
+
+/// El marco: izquierda, arriba, ancho y alto.
+fn Touch.frame(t: Touch) -> (f32, f32, f32, f32) {
+    let (x, y) = (std.num.max<f32>(std.num.min<f32>(t.x0, t.x), 0.0), std.num.max<f32>(std.num.min<f32>(t.y0, t.y), 0.0))
+    (x, y, std.num.max<f32>(t.x0, t.x) - x, std.num.max<f32>(t.y0, t.y) - y)
+}
+
+fn Touch.catches(t: Touch, i: u64) -> bool {
+    let (x, y, w, h) = t.frame()
+    let (left, top) = t.mesh.spot(i)
+    left < x + w && x < left + t.mesh.w && top < y + h && y < top + t.mesh.h
+}
+
+/// Lo que se ve ahora de la carpeta, con el número del primero.
+fn State.in_view(s: State) -> (u64, Vec<aesy.core.Entry>) {
+    let .Some(b) = s.folders else { return (0, []) }
+    let .Some(f) = b.folder else { return (0, []) }
+    if f.entries.is_empty() { return (0, []) }
+    let first = std.num.min(s.folder_page, (f.entries.len() - 1) / PAGE) * PAGE
+    (first, [f.entries[i].clone() for i in first..std.num.min(first + PAGE, f.entries.len())])
+}
+
+fn State.pick(mut s: State, move picks: Vec<str>) {
+    let b = s.folders.clone() ?? return
+    if picks.is_empty() { s.marking = false }
+    b.picks = picks
+    s.folders = .Some(b)
+}
+
+fn State.touch(mut s: State, move t: Touch, twice: bool) {
+    let b = s.folders.clone() ?? return
+    // Marcando de a varios, dos toques seguidos son poner y sacar.
+    if twice && !s.marking && !t.keep && t.on is .Some(name) { s.touched = .None; s.open(name); return }
+    let base: Vec<str> = if t.keep || s.marking { b.picks.clone() } else { [] }
+    s.touched = .Some(Touch { base, ..t })
+}
+
+fn State.rub(mut s: State, x: f32, y: f32) {
+    let t = s.touched.clone() ?? return
+    t.x = x
+    t.y = y
+    t.band = t.band || std.f32.abs(x - t.x0) > SLOP || std.f32.abs(y - t.y0) > SLOP
+    if t.band {
+        let picks = t.base.clone()
+        let (_, seen) = s.in_view()
+        for i in 0..seen.len() { if t.catches(i) && !picks.contains(seen[i].name) { picks.push(seen[i].name.clone()) } }
+        s.pick(picks)
+    }
+    s.touched = .Some(t)
+}
+
+fn State.lift(mut s: State) {
+    let t = s.touched.clone() ?? return
+    s.touched = .None
+    let b = s.folders.clone() ?? return
+    if t.band || t.spent { return }
+    let name = t.on.clone() ?? { s.pick([]); return }
+    if t.span && !b.picks.is_empty() { s.reach(b.picks[b.picks.len() - 1], name) }
+    else if t.keep || s.marking { b.toggle(name); s.pick(b.picks.clone()) }
+    else { s.pick([name]) }
+}
+
+/// De uno a otro, con todo lo del medio, en el orden en que se ven.
+priv fn State.reach(mut s: State, from: str, to: str) {
+    let (_, seen) = s.in_view()
+    let at: Vec<u64> = [i for i in 0..seen.len() if seen[i].name == from || seen[i].name == to]
+    if at.is_empty() { return }
+    let picks: Vec<str> = [seen[i].name.clone() for i in at[0]..at[at.len() - 1] + 1 if seen[i].name != from]
+    // El punto de partida queda último, para poder estirarlo o achicarlo.
+    picks.push(from.clone())
+    s.pick(picks)
+}
+
+/// Mantener apretado marca, y desde ahí cada toque suma o saca. `true` mientras haya que seguir mirando la hora.
+fn State.lingering(s: State) -> bool { s.touched is .Some(t) && t.on is .Some(_) && !t.band && !t.spent }
+
+fn State.linger(mut s: State) {
+    if !s.lingering() { return }
+    let t = s.touched.clone() ?? return
+    let b = s.folders.clone() ?? return
+    let name = t.on.clone() ?? return
+    if t.at == 0 { t.at = s.now }
+    else if s.now >= t.at + LINGER {
+        t.spent = true
+        let picks = b.picks.clone()
+        if !picks.contains(name) { picks.push(name) }
+        t.base = picks.clone()
+        s.pick(picks)
+        s.marking = true
+    }
+    s.touched = .Some(t)
+}
+
+/// Doble clic, o Enter: entra a la carpeta o baja el archivo.
+fn State.open(mut s: State, name: str) {
+    let b = s.folders.clone() ?? return
+    let (_, seen) = s.in_view()
+    for e in seen {
+        if e.name != name { continue }
+        if e.size is .None { s.visit(b.into(name)) } else { s.fetch([name.clone()]) }
+        return
+    }
+}
+
+/// Un solo pedido por más que sean cien.
+fn State.fetch(mut s: State, names: Vec<str>) {
+    let b = s.folders.clone() ?? return
+    if names.is_empty() { return }
+    let device = b.device.clone()
+    s.orders.push(send(device, b.take(names)))
+    s.folders = .Some(b)
+    s.marking = false
+    s.say(if names.len() == 1 { s.t("Bajando ${names[0]}", "Downloading ${names[0]}") } else { s.t("Bajando ${names.len()} elementos", "Downloading ${names.len()} items") })
+}
+
+fn State.mark(mut s: State, name: str) {
+    let b = s.folders.clone() ?? return
+    b.toggle(name)
+    s.pick(b.picks.clone())
+}
+
+/// Todo lo de la carpeta, aunque no esté a la vista.
+fn State.mark_all(mut s: State) { if s.folders is .Some(b) && b.folder is .Some(f) { s.pick([e.name.clone() for e in f.entries]) } }
+
+fn State.arrange_by(mut s: State, by: aesy.model.By) {
+    s.prefs.order = s.prefs.order.tap(by)
+    s.wishes.push(.Prefs)
+    let b = s.folders.clone() ?? return
+    b.sort(s.prefs.order)
+    s.folders = .Some(b)
+    s.folder_page = 0
+}
+
+/// Lo que se hace con la mano sobre `on`, que empieza en `x`, `y`.
+fn grasp(ev: ui.InputEvent, down: bool, on: Option<str>, x: f32, y: f32, mesh: Mesh) -> ui.Reply<Msg> {
+    let (x, y) = (x + ev.x, y + ev.y)
+    match ev.kind {
+        .Down { button, clicks } => if button == .Left { .Send(.Touch { touch: Touch { on: on.clone(), mesh, x0: x, y0: y, x, y, keep: ev.mods.ctrl || ev.mods.cmd, span: ev.mods.shift }, twice: clicks == 2 }) } else { .Pass }
+        .Move => if down { .Send(.Rub { x, y }) } else { .Pass }
+        .Up { .. } => .Send(.Lift)
+        .Cancel => .Send(.Untouch)
+        _ => .Pass
+    }
+}

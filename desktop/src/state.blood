@@ -17,6 +17,9 @@ struct Prefs {
     icon: str = USUAL_ICON
     /// Las tarjetas, en orden y de qué lado. Vale para todos los equipos.
     cards: Vec<Row> = usual()
+    /// Cómo se ven las carpetas: en cuadrícula o en lista, y en qué orden.
+    tiles: bool = false
+    order: aesy.model.Order = aesy.model.Order {}
 }
 
 fn Prefs.parse(text: str, spanish: bool) -> Prefs {
@@ -30,12 +33,14 @@ fn Prefs.parse(text: str, spanish: bool) -> Prefs {
         screens: aesy.core.strings(doc, "screens")
         icon: known_icon(aesy.core.text(doc, "icon") ?? "")
         cards: restored(aesy.core.strings(doc, "cards"))
+        tiles: aesy.core.yes(doc, "tiles")
+        order: aesy.model.Order.parse(aesy.core.text(doc, "order") ?? "")
     }
 }
 
 fn Prefs.encode(p: Prefs) -> str {
     let motion = match p.motion { .Full => "full", .Saver => "saver", .Still => "still" }
-    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass},\"rail\":${p.rail},\"screens\":${std.json.encode(p.screens)},\"icon\":\"${p.icon}\",\"cards\":${std.json.encode(stored(p.cards))}}\n"
+    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass},\"rail\":${p.rail},\"screens\":${std.json.encode(p.screens)},\"icon\":\"${p.icon}\",\"cards\":${std.json.encode(stored(p.cards))},\"tiles\":${p.tiles},\"order\":\"${p.order.encode()}\"}\n"
 }
 
 /// Lo único que se escribe a la vez. Abrir uno cierra el otro. Lo que es para un equipo lo lleva adentro: así no
@@ -119,6 +124,26 @@ enum Msg {
     Folders
     FolderGo(Vec<str>)
     FolderPage(u64)
+    /// Apretaron sobre las carpetas, se mueven, sueltan o se corta.
+    Touch { touch: Touch, twice: bool }
+    Rub { x: f32, y: f32 }
+    Lift
+    Untouch
+    /// Entra a una carpeta o baja un archivo.
+    Enter(str)
+    Mark(str)
+    MarkAll
+    Unmark
+    /// Baja lo marcado.
+    Fetch
+    /// Muestra o esconde los órdenes.
+    Sorting
+    SortBy(aesy.model.By)
+    Tiles
+    /// Lleva las carpetas a un panel grande encima de la ventana, o las devuelve a su tarjeta.
+    Float
+    /// Corta todo lo que está llegando de ese equipo.
+    StopAll(str)
     Screens { id: str, on: bool }
     Watch(Feed)
     Unmirror
@@ -177,6 +202,12 @@ struct State {
     /// Lo que se está mirando en las carpetas del otro. `.None`: la tarjeta está cerrada.
     folders: Option<aesy.model.Browser> = .None
     folder_page: u64 = 0
+    touched: Option<Touch> = .None
+    /// Se marca de a varios: cada toque suma o saca.
+    marking: bool = false
+    sorting: bool = false
+    /// Las carpetas están en el panel grande.
+    float: bool = false
     /// El servicio ya contó qué comparte: sin eso, escribir la lista borraría las que no se vieron.
     shares_known: bool = false
     mirror: Mirror = .Idle
@@ -184,6 +215,8 @@ struct State {
     agent: aesy.model.Agent = aesy.model.Agent {}
     /// La que eligió la persona. La que de verdad se usa la dice el servicio.
     folder: str = ""
+    /// Segundos al este de UTC, para las fechas de los archivos.
+    zone: i64 = 0
     /// Recién elegida: falta que el servicio vuelva a arrancar.
     settling: bool = false
     news_due: bool = false
@@ -209,9 +242,9 @@ struct State {
     faces_wanted: Vec<u64> = []
     /// Las muestras de los íconos de la app, ya en la placa.
     icons: Vec<(str, ui.ImageId)> = []
-    /// Quiénes estaban y qué transferencias seguían, para que lo que cambia suene.
+    /// Quiénes estaban y qué se estaba pasando, para que lo que cambia suene.
     present: Vec<str> = []
-    moving: Vec<u64> = []
+    batch: aesy.model.Batch = aesy.model.Batch {}
     typing: Typing = .None
     draft: str = ""
     seed_dark: bool = true
@@ -260,7 +293,7 @@ fn State.let_go(mut s: State) {
     if !s.picked.is_empty() && s.model.at(s.picked) is .None { s.picked = "" }
     // Emparejarlo de nuevo no le devuelve la pantalla. El que se desemparejó estando lejos ya no figura.
     if s.model.ready { for id in s.prefs.screens.clone() { if !s.model.devices.any({ d => d.id == id && d.paired }) { s.forbid(id) } } }
-    if s.folders is .Some(b) && !(s.device() is .Some(d) && d.id == b.device && browsable(d)) { s.folders = .None }
+    if s.folders is .Some(b) && !(s.device() is .Some(d) && d.id == b.device && d.browsable()) { s.shut_folders() }
     if s.typing.device() is .Some(id) && !(s.device() is .Some(d) && d.id == id) { s.write_in(.None) }
     if s.typing.clone() is .Reply { device, notice, to } {
         let n = s.notice(device, notice)
@@ -353,10 +386,6 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .Ping { .. } => s.fly(.Ping, false, .Some(3)),
                 .Ring(on) => if on { s.fly(.Ring, false, .Some(2)) }
                 .PlayerDo { .. } => {}
-                .FileAsk(path) => if !path.is_empty() {
-                    let name = path[path.len() - 1].clone()
-                    s.say(s.t("Bajando $name", "Downloading $name"))
-                }
                 _ => {}
             }
             if message is .NoticeDismiss(gone) && s.model.at(id) is .Some(i) { s.model.devices[i].notices.retain { n => n.id != gone }; s.let_go() }
@@ -399,6 +428,20 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Folders => s.toggle_folders()
         .FolderGo(path) => s.visit(path)
         .FolderPage(page) => s.folder_page = page
+        .Touch { touch, twice } => s.touch(touch, twice)
+        .Rub { x, y } => s.rub(x, y)
+        .Lift => s.lift()
+        .Untouch => s.touched = .None
+        .Enter(name) => s.open(name)
+        .Mark(name) => s.mark(name)
+        .MarkAll => s.mark_all()
+        .Unmark => s.pick([])
+        .Fetch => if s.folders is .Some(b) { s.fetch(b.picks.clone()) }
+        .Sorting => s.sorting = !s.sorting
+        .SortBy(by) => s.arrange_by(by)
+        .Tiles => { s.prefs.tiles = !s.prefs.tiles; s.wishes.push(.Prefs) }
+        .Float => s.float = !s.float
+        .StopAll(id) => s.stop_all(id)
         .Screens { id, on } => {
             s.forbid(id)
             if on { s.prefs.screens.push(id); s.wishes.push(.Prefs) }
@@ -421,7 +464,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Source(source) => { s.source = source; s.wishes.push(.Source) }
         .Toast(text) => s.say(text)
         .Hush(no) => if no == s.toast_no { s.toast = "" }
-        .Escape => if s.drag is .Some(_) { s.drag = .None } else if s.grabbed is .Some(_) { s.grabbed = .None } else if !(s.typing is .None) { s.write_in(.None) } else if !(s.page is .Device) { s.page = .Device } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = "" }
+        .Escape => if s.drag is .Some(_) { s.drag = .None } else if s.grabbed is .Some(_) { s.grabbed = .None } else if !(s.typing is .None) { s.write_in(.None) } else if !(s.page is .Device) { s.page = .Device } else if s.folders is .Some(b) && !b.picks.is_empty() { s.touched = .None; s.pick([]) } else if s.float { s.float = false } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = "" }
         .Quit => cmds.quit()
     }
 }

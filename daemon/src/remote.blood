@@ -92,7 +92,8 @@ fn Daemon.deliver(mut d: Daemon, at: aesy.core.Now, id: str, message: aesy.core.
         }
         .Clipboard { text, at: when } => { if text != d.copied && (when == 0 || when > d.copied_at) { let _ = d.put_clipboard(at, text, d.name_of(at, id)) }; return }
         .FolderAsk(path) => { d.show_folder(at, id, path, mut queue); return }
-        .FileAsk(path) => { d.give_file(at, id, path, mut queue); return }
+        .FileAsk { path, names } => { d.give_files(at, id, path, names, mut queue); return }
+        .FileStop => { d.stop_asked(at, id); return }
         .ClipsAsk => { d.give_clips(at, id, mut queue); return }
         // PO-2: el texto entero va solo a quien lo eligió. Si ya no está, recibe la lista de ahora.
         .ClipTake(no) => {

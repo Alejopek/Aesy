@@ -94,6 +94,9 @@ pub fn Model.at(m: Model, id: str) -> Option<u64> {
 
 pub fn Device.allows(d: Device, feature: str) -> bool { d.allowed.contains(feature) }
 
+/// Si se le pueden mirar las carpetas compartidas.
+pub fn Device.browsable(d: Device) -> bool { d.online && d.paired && d.folders && d.allows("files") }
+
 /// Si allá eligieron otro, acá también. El que se está mirando se olvida solo cuando deja de existir.
 priv fn Device.follow(mut d: Device, names: Vec<str>) {
     let first: str = if names.is_empty() { "" } else { names[0].clone() }

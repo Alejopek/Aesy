@@ -28,6 +28,8 @@ struct Prefs {
     language: str = ""
     speed: u64 = 100
     sound: bool = true
+    /// Cómo se ordenan las carpetas de la PC.
+    order: aesy.model.Order = aesy.model.Order {}
     /// Los últimos colores de la PC, para no arrancar con otros.
     pc: Option<aesy.core.Theme> = .None
 }
@@ -104,6 +106,7 @@ pub struct State {
     tones: aesy.theme.Tones
     /// La galleta de las cuentas: no cambia, así que se arma una sola vez.
     cookie: str
+    drawings: Drawings
     flights: Vec<Flight> = []
     /// La carátula cubre la tarjeta de lo que suena.
     spilled: bool = false
@@ -116,15 +119,18 @@ pub struct State {
     release: aesy.model.Release = .Idle
     /// Quién estaba y qué se movía: lo que cambió, suena.
     present: Vec<str> = []
-    moving: Vec<u64> = []
+    batch: aesy.model.Batch = aesy.model.Batch {}
     /// Lo que se mira de las carpetas de la PC, solo con esa página abierta.
     browser: Option<aesy.model.Browser> = .None
+    /// Lo que se acaba de copiar del historial, para que su papelito lo muestre.
+    copied: str = ""
+    copied_no: u64 = 0
 }
 
 pub fn init() -> State {
     let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true).layered()
     let tones = p.tones()
-    State { from: p, to: p, was: tones, tones, cookie: cookie_path() }
+    State { from: p, to: p, was: tones, tones, cookie: cookie_path(), drawings: drawings() }
 }
 
 @derive(Eq)
@@ -187,6 +193,19 @@ pub enum Msg {
     /// Dejar archivos en la carpeta que se mira.
     Upload
     Unshare(str)
+    /// Volver a una carpeta de más arriba: cuántas partes del camino quedan.
+    Climb(u64)
+    Sort(aesy.model.By)
+    /// Marcar o desmarcar una entrada, soltar todas o bajarlas juntas.
+    Mark(str)
+    Unmark
+    TakePicks
+    CopyClip { id: str, no: u64, peek: str }
+    Uncopied(u64)
+    /// Cortar todo lo que llega de ese equipo.
+    StopAll(str)
+    /// Capaz terminó una tanda de archivos.
+    Lull
 }
 
 fn State.spanish(s: State) -> bool {
@@ -264,7 +283,7 @@ priv fn State.forget_clips(mut s: State, but: str) { for i in 0..s.model.devices
 fn State.folders_link(s: State) -> Option<u64> {
     let b = s.browser.clone() ?? return .None
     let d = s.model.devices[s.model.at(b.device)?].clone()
-    if d.online && d.paired && d.folders && d.allows("files") { .Some(d.link) } else { .None }
+    if d.browsable() { .Some(d.link) } else { .None }
 }
 
 /// Va a `path` y, si se puede, lo pide.
@@ -279,6 +298,7 @@ priv fn State.browse(mut s: State, path: Vec<str>, now: i64) {
 priv fn State.forget_folder(mut s: State) {
     let b = s.browser.clone() ?? return
     b.folder = .None
+    b.picks = []
     s.browser = .Some(b)
 }
 
@@ -326,6 +346,7 @@ fn Prefs.encode(p: Prefs) -> str {
         o.field_str("language", p.language)
         o.field_u64("speed", p.speed)
         o.field_bool("sound", p.sound)
+        o.field_str("order", p.order.encode())
         if p.pc is .Some(t) { o.field_raw("pc", (aesy.core.Message.Theme(t.clone()).encode(0).to_str() ?? "{}").trim()) ?? () }
     }
     (try w.finish_bytes().to_str()).ok() ?? "{}"
@@ -348,6 +369,7 @@ fn Prefs.parse(text: str) -> Prefs {
         language: match aesy.core.text(o, "language") ?? "" { "es" => "es", "en" => "en", _ => "" }
         speed: std.num.clamp(aesy.core.count(o, "speed") ?? 100, 40, 300)
         sound: aesy.core.flag(o, "sound") ?? true
+        order: aesy.model.Order.parse(aesy.core.text(o, "order") ?? "")
     }
 }
 
@@ -370,7 +392,6 @@ priv fn State.reason(s: State, why: str) -> str {
 
 priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) {
     let linked = [(d.id.clone(), d.link) for d in s.model.devices if d.paired && d.online]
-    let running = [t.no for t in s.model.transfers if t.progress is .Active]
     match aesy.core.text(e, "event") ?? "" {
         "ringing" => { s.ringing = if aesy.core.yes(e, "on") { aesy.core.text(e, "by") ?? "?" } else { "" }; return }
         "release" => { s.release = aesy.model.Release.of(aesy.core.text(e, "to") ?? ""); return }
@@ -389,7 +410,6 @@ priv fn State.hear(mut s: State, e: std.json.Value, mut cmds: native.Cmds<Msg>) 
         if d.allows("media") { cmds.call("Aesy", "request", argument(packet(d.id, .PlayersAsk))) }
         if d.allows("volume") { cmds.call("Aesy", "request", argument(packet(d.id, .SinksAsk))) }
     }
-    for t in s.model.transfers { if t.progress is .Done && running.contains(t.no) { cmds.haptic(.Success) } }
     if !s.picked.is_empty() && s.model.at(s.picked) is .None {
         // Lo que estaba abierto era de ese equipo: no puede pasar a otro.
         s.picked = ""
@@ -677,6 +697,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.arts_asked.clear()
             s.forget_clips("")
             s.forget_folder()
+            s.copied = ""
         }
         .Return => {
             s.awake = true
@@ -696,7 +717,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             if page is .Clips { s.forget_clips("") }
             if (page is .Permits || page is .Clips || page is .Folders) && s.device() is .Some(d) { s.picked = d.id.clone() }
             if page is .Folders && s.device() is .Some(d) {
-                s.browser = .Some(aesy.model.Browser { device: d.id.clone() })
+                s.browser = .Some(aesy.model.Browser { device: d.id.clone(), order: s.prefs.order })
                 s.browse([], cmds.time())
             }
             // Anunciarse de nuevo hace que los demás contesten.
@@ -708,13 +729,20 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.ask_clips()
         }
         .Back => {
+            // Con algo marcado, volver lo suelta.
+            if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Folders && s.browser.clone() is .Some(b) && !b.picks.is_empty() {
+                b.picks = []
+                s.browser = .Some(b)
+                cmds.animate()
+                return
+            }
             // Adentro de una carpeta, volver sube una.
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Folders && s.browser is .Some(b) && !b.path.is_empty() {
                 s.browse(b.above(), cmds.time())
                 return
             }
             let left = s.pages.pop() ?? Page.Pad
-            if left is .Clips { s.forget_clips("") }
+            if left is .Clips { s.forget_clips(""); s.copied = "" }
             if left is .Folders { s.browser = .None }
             s.typing = .None
             s.keyboard = false
@@ -726,9 +754,49 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Take(name) => {
             let b = s.browser.clone() ?? return
             if s.folders_link() is .None { return }
-            s.ask(.Order, packet(b.device, .FileAsk(b.into(name))))
+            let asked = b.take([name.clone()])
+            s.ask(.Order, packet(b.device, asked))
             s.say(s.t("Bajando $name", "Downloading $name"), mut cmds)
         }
+        .Climb(depth) => {
+            let b = s.browser.clone() ?? return
+            if depth < b.path.len() { s.browse(b.path[..depth].to_vec(), cmds.time()) }
+        }
+        .Sort(by) => {
+            s.prefs.order = s.prefs.order.tap(by)
+            cmds.save("prefs", s.prefs.encode())
+            if s.browser.clone() is .Some(b) { b.sort(s.prefs.order); s.browser = .Some(b) }
+            cmds.animate()
+        }
+        .Mark(name) => {
+            let b = s.browser.clone() ?? return
+            if s.folders_link() is .None { return }
+            b.toggle(name)
+            s.browser = .Some(b)
+            cmds.haptic(.Select)
+        }
+        .Unmark => {
+            let b = s.browser.clone() ?? return
+            b.picks = []
+            s.browser = .Some(b)
+        }
+        .TakePicks => {
+            let b = s.browser.clone() ?? return
+            if s.folders_link() is .None || b.picks.is_empty() { return }
+            let n = b.picks.len()
+            let asked = b.take(b.picks.clone())
+            s.ask(.Order, packet(b.device, asked))
+            s.say(if n == 1 { s.t("Bajando 1", "Downloading 1") } else { s.t("Bajando $n", "Downloading $n") }, mut cmds)
+            s.browser = .Some(b)
+        }
+        .CopyClip { id, no, peek } => {
+            s.ask(.Order, packet(id, .ClipTake(no)))
+            s.copied = peek.clone()
+            s.copied_no += 1
+            cmds.haptic(.Light)
+            cmds.after(1600.0, .Uncopied(s.copied_no))
+        }
+        .Uncopied(n) => if n == s.copied_no { s.copied = "" }
         .Upload => {
             let b = s.browser.clone() ?? return
             if s.folders_link() is .None || b.path.is_empty() { return }
@@ -782,6 +850,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.ask(if message is .Ring(on) && on { .Ring(id.clone()) } else { .Order }, packet(id, message))
         }
         .Cancel(no) => s.ask(.Order, request("cancel", { mut o => o.field_u64("transfer", no) })),
+        .StopAll(id) => {
+            for t in s.model.transfers { if t.device == id && t.incoming && t.progress is .Active { s.ask(.Order, request("cancel", { mut o => o.field_u64("transfer", t.no) })) } }
+            s.ask(.Order, packet(id, .FileStop))
+        }
+        .Lull => s.sound_end(mut cmds),
         .Clear => { cmds.animate(); s.model.transfers.retain { t => t.progress is .Active } }
         .Type(what) => { s.typing = what; s.draft = "" }
         .Draft(text) => s.draft = move text,

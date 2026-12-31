@@ -4,16 +4,23 @@ namespace aesy.desktop
 
 /// Cuántos renglones se dibujan a la vez.
 // shortcut: tandas fijas; pasar a `View.list` cuando pkg/ui le dé rueda, barra y foco por sí sola.
-priv const PAGE: u64 = 100
+const PAGE: u64 = 100
 
-fn browsable(d: aesy.model.Device) -> bool { d.online && d.paired && d.folders && d.allows("files") }
 
 fn State.toggle_folders(mut s: State) {
-    if s.folders is .Some(_) { s.folders = .None; return }
+    if s.folders is .Some(_) { s.shut_folders(); return }
     let d = s.device() ?? return
-    if !browsable(d) { return }
-    s.folders = .Some(aesy.model.Browser { device: d.id.clone() })
+    if !d.browsable() { return }
+    s.folders = .Some(aesy.model.Browser { device: d.id.clone(), order: s.prefs.order })
     s.visit([])
+}
+
+fn State.shut_folders(mut s: State) {
+    s.folders = .None
+    s.touched = .None
+    s.marking = false
+    s.sorting = false
+    s.float = false
 }
 
 /// La hora la pone `stamp_folder`: quieta, la ventana puede llevar rato sin mirarla.
@@ -23,6 +30,8 @@ fn State.visit(mut s: State, path: Vec<str>) {
     s.orders.push(send(b.device, message))
     s.folders = .Some(b)
     s.folder_page = 0
+    s.touched = .None
+    s.marking = false
 }
 
 fn State.stamp_folder(mut s: State) {
@@ -34,7 +43,10 @@ fn State.unanswered(s: State) -> bool { s.folders is .Some(b) && b.asked > 0 && 
 
 fn State.hear_folder(mut s: State, id: str, folder: aesy.core.Folder) {
     let b = s.folders.clone() ?? return
+    let was = b.folder.clone()
     let failed = b.hear(id, folder)
+    // Lo que la mano tenía debajo puede no ser lo mismo.
+    if b.folder != was { s.touched = .None }
     s.folders = .Some(b)
     if failed && folder.snag is .Some(snag) {
         let why = aesy.model.snag_text(s.prefs.spanish, snag)
@@ -46,6 +58,12 @@ fn State.hear_folder(mut s: State, id: str, folder: aesy.core.Folder) {
 fn State.note(mut s: State, e: std.json.Value) {
     // `folder` lo dice al arrancar.
     match aesy.core.text(e, "event") ?? "" { "folder" => s.settling = false, "shares" => s.shares_known = true, _ => {} }
+}
+
+/// Lo que está llegando de ese equipo, y lo que falta mandar de allá.
+fn State.stop_all(mut s: State, id: str) {
+    for t in s.model.transfers { if t.device == id && t.incoming && t.progress is .Active { s.orders.push(order("cancel", { mut o => o.field_u64("transfer", t.no) })) } }
+    s.orders.push(send(id, .FileStop))
 }
 
 /// La conexión por la que se están mirando carpetas. Si cambia, lo que se pidió por la anterior no va a llegar.
@@ -81,92 +99,19 @@ fn State.reshare(mut s: State, now: Option<str>, add: Option<str>, drop: str) ->
 // Lo que se dibuja
 
 fn folders(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
-    if !browsable(d) { return }
+    if !d.browsable() { return }
     let dye = k.dye(.Files)
     let open = s.folders is .Some(_)
-    pool(mut v, s, "folders", .Folder, s.t("Carpetas de ${d.name}", "Folders on ${d.name}"), .Files, k, 14.0, { v => if open { round(mut v, "close", .Close, s.t("Cerrar las carpetas", "Close the folders"), 34.0, k.bare(), .Folders) } }) { v =>
+    pool(mut v, s, "folders", .Folder, s.t("Carpetas de ${d.name}", "Folders on ${d.name}"), .Files, k, 14.0, { v =>
+        if open && !s.float { round(mut v, "grow", .Grow, s.t("Ver las carpetas en grande", "See the folders larger"), 34.0, k.bare(), .Float) }
+        if open { round(mut v, "close", .Close, s.t("Cerrar las carpetas", "Close the folders"), 34.0, k.bare(), .Folders) }
+    }) { v =>
         let .Some(b) = s.folders else {
             v.row("go", ui.Box {}) { v => pill(mut v, "see", .Some(.Folder), s.t("Ver carpetas", "See folders"), k.inside(dye), .Folders) }
             return
         }
-        let room = w - 28.0
-        crumbs(s, b, k, room, mut v)
-        let .Some(f) = b.folder else {
-            write(mut v, "wait", if s.unanswered() { s.t("No contesta. Fijate que en ${d.name} estén encendidos Archivos y Mis carpetas compartidas para esta PC.", "It is not answering. Check that Files and My shared folders are on for this PC on ${d.name}.") } else { s.t("Esperando a ${d.name}…", "Waiting for ${d.name}…") }, 13.0, PLAIN, k.soft)
-            v.describe_live_polite()
-            return
-        }
-        if f.snag is .Some(snag) {
-            write(mut v, "snag", aesy.model.snag_text(s.prefs.spanish, snag), 13.0, PLAIN, k.error)
-            v.describe_live_polite()
-            return
-        }
-        if !b.path.is_empty() {
-            v.row("here", ui.Box {}) { v => pill(mut v, "send", .Some(.Send), s.t("Mandar acá", "Send here"), k.inside(dye), .Wish(.Files { id: d.id.clone(), folder: false, into: b.path.clone() })) }
-        }
-        if f.entries.is_empty() {
-            write(mut v, "empty", if b.path.is_empty() { s.t("${d.name} todavía no comparte ninguna carpeta. Se eligen en la app, en Ajustes.", "${d.name} is not sharing any folder yet. They are chosen in the app, under Settings.") } else { s.t("Está vacía.", "It is empty.") }, 13.0, PLAIN, k.soft)
-            return
-        }
-        let total = f.entries.len()
-        let page = std.num.min(s.folder_page, (total - 1) / PAGE)
-        let first = page * PAGE
-        let end = std.num.min(first + PAGE, total)
-        v.scroll("list$page", ui.Box { w: .Fill, h: .Fixed(std.num.min<f32>((end - first).to_f32() * 54.0 - 6.0, 318.0)), gap: 6.0 }) { v =>
-            for i in first..end { entry(s, b, f.entries[i], i, k, dye, mut v) }
-        }
-        if total > PAGE {
-            v.row("pages", ui.Box { gap: 8.0, align: .Center }) { v =>
-                write(mut v, "n", s.t("${first + 1} a $end de $total", "${first + 1} to $end of $total"), 12.5, PLAIN, k.soft)
-                v.space()
-                if page > 0 { pill(mut v, "back", .None, s.t("Anteriores", "Previous"), k.inside(dye), .FolderPage(page - 1)) }
-                if end < total { pill(mut v, "more", .None, s.t("Ver más", "See more"), k.inside(dye), .FolderPage(page + 1)) }
-            }
-        }
-        if f.cut { write(mut v, "cut", s.t("Hay más de lo que se ve acá.", "There is more than what is shown here."), 12.5, PLAIN, k.soft) }
-    }
-}
-
-/// El camino. `pkg/ui` no tiene filas que bajen de renglón: se cortan acá.
-priv fn crumbs(s: State, b: aesy.model.Browser, k: Look, room: f32, mut v: ui.View<Msg>) {
-    let font = ui.Font.sized(12.5, MEDIUM)
-    let lines: Vec<Vec<(u64, str, f32)>> = [[]]
-    let used: f32 = 0.0
-    for i in 0..b.path.len() + 1 {
-        let label = if i == 0 { s.t("Compartidas", "Shared") } else { "› ${b.path[i - 1]}" }
-        let wide = std.num.min<f32>(std.f32.ceil(v.measure_text(label, font)) + 20.0, room)
-        if used > 0.0 && used + wide > room { lines.push([]); used = 0.0 }
-        used += wide + 4.0
-        lines[lines.len() - 1].push((i, label, wide))
-    }
-    v.col("path", ui.Box { gap: 4.0 }) { v =>
-        for n in 0..lines.len() {
-            v.row("l$n", ui.Box { gap: 4.0 }) { v =>
-                for (i, label, wide) in lines[n] {
-                    let to: Vec<str> = [b.path[j].clone() for j in 0..i]
-                    let ink = if i == b.path.len() { k.ink } else { k.soft }
-                    let go = if i == 0 { s.t("Ir a las compartidas", "Go to the shared folders") } else { s.t("Ir a ${b.path[i - 1]}", "Go to ${b.path[i - 1]}") }
-                    tap(mut v, "c$i", go, k.bare(), ui.Box { w: .Fixed(wide), h: .Fixed(30.0), align: .Center, justify: .Center }, .FolderGo(to)) { v, _ =>
-                        v.text_box("t", label, .Fixed(wide - 16.0), .Fixed(18.0), v.style(ui.Style { color: .Some(ink), font }))
-                    }
-                }
-            }
-        }
-    }
-}
-
-priv fn entry(s: State, b: aesy.model.Browser, e: aesy.core.Entry, i: u64, k: Look, dye: Dye, mut v: ui.View<Msg>) {
-    let path = b.into(e.name)
-    let file = e.size is .Some(_)
-    let label = if file { s.t("Bajar ${e.name}", "Download ${e.name}") } else { s.t("Abrir la carpeta ${e.name}", "Open the folder ${e.name}") }
-    let msg: Msg = if file { .Send { id: b.device.clone(), message: .FileAsk(path) } } else { .FolderGo(path) }
-    let box = ui.Box { w: .Fill, h: .Fixed(48.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }
-    tap(mut v, "e$i", label, k.inside(dye), box, msg) { v, near =>
-        live_icon(mut v, "i", if file { .Text } else { .Folder }, 18.0, k.soft, near)
-        v.col("c", ui.Box { w: .Fill, gap: 1.0 }) { v =>
-            v.text_box("n", e.name, .Fill, .Fixed(19.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(13.5, MEDIUM) }))
-            if e.size is .Some(bytes) { write(mut v, "s", aesy.model.size_text(s.prefs.spanish, bytes), 12.0, PLAIN, k.soft) }
-        }
+        if s.float { v.row("go", ui.Box {}) { v => pill(mut v, "back", .Some(.Shrink), s.t("Traer acá", "Bring back here"), k.inside(dye), .Float) } }
+        else { explorer(s, d, b, k, w - 28.0, .Some(if s.prefs.tiles { 366.0 } else { 318.0 }), mut v) }
     }
 }
 

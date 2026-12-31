@@ -13,15 +13,25 @@ fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
     let flat = w < WIDE
     let open = std.num.max<f32>(v.spring("rail", if s.prefs.rail { 1.0 } else { 0.0 }, HONEY), 0.0)
     let bar = mix(SLIM, if flat { STRIP } else { RAIL }, open)
-    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(k.surface.with_alpha(k.pane)) }) }) { v =>
+    let long = if flat { w - 16.0 } else { h }
+    let bay = bay_of(s, long, bar, flat, mut v)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(k.surface.with_alpha(1.0 - k.glass)) }) }) { v =>
+        if k.glass > 0.0 {
+            // Acostada, la barra empieza 8 puntos adentro.
+            let bay = if flat { Bay { from: bay.from + 8.0, to: bay.to + 8.0, ..bay } } else { bay }
+            v.canvas("frame", ui.Size { w, h }) { mut c, _ => paint_frame(mut c, if flat { h } else { w }, if flat { w } else { h }, bay, if flat { 8.0 } else { 10.0 }, 30.0, flat, k.frame) }
+            v.decorative()
+        }
         // El panel primero: la barra dibuja encima la gota que sale de él.
         if flat {
             v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: bar, left: 8.0, right: 8.0, bottom: 8.0 } }) { v => panel(s, k, w - 16.0, mut v) }
-            v.col("bar", ui.Box { w: .Fill, h: .Fixed(STRIP), pad: ui.Insets { left: 8.0 } }) { v => rail(s, k, w - 16.0, bar, open, true, mut v) }
+            v.col("bar", ui.Box { w: .Fill, h: .Fixed(STRIP), pad: ui.Insets { left: 8.0 } }) { v => rail(s, k, long, bay, open, true, mut v) }
         } else {
             v.row("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: bar, top: 10.0, right: 10.0, bottom: 10.0 } }) { v => panel(s, k, w - bar - 10.0, mut v) }
-            v.col("bar", ui.Box { w: .Fixed(RAIL), h: .Fill }) { v => rail(s, k, h, bar, open, false, mut v) }
+            v.col("bar", ui.Box { w: .Fixed(RAIL), h: .Fill }) { v => rail(s, k, long, bay, open, false, mut v) }
         }
+        let up = v.spring("float", if s.float { 1.0 } else { 0.0 }, HONEY)
+        if s.float && s.page is .Device && s.folders is .Some(b) && s.device() is .Some(d) { float(s, d, b, k, w, h, up, mut v) }
         if s.hovering { drop_hint(s, k, mut v) }
         toast(s, k, h, mut v)
     }
@@ -34,6 +44,7 @@ fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Wish(.Files { id: d.id.clone(), folder: false }))
         v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .Type(.Text { device: d.id.clone() }))
     }
+    if s.page is .Device && s.folders is .Some(_) { v.key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .MarkAll) }
     let shelf = s.shelf()
     for i in 0..std.num.min(shelf.len(), 9) { v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods { cmd: true }, .Pick(shelf[i].id.clone())) }
 }
@@ -61,7 +72,7 @@ fn badge(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, size: f32, bg: ui
 // El panel
 
 priv fn panel(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(k.low.with_alpha(k.sheet)), radius: 30.0, clip_children: true })
+    let st = v.style(ui.Style { bg: .Some(k.panel), radius: 30.0, clip_children: true })
     v.col("panel", ui.Box { style: st, w: .Fill, h: .Fill }) { v =>
         let side: f32 = if w < WIDE { 12.0 } else { 24.0 }
         // Las tarjetas de un equipo se reparten por toda la ventana; lo que se lee de corrido, no.
@@ -211,14 +222,11 @@ fn clips(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
 // Transferencias
 
 fn transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
-    let any = false
-    let finished = false
-    for t in s.model.transfers { if t.device == d.id { any = true; if !(t.progress is .Active) { finished = true } } }
-    if !any { return }
+    let (seen, more) = s.model.recent(d.id)
+    if seen.is_empty() { return }
     let dye = k.dye(.Files)
     pool(mut v, s, "transfers", .Folder, s.t("Archivos", "Files"), .Files, k, 16.0, { _v => }) { v =>
-        for t in s.model.transfers {
-            if t.device != d.id { continue }
+        for t in seen {
             let st = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: 14.0 })
             v.row("t${t.no}", ui.Box { style: st, gap: 14.0, align: .Center }) { v =>
                 let failed = t.progress is .Failed
@@ -237,7 +245,15 @@ fn transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg
                 else if t.incoming && !t.path.is_empty() { round(mut v, "o", .Folder, s.t("Mostrar ${t.name} en su carpeta", "Show ${t.name} in its folder"), 38.0, k.bare(), .Wish(.Show(t.path.clone()))) }
             }
         }
-        if finished { pill(mut v, "clear", .None, s.t("Limpiar la lista", "Clear the list"), k.bare(), .Clear) }
+        if more { write(mut v, "more", s.t("Acá están los últimos. El resto ya terminó.", "These are the latest. The rest are done."), 12.5, PLAIN, k.soft) }
+        let finished = seen.any({ t => !(t.progress is .Active) })
+        let coming = d.browsable() && seen.any({ t => t.incoming && t.progress is .Active })
+        if finished || coming {
+            v.row("all", ui.Box { gap: 8.0 }) { v =>
+                if coming { pill(mut v, "stop", .Some(.Close), s.t("Parar todo", "Stop everything"), k.inside(dye), .StopAll(d.id.clone())) }
+                if finished { pill(mut v, "clear", .None, s.t("Limpiar la lista", "Clear the list"), k.bare(), .Clear) }
+            }
+        }
     }
 }
 

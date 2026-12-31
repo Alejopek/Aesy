@@ -435,7 +435,7 @@ test "CA-1: mandar archivos no deja mirar carpetas, y mirar exige las dos" {
     let (c, link) = known()
     let out: Vec<Action> = []
     let packets = [
-        say("aesy.folder.request", "{\"list\":[]}"), say("aesy.folder.request", "{\"take\":[\"F\",\"a\"]}")
+        say("aesy.folder.request", "{\"list\":[]}"), say("aesy.folder.request", "{\"take\":[\"F\"],\"names\":[\"a\"]}")
         say("kdeconnect.share.request", "{\"filename\":\"a\",\"aesyInto\":[\"F\"]}")
     ]
     let show = Message.Folder(Folder { path: [] })

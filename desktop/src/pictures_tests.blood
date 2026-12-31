@@ -42,12 +42,13 @@ test "en vidrio, lo de atrás no se come el texto, sea blanco o negro" {
         let p = p.layered()
         let solid = Look.between(Paint.of(p), Paint.of(p), 1.0, 0.0)
         let k = solid.glass(0.0, 1.0)
+        // El fondo es lo que más deja ver; la barra, menos.
+        assert k.panel.a < k.frame.a && solid.glass(0.0, 0.0).panel == solid.low && solid.glass(0.0, 0.0).frame == solid.surface
         assert k.soft == ui.Color.mix_srgb(solid.soft, solid.ink, FIRMER) && solid.glass(0.0, 0.0).soft == solid.soft
         for behind in [0x000000u32, 0xffffff] {
-            let pane = over(behind, p.surface, k.pane)
-            let sheet = over(pane, p.surface_low, k.sheet)
+            let (panel, frame) = (over(behind, p.surface, k.panel.a), over(behind, p.surface_high, k.frame.a))
             let soft = over(p.on_surface_variant, p.on_surface, FIRMER)
-            for under in [pane, sheet] { assert aesy.theme.contrast(p.on_surface, under) >= 4.5 && aesy.theme.contrast(soft, under) >= 4.5 }
+            for under in [panel, frame] { assert aesy.theme.contrast(p.on_surface, under) >= 4.5 && aesy.theme.contrast(soft, under) >= 4.5 }
         }
     }
 }

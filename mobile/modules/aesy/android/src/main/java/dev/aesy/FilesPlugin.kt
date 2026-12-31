@@ -13,11 +13,14 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import dev.aesy.module.R
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -39,7 +42,7 @@ class FilesPlugin(
     private val identity: IdentityMaterial,
     private val channelOf: (String) -> EngineChannel?,
     private val emitEvent: (String) -> Unit,
-    private val sendPacket: (String, JsonObj) -> Boolean,
+    private val sendPacket: (String, JsonObj, wanted: () -> Boolean) -> Boolean,
     private val useLocalNetwork: (Socket, InetAddress) -> Unit,
 ) : FeaturePlugin {
     private val nm = context.getSystemService(NotificationManager::class.java)
@@ -70,6 +73,8 @@ class FilesPlugin(
         val incoming: Boolean,
         /** La compartida de la que sale o a la que va, si es una. */
         val share: String? = null,
+        /** Sale porque lo pidió el otro equipo. */
+        val asked: Boolean = false,
         val cancelled: AtomicBoolean = AtomicBoolean(false),
         val source: Closeable? = null,
         @Volatile var socket: Socket? = null,
@@ -88,10 +93,24 @@ class FilesPlugin(
         val lastModified: Long?,
         /** La carpeta compartida del otro donde tiene que quedar. */
         val into: List<String>? = null,
+        /** La subcarpeta en la que cae allá. */
+        val folder: String = "",
     )
 
-    /** `asked`: la compartida de acá de la que lo pidió el otro. */
-    private class SendJob(val deviceId: String, val file: OpenedShare, val asked: String?)
+    /** Algo ya abierto, o algo que pidió el otro y todavía no se abrió. */
+    private class SendJob(val deviceId: String, val file: OpenedShare?, val asked: Asked? = null)
+
+    /** Lo que salió bien con un equipo, en un sentido: una sola notificación. */
+    private class Tally {
+        var count = 0
+        var name = ""
+        var elsewhere = false
+        var shown = false
+        var waiting = false
+    }
+
+    private val tallies = HashMap<String, Tally>()
+    private val main = Handler(Looper.getMainLooper())
 
     init {
         val ch = NotificationChannel(
@@ -142,41 +161,44 @@ class FilesPlugin(
         Thread({
             var target: SavedTarget? = null
             try {
-                target = createTarget(name, folder, into)
-                emit(no, deviceId, name, true, 0, size, "active", null)
-                notifyProgressThrottled(no, name, true, 0, size)
-                val done = target.openOutput().use { out ->
-                    FilesCore.receiveFromPeer(
-                        host = channel.host,
-                        port = port,
-                        identity = identity,
-                        pinnedCert = channel.certificate,
-                        expectedSize = size,
-                        expectSum = sum,
-                        output = out,
-                        cancelled = tr.cancelled,
-                        onSocket = tr::attach,
-                        prepare = useLocalNetwork,
-                        onVerified = {
-                            out.close()
-                            target?.commit() ?: throw TransferException("io")
-                        },
-                        onProgress = { bytes ->
-                            emit(no, deviceId, name, true, bytes, size, "active", null)
-                            notifyProgressThrottled(no, name, true, bytes, size)
-                        },
-                    )
+                FilesCore.keep(save = { settled ->
+                    target = createTarget(name, folder, into)
+                    emit(no, deviceId, name, true, 0, size, "active", null)
+                    notifyProgressThrottled(no, name, true, 0, size)
+                    val saved = checkNotNull(target)
+                    saved.openOutput().use { out ->
+                        FilesCore.receiveFromPeer(
+                            host = channel.host,
+                            port = port,
+                            identity = identity,
+                            pinnedCert = channel.certificate,
+                            expectedSize = size,
+                            expectSum = sum,
+                            output = out,
+                            cancelled = tr.cancelled,
+                            onSocket = tr::attach,
+                            prepare = useLocalNetwork,
+                            onVerified = {
+                                out.close()
+                                saved.commit()
+                                settled()
+                            },
+                            onProgress = { bytes ->
+                                emit(no, deviceId, name, true, bytes, size, "active", null)
+                                notifyProgressThrottled(no, name, true, bytes, size)
+                            },
+                        )
+                    }
+                }, abort = { target?.abort() }) { done ->
+                    emit(no, deviceId, name, true, done, size ?: done, "done", null)
+                    notifyDone(no, deviceId, name, true, elsewhere = target?.elsewhere == true)
                 }
-                emit(no, deviceId, name, true, done, size ?: done, "done", null)
-                notifyDone(no, name, elsewhere = target.elsewhere)
             } catch (e: TransferException) {
-                target?.abort()
                 emit(no, deviceId, name, true, 0, size, "failed", e.why)
-                notifyDone(no, name, e.why)
+                notifyDone(no, deviceId, name, true, e.why)
             } catch (_: Exception) {
-                target?.abort()
                 emit(no, deviceId, name, true, 0, size, "failed", "closed")
-                notifyDone(no, name, "closed")
+                notifyDone(no, deviceId, name, true, "closed")
             } finally {
                 active.remove(no)
                 lastNotification.remove(no)
@@ -186,20 +208,9 @@ class FilesPlugin(
         }, "aesy-rx-$no").apply { isDaemon = true; start() }
     }
 
-    fun enqueueOpenedSend(deviceId: String, files: List<OpenedShare>, asked: String? = null): String? {
+    fun enqueueOpenedSend(deviceId: String, files: List<OpenedShare>): String? {
         if (files.isEmpty()) return "io"
-        val online = channelOf(deviceId) != null
-        // `channelOf` espera al motor, que es quien cambia los permisos: nunca adentro de `permits`.
-        val why = synchronized(permits) {
-            val refused = if (!online) "offline" else if (FilesCore.mustCut(deviceId, asked != null, allowed, browsing)) "denied" else null
-            if (refused == null) {
-                val q = queues.getOrPut(deviceId) { ArrayDeque() }
-                synchronized(q) {
-                    for (file in files) q.addLast(SendJob(deviceId, file, asked))
-                }
-            }
-            refused
-        }
+        val why = enqueue(deviceId, asked = false) { q -> FilesCore.addOwn(q, files.map { SendJob(deviceId, it) }) { it.asked != null } }
         if (why != null) {
             for (file in files) try { file.descriptor.close() } catch (_: IOException) {}
             emit(nextNo.getAndIncrement(), deviceId, files.first().name, false, 0, null, "failed", why)
@@ -209,20 +220,60 @@ class FilesPlugin(
         return null
     }
 
-    fun askedWaiting(deviceId: String): Int = queues[deviceId]?.let { q -> synchronized(q) { q.count { it.asked != null } } } ?: 0
+    fun enqueueAsked(deviceId: String, items: List<Asked>) {
+        var left = emptyList<Asked>()
+        val why = enqueue(deviceId, asked = true) { q ->
+            val (count, bytes) = waiting(q)
+            val fits = FilesCore.fit(items.take((FilesCore.MAX_ASKED - count).coerceAtLeast(0)), FilesCore.MAX_ASKED_BYTES - bytes)
+            for (item in fits) q.addLast(SendJob(deviceId, null, item))
+            left = items.drop(fits.size)
+        }
+        if (why != null) return emit(nextNo.getAndIncrement(), deviceId, items.first().name, false, 0, null, "failed", why)
+        for (item in left) snag(deviceId, item, "busy")
+        pumpQueue(deviceId)
+    }
 
-    fun send(deviceId: String, packet: JsonObj): Boolean = sendPacket(deviceId, packet)
+    /** Cuántas cosas pedidas esperan, y cuánto pesan. */
+    private fun waiting(q: ArrayDeque<SendJob>): Pair<Int, Long> {
+        val asked = q.mapNotNull { it.asked }
+        return asked.size to asked.sumOf { it.bytes }
+    }
+
+    /** `null` si entró; si no, por qué. */
+    private fun enqueue(deviceId: String, asked: Boolean, add: (ArrayDeque<SendJob>) -> Unit): String? {
+        val online = channelOf(deviceId) != null
+        // `channelOf` espera al motor, que es quien cambia los permisos: nunca adentro de `permits`.
+        return synchronized(permits) {
+            val refused = if (!online) "offline" else if (FilesCore.mustCut(deviceId, asked, allowed, browsing)) "denied" else null
+            if (refused == null) {
+                val q = queues.getOrPut(deviceId) { ArrayDeque() }
+                synchronized(q) { add(q) }
+            }
+            refused
+        }
+    }
+
+    fun send(deviceId: String, packet: JsonObj): Boolean = sendPacket(deviceId, packet) { true }
+
+    /** Una vez por cada nombre pedido, aunque fallen cien de adentro. */
+    private fun snag(deviceId: String, item: Asked, why: String) {
+        if (!item.told.getAndSet(true)) send(deviceId, FilesCore.folderReply(item.asked, why))
+    }
 
     private fun pumpQueue(deviceId: String) {
         if (!sendingDevice.add(deviceId)) return
         Thread({
+            // Abrir carpetas también tiene que seguir con la pantalla apagada.
+            acquireLocks()
             try {
                 while (true) {
                     val q = queues[deviceId] ?: break
-                    val job = synchronized(q) { if (q.isEmpty()) null else q.removeFirst() } ?: break
-                    sendOne(job)
+                    // Lo pedido queda primero mientras se abre: si lo cortan, ya no está y lo abierto se descarta.
+                    val job = synchronized(q) { q.firstOrNull()?.also { if (it.asked == null) q.removeFirst() } } ?: break
+                    if (job.asked == null) sendOne(job, job.file!!) else openAsked(q, job, job.asked)
                 }
             } finally {
+                releaseLocks()
                 sendingDevice.remove(deviceId)
                 val q = queues[deviceId]
                 val more = q != null && synchronized(q) { q.isNotEmpty() }
@@ -231,25 +282,88 @@ class FilesPlugin(
         }, "aesy-txq-${deviceId.take(6)}").apply { isDaemon = true; start() }
     }
 
-    private fun sendOne(job: SendJob) {
+    private fun claim(q: ArrayDeque<SendJob>, job: SendJob): Boolean = synchronized(q) { FilesCore.replaceHead(q, job, emptyList()) }
+
+    /**
+     * CA-4: lo nombrado por el otro se busca desde la compartida, nombre por nombre; lo de adentro se abre con el identificador
+     * que dio el proveedor al listarlo. Una carpeta se cambia por lo que hay adentro.
+     */
+    private fun openAsked(q: ArrayDeque<SendJob>, job: SendJob, item: Asked) {
+        fun fail(why: String) { if (claim(q, job)) snag(job.deviceId, item, why) }
+        val file = try {
+            if (job.deviceId !in browsing) { claim(q, job); return }
+            // Una compartida entera es lo único que se busca por su nombre.
+            val whole = item.path.size == 1
+            if (!whole && item.entry == null && !item.missing) {
+                val parent = item.path.dropLast(1)
+                // Lo que se pida mientras se busca y se lista puede no estar en esta lista: se resuelve con la suya.
+                val waiting = synchronized(q) { q.mapNotNull { it.asked } }
+                val dir = Shares.find(context, parent)?.takeIf { it.dir } ?: return fail("gone")
+                val rows = Shares.entries(context, dir.uri).first
+                synchronized(q) { FilesCore.resolve(waiting, parent, rows) }
+            }
+            val entry = item.entry
+            val uri = if (whole) Shares.find(context, item.path)?.uri else entry?.let { Shares.document(context, item.share, it.id) }
+            if (uri == null) return fail("gone")
+            if (whole || entry?.size == null) {
+                val (entries, more) = Shares.entries(context, uri)
+                var why: String? = null
+                val replaced = synchronized(q) {
+                    // La carpeta que se abre deja su lugar.
+                    val (count, bytes) = waiting(q)
+                    val (inside, left) = FilesCore.unfold(item, entries, FilesCore.MAX_ASKED - count + 1, FilesCore.MAX_ASKED_BYTES - bytes + item.bytes)
+                    why = left ?: if (more) "io" else null
+                    FilesCore.replaceHead(q, job, inside.map { SendJob(job.deviceId, null, it) })
+                }
+                if (replaced) why?.let { snag(job.deviceId, item, it) }
+                return
+            }
+            val descriptor = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: return fail("io")
+            // La fecha viaja para que el archivo llegue con la suya.
+            OpenedShare(descriptor, item.name, descriptor.length.takeIf { it >= 0 }, entry?.modified?.takeIf { it > 0 }, folder = item.folder)
+        } catch (_: SecurityException) {
+            return fail("gone")
+        } catch (_: FileNotFoundException) {
+            return fail("gone")
+        } catch (_: IllegalArgumentException) {
+            // Así contesta el proveedor por algo que ya no está dentro del árbol.
+            return fail("gone")
+        } catch (_: Exception) {
+            return fail("io")
+        }
+        sendOne(job, file) { claim(q, job) }
+    }
+
+    /** `claim` saca lo pedido de la cola, ya a la vista de quien corta; `false` si lo cortaron antes. */
+    private fun sendOne(job: SendJob, file: OpenedShare, claim: () -> Boolean = { true }) {
         val channel = channelOf(job.deviceId)
         if (channel == null) {
-            try { job.file.descriptor.close() } catch (_: IOException) {}
-            emit(nextNo.getAndIncrement(), job.deviceId, job.file.name, false, 0, job.file.size, "failed", "offline")
+            try { file.descriptor.close() } catch (_: IOException) {}
+            if (claim()) emit(nextNo.getAndIncrement(), job.deviceId, file.name, false, 0, file.size, "failed", "offline")
             return
         }
         val no = nextNo.getAndIncrement()
-        val file = job.file
         val name = file.name
         val knownSize = file.size
         var tempCache: File? = null
-        val tr = ActiveTransfer(no, job.deviceId, name, incoming = false, share = job.asked, source = file.descriptor)
+        var offered = false
+        val share = job.asked?.share
+        val tr = ActiveTransfer(no, job.deviceId, name, incoming = false, share = share, asked = job.asked != null, source = file.descriptor)
         active[no] = tr
+        if (!claim()) {
+            active.remove(no)
+            try { file.descriptor.close() } catch (_: IOException) {}
+            return
+        }
         acquireLocks()
+        val wanted = { !tr.cancelled.get() }
+        fun offer(pkt: JsonObj) {
+            if (!sendPacket(job.deviceId, pkt, wanted)) throw TransferException(if (wanted()) "denied" else "cancelled")
+        }
 
         try {
             // CA-1, CA-2: pudo apagarse o dejar de compartirse antes de quedar a la vista de `recheckPermissions` y `unshared`.
-            if (job.asked != null && (job.deviceId !in browsing || !Shares.has(context, job.asked))) throw TransferException("denied")
+            if (share != null && (job.deviceId !in browsing || !Shares.has(context, share))) throw TransferException("denied")
             val size: Long
             val inputStream = if (knownSize != null && knownSize >= 0L) {
                 size = knownSize
@@ -264,33 +378,34 @@ class FilesPlugin(
                 FileInputStream(tmp)
             }
 
-            if (size == 0L) {
-                inputStream.close()
+            // La oferta también adentro: si la cortan antes de salir, el original se cierra igual.
+            inputStream.use { inp ->
+                if (size == 0L) {
+                    val pkt = JsonObj()
+                        .put("type", "kdeconnect.share.request")
+                        .put("body", sendBody(file, channel.plus))
+                    offer(pkt)
+                    emit(no, job.deviceId, name, false, 0, 0, "done", null)
+                    notifyDone(no, job.deviceId, name, false)
+                    return
+                }
+
+                val server = FilesCore.bindDataPort()
+                tr.serverSocket = server
+                val body = sendBody(file, channel.plus)
+                if (channel.plus) body.put("aesySum", true)
+                file.lastModified?.let { body.put("lastModified", it) }
                 val pkt = JsonObj()
                     .put("type", "kdeconnect.share.request")
-                    .put("body", sendBody(file))
-                if (!sendPacket(job.deviceId, pkt)) throw TransferException("denied")
-                emit(no, job.deviceId, name, false, 0, 0, "done", null)
-                notifyDone(no, name)
-                return
-            }
+                    .put("body", body)
+                    .put("payloadSize", size)
+                    .put("payloadTransferInfo", JsonObj().put("port", server.localPort))
+                offer(pkt)
+                offered = true
 
-            val server = FilesCore.bindDataPort()
-            tr.serverSocket = server
-            val body = sendBody(file)
-            if (channel.plus) body.put("aesySum", true)
-            file.lastModified?.let { body.put("lastModified", it) }
-            val pkt = JsonObj()
-                .put("type", "kdeconnect.share.request")
-                .put("body", body)
-                .put("payloadSize", size)
-                .put("payloadTransferInfo", JsonObj().put("port", server.localPort))
-            if (!sendPacket(job.deviceId, pkt)) throw TransferException("denied")
-
-            emit(no, job.deviceId, name, false, 0, size, "active", null)
-            notifyProgressThrottled(no, name, false, 0, size)
-            val done = inputStream.use { inp ->
-                FilesCore.serveToPeer(
+                emit(no, job.deviceId, name, false, 0, size, "active", null)
+                notifyProgressThrottled(no, name, false, 0, size)
+                val done = FilesCore.serveToPeer(
                     serverSocket = server,
                     expectedHost = channel.host,
                     identity = identity,
@@ -305,15 +420,19 @@ class FilesPlugin(
                         notifyProgressThrottled(no, name, false, bytes, size)
                     },
                 )
+                emit(no, job.deviceId, name, false, done, size, "done", null)
+                notifyDone(no, job.deviceId, name, false)
             }
-            emit(no, job.deviceId, name, false, done, size, "done", null)
-            notifyDone(no, name)
         } catch (e: TransferException) {
             emit(no, job.deviceId, name, false, 0, knownSize, "failed", e.why)
-            notifyDone(no, name, e.why)
-        } catch (_: Exception) {
-            emit(no, job.deviceId, name, false, 0, knownSize, "failed", "closed")
-            notifyDone(no, name, "closed")
+            notifyDone(no, job.deviceId, name, false, e.why)
+        } catch (e: Exception) {
+            // Cortarlo cierra el original, y eso llega acá como un error de lectura.
+            val why = if (wanted()) "closed" else "cancelled"
+            emit(no, job.deviceId, name, false, 0, knownSize, "failed", why)
+            notifyDone(no, job.deviceId, name, false, why)
+            // Sin ofrecerlo, quien lo pidió no se entera de otra forma.
+            if (!offered && wanted()) job.asked?.let { snag(job.deviceId, it, if (e is java.net.BindException) "busy" else "io") }
         } finally {
             try { file.descriptor.close() } catch (_: IOException) {}
             try { tr.serverSocket?.close() } catch (_: IOException) {}
@@ -324,12 +443,21 @@ class FilesPlugin(
         }
     }
 
-    private fun sendBody(file: OpenedShare): JsonObj = JsonObj().put("filename", file.name).apply {
+    private fun sendBody(file: OpenedShare, plus: Boolean): JsonObj = JsonObj().put("filename", file.name).apply {
+        if (plus && file.folder.isNotEmpty()) put("aesyFolder", file.folder)
         file.into?.let { into -> put("aesyInto", JsonArray(into.map { JsonStr(it) }.toMutableList<JsonValue>())) }
     }
 
     fun cancel(transferNo: Long?, deviceId: String?): Boolean {
         var found = false
+        // La cola primero: así nada pasa de ella a estar en curso sin que se lo vea.
+        if (transferNo == null && deviceId != null) {
+            val q = queues.remove(deviceId)
+            if (q != null) synchronized(q) {
+                if (q.isNotEmpty()) found = true
+                closeQueued(q)
+            }
+        }
         for (tr in active.values) {
             val match = if (transferNo != null) tr.no == transferNo else tr.deviceId == deviceId
             if (match) {
@@ -338,14 +466,18 @@ class FilesPlugin(
                 found = true
             }
         }
-        if (transferNo == null && deviceId != null) {
-            val q = queues.remove(deviceId)
-            if (q != null) synchronized(q) {
-                if (q.isNotEmpty()) found = true
-                closeQueued(q)
+        return found
+    }
+
+    /** El otro equipo ya no quiere nada de lo que pidió. Lo que la persona manda por su cuenta sigue. */
+    fun stopAsked(deviceId: String) = synchronized(permits) {
+        queues[deviceId]?.let { q -> synchronized(q) { q.removeAll { it.asked != null } } }
+        for (tr in active.values) {
+            if (tr.deviceId == deviceId && tr.asked) {
+                tr.cancelled.set(true)
+                closeTransferSockets(tr)
             }
         }
-        return found
     }
 
     fun recheckPermissions(files: Set<String>, browse: Set<String>) {
@@ -356,25 +488,33 @@ class FilesPlugin(
         }
     }
 
-    /** Dejó de compartirse: corta lo que salía de ella o iba a ella. */
-    fun unshared(name: String) = synchronized(permits) { cut { _, share -> share == name } }
+    /** Dejó de compartirse: corta lo que salía de ella o iba a ella, y avisa lo que se había pedido de ahí. */
+    fun unshared(name: String) {
+        val gone = synchronized(permits) { cut { _, share -> share == name } }
+        val asked = gone.mapNotNull { job -> job.asked?.let { job.deviceId to it } }
+        for ((id, item) in FilesCore.notices(asked)) send(id, FilesCore.folderReply(item.asked, "gone"))
+    }
 
-    private fun cut(drop: (deviceId: String, share: String?) -> Boolean) {
+    /** Lo que sacó de las colas. */
+    private fun cut(drop: (deviceId: String, share: String?) -> Boolean): List<SendJob> {
+        val gone = ArrayList<SendJob>()
+        for (q in queues.values) synchronized(q) {
+            val jobs = q.iterator()
+            while (jobs.hasNext()) {
+                val job = jobs.next()
+                if (!drop(job.deviceId, job.asked?.share)) continue
+                try { job.file?.descriptor?.close() } catch (_: IOException) {}
+                jobs.remove()
+                gone.add(job)
+            }
+        }
         for (tr in active.values) {
             if (drop(tr.deviceId, tr.share)) {
                 tr.cancelled.set(true)
                 closeTransferSockets(tr)
             }
         }
-        for (q in queues.values) synchronized(q) {
-            val jobs = q.iterator()
-            while (jobs.hasNext()) {
-                val job = jobs.next()
-                if (!drop(job.deviceId, job.asked)) continue
-                try { job.file.descriptor.close() } catch (_: IOException) {}
-                jobs.remove()
-            }
-        }
+        return gone
     }
 
     override fun stop() {
@@ -399,12 +539,16 @@ class FilesPlugin(
         var target: SavedTarget? = null
         try {
             if (into != null && deviceId !in browsing) throw TransferException("denied")
-            target = createTarget(name, folder, into)
-            target.openOutput().close()
-            target.commit()
-            emit(no, deviceId, name, true, 0, 0, "done", null)
+            FilesCore.keep(save = {
+                val made = createTarget(name, folder, into).also { target = it }
+                made.openOutput().close()
+                made.commit()
+                made
+            }, abort = { target?.abort() }) { made ->
+                emit(no, deviceId, name, true, 0, 0, "done", null)
+                notifyDone(no, deviceId, name, true, elsewhere = made.elsewhere)
+            }
         } catch (_: Exception) {
-            target?.abort()
             emit(no, deviceId, name, true, 0, 0, "failed", "io")
         }
     }
@@ -420,7 +564,7 @@ class FilesPlugin(
     }
 
     private fun closeQueued(q: ArrayDeque<SendJob>) {
-        while (q.isNotEmpty()) try { q.removeFirst().file.descriptor.close() } catch (_: IOException) {}
+        while (q.isNotEmpty()) try { q.removeFirst().file?.descriptor?.close() } catch (_: IOException) {}
     }
 
     private interface SavedTarget {
@@ -538,23 +682,57 @@ class FilesPlugin(
         }
     }
 
-    private fun notifyDone(no: Long, name: String, why: String? = null, elsewhere: Boolean = false) {
-        val ok = why == null
+    private fun notifyDone(no: Long, deviceId: String, name: String, incoming: Boolean, why: String? = null, elsewhere: Boolean = false) {
+        if (why == null) {
+            nm.cancel(NOTIF_BASE + no.toInt())
+            return tally(deviceId, name, incoming, elsewhere)
+        }
         // Lo que la persona puede arreglar; el resto se ve en la app.
         val hint = when (why) {
             "denied" -> R.string.aesy_share_off
             "ignored" -> R.string.aesy_transfer_ignored
             "full" -> R.string.aesy_transfer_full
-            else -> if (elsewhere) R.string.aesy_transfer_elsewhere else null
+            else -> null
         }
-        val title = context.getString(if (ok) R.string.aesy_transfer_done else R.string.aesy_transfer_failed, name)
         val note = Notification.Builder(context, CHANNEL_FILES)
-            .setSmallIcon(if (ok) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
-            .setContentTitle(title)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle(context.getString(R.string.aesy_transfer_failed, name))
             .setContentText(hint?.let(context::getString))
             .setAutoCancel(true)
             .build()
         nm.notify(NOTIF_BASE + no.toInt(), note)
+    }
+
+    /** Se publica como mucho dos veces por segundo: Android descarta lo que llega más seguido, y el último tiene que verse. */
+    private fun tally(deviceId: String, name: String, incoming: Boolean, elsewhere: Boolean) = synchronized(tallies) {
+        val tag = "$deviceId:$incoming"
+        val t = tallies.getOrPut(tag) { Tally() }
+        // Si la persona la descartó, se cuenta de nuevo.
+        if (t.shown && nm.activeNotifications.none { it.tag == tag }) {
+            t.count = 0
+            t.elsewhere = false
+            t.shown = false
+        }
+        t.count++
+        t.name = name
+        t.elsewhere = t.elsewhere || elsewhere
+        if (!t.waiting) {
+            t.waiting = true
+            main.postDelayed({ summarize(tag, t, incoming) }, NOTIFICATION_INTERVAL_MS)
+        }
+    }
+
+    private fun summarize(tag: String, t: Tally, incoming: Boolean) = synchronized(tallies) {
+        t.waiting = false
+        t.shown = true
+        val plural = if (incoming) R.plurals.aesy_transfer_received else R.plurals.aesy_transfer_sent
+        val note = Notification.Builder(context, CHANNEL_FILES)
+            .setSmallIcon(if (incoming) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_sys_upload_done)
+            .setContentTitle(context.resources.getQuantityString(plural, t.count, t.count))
+            .setContentText(if (t.elsewhere) context.getString(R.string.aesy_transfer_elsewhere) else t.name)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(tag, NOTIF_BASE, note)
     }
 
     @Synchronized

@@ -1,0 +1,261 @@
+namespace aesy.desktop
+
+/// En la carpeta `F`, con cinco archivos y una carpeta.
+priv fn filled() -> State {
+    let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)
+    let s = State { from: Paint.of(p), to: Paint.of(p), prefs: Prefs { sound: false } }
+    s.fds.daemon = 3
+    said(mut s, "{\"event\":\"devices\",\"devices\":[{\"id\":\"$WHO\",\"name\":\"x\",\"kind\":\"phone\",\"paired\":true,\"online\":true,\"folders\":true,\"allowed\":[\"files\"]}]}")
+    does(mut s, .Folders)
+    does(mut s, .FolderGo(["F"]))
+    let list = "{\"name\":\"Z\"}"
+    for n in ["a", "b", "c", "d", "e"] { list.push(",{\"name\":\"$n\",\"size\":10}") }
+    said(mut s, "{\"event\":\"packet\",\"id\":\"$WHO\",\"packet\":{\"type\":\"aesy.folder\",\"body\":{\"path\":[\"F\"],\"entries\":[$list]}}}")
+    s.orders = []
+    s
+}
+
+priv const WHO: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+priv fn said(mut s: State, line: str) {
+    let v = std.json.Value.parse(line) catch { _ => return }
+    if s.model.apply(v, 0) is .Some(news) { s.take(news) }
+}
+
+priv fn does(mut s: State, move msg: Msg) { let cmds = ui.Cmds<Msg>.new(); update(mut s, move msg, mut cmds) }
+
+priv fn picked(s: State) -> str { if s.folders is .Some(b) { let out = ""; for p in b.picks { out.push(p) }; out } else { "-" } }
+
+priv fn asked(s: State, names: Vec<str>) -> bool { s.orders.len() == 1 && s.orders[0].line == send(WHO, .FileAsk { path: ["F"], names: names.clone() }).line }
+
+/// Aprieta en el renglón `i` de la lista. En orden: Z, a, b, c, d, e.
+priv fn pushed(mut s: State, i: u64, keep: bool = false, span: bool = false, twice: bool = false) {
+    let mesh = Mesh.of(300.0, false)
+    let y = mesh.spot(i).1 + 5.0
+    let (_, seen) = s.in_view()
+    let on: Option<str> = if i < seen.len() { .Some(seen[i].name.clone()) } else { .None }
+    does(mut s, .Touch { touch: Touch { on, mesh, x0: 5.0, y0: y, x: 5.0, y, keep, span }, twice })
+}
+
+priv fn click(mut s: State, i: u64, keep: bool = false, span: bool = false) { pushed(mut s, i, keep, span); does(mut s, .Lift) }
+
+test "un clic marca ese solo, Ctrl suma y saca, Mayúsculas hasta ahí, y donde no hay nada desmarca" {
+    let s = filled()
+    click(mut s, 1)
+    click(mut s, 3)
+    assert picked(s) == "c" && s.orders.is_empty()
+    click(mut s, 1, true)
+    assert picked(s) == "ca"
+    click(mut s, 3, true)
+    assert picked(s) == "a"
+    click(mut s, 4, false, true)
+    assert picked(s) == "bcda"
+    // El punto de partida es el mismo: se puede achicar.
+    click(mut s, 2, false, true)
+    assert picked(s) == "ba"
+    click(mut s, 9)
+    assert picked(s) == ""
+}
+
+test "doble clic entra a la carpeta o baja el archivo" {
+    let s = filled()
+    click(mut s, 1)
+    pushed(mut s, 1, false, false, true)
+    assert asked(s, ["a"]) && s.touched is .None
+    s.orders = []
+    pushed(mut s, 0, false, false, true)
+    assert s.folders is .Some(b) && b.path == ["F".clone(), "Z"] && s.orders.len() == 1
+}
+
+test "mantener apretado marca, y desde ahí cada toque suma o saca hasta que no quede nada" {
+    let s = filled()
+    pushed(mut s, 1)
+    assert s.lingering()
+    s.now = 5
+    s.linger()
+    s.now += LINGER - 1
+    s.linger()
+    assert picked(s) == ""
+    s.now += 1
+    s.linger()
+    assert picked(s) == "a" && s.marking && !s.lingering()
+    // Soltar no lo desmarca. Dos toques seguidos no abren nada.
+    does(mut s, .Lift)
+    click(mut s, 2)
+    pushed(mut s, 3, false, false, true)
+    does(mut s, .Lift)
+    assert picked(s) == "abc" && s.orders.is_empty()
+    does(mut s, .Fetch)
+    assert asked(s, ["a", "b", "c"]) && picked(s) == "" && !s.marking
+    // Moverla enseguida es arrastrar, no mantener.
+    pushed(mut s, 1)
+    does(mut s, .Rub { x: 5.0, y: 90.0 })
+    assert !s.lingering()
+}
+
+test "el marco marca lo que toca, lo suelta al achicarse y con Ctrl conserva lo de antes" {
+    let s = filled()
+    pushed(mut s, 1)
+    does(mut s, .Rub { x: 6.0, y: Mesh.of(300.0, false).spot(1).1 + 6.0 })
+    assert s.touched is .Some(t) && !t.band
+    does(mut s, .Rub { x: 40.0, y: Mesh.of(300.0, false).spot(3).1 + 1.0 })
+    assert picked(s) == "abc"
+    does(mut s, .Rub { x: 40.0, y: Mesh.of(300.0, false).spot(2).1 + 1.0 })
+    does(mut s, .Lift)
+    assert picked(s) == "ab" && s.touched is .None
+    pushed(mut s, 5, true)
+    does(mut s, .Rub { x: 40.0, y: Mesh.of(300.0, false).spot(4).1 + 40.0 })
+    does(mut s, .Lift)
+    assert picked(s) == "abde"
+}
+
+test "la cuadrícula: los que entran por renglón, y dos como mínimo" {
+    let m = Mesh.of(500.0, true)
+    assert m.cols == 4 && std.f32.abs(m.w * 4.0 + SPLIT * 3.0 - 500.0) < 0.01
+    assert Mesh.of(150.0, true).cols == 2
+    assert m.spot(5) == (m.w + SPLIT, m.h + SPLIT) && m.tall(4) == m.h && m.tall(5) == m.h * 2.0 + SPLIT && m.tall(0) == 0.0
+    let t = Touch { on: .None, mesh: m, x0: m.w + 1.0, y0: 0.0, x: m.w + 3.0, y: 400.0, keep: false, span: false }
+    // Entre dos columnas no toca a ninguna.
+    assert ![0u64, 1, 4, 5].any({ i => t.catches(i) })
+    let wide = Touch { x: m.w + 60.0, ..t }
+    assert !wide.catches(0) && wide.catches(1) && wide.catches(5) && !wide.catches(2)
+}
+
+test "el nombre de una ficha: dos renglones, con el final a la vista" {
+    let long = "Un nombre larguísimo de esos (corregida).pdf"
+    for (name, want) in [("nota.txt", ("nota.txt", "")), ("IMG_20261230_201402.jpg", ("IMG_20261230_", "201402.jpg")), (long, ("Un nombre", "…regida).pdf")), ("ñañañañañañañaña", ("ñañañaña", "ñañañaña"))] {
+        assert halves(name) == (want.0.clone(), want.1.clone())
+    }
+}
+
+test "el orden y la vista se guardan, y valen al volver a abrir" {
+    let s = filled()
+    does(mut s, .Tiles)
+    does(mut s, .SortBy(.Name))
+    assert s.in_view().1.map({ e => e.name.clone() }) == ["Z", "e", "d", "c", "b", "a"]
+    let again = Prefs.parse(s.prefs.encode(), false)
+    assert again == s.prefs && again.tiles && again.order == aesy.model.Order { by: .Name, back: true }
+    does(mut s, .Folders)
+    does(mut s, .Folders)
+    assert s.folders is .Some(b) && b.order == again.order
+}
+
+test "cambiar de carpeta, cerrar o que lo de abajo sea otra cosa suelta la mano" {
+    for go in [Msg.FolderGo([]), .Folders] {
+        let s = filled()
+        click(mut s, 1)
+        pushed(mut s, 2)
+        does(mut s, go.clone())
+        assert s.touched is .None && !s.marking && (picked(s) == "" || picked(s) == "-")
+    }
+}
+
+test "Escape desmarca, después devuelve las carpetas a su tarjeta, y nunca las cierra" {
+    let s = filled()
+    does(mut s, .Float)
+    does(mut s, .MarkAll)
+    assert picked(s) == "Zabcde"
+    does(mut s, .Escape)
+    assert picked(s) == "" && s.float
+    does(mut s, .Escape)
+    assert !s.float && s.folders is .Some(_)
+}
+
+test "«Parar todo» corta lo que llega de ese equipo y nada más" {
+    let s = filled()
+    for (no, incoming, state) in [(1u64, true, "active"), (2, false, "active"), (3, true, "done"), (4, true, "active")] {
+        said(mut s, "{\"event\":\"transfer\",\"id\":\"$WHO\",\"no\":$no,\"name\":\"x\",\"incoming\":$incoming,\"done\":1,\"total\":9,\"state\":\"$state\"}")
+    }
+    s.orders = []
+    does(mut s, .StopAll(WHO))
+    let said: Vec<Vec<u8>> = [o.line.clone() for o in s.orders]
+    assert said.len() == 3 && said[2] == send(WHO, .FileStop).line
+    for no in [1u64, 4] { assert said.contains(order("cancel", { mut o => o.field_u64("transfer", no) }).line) }
+}
+
+// Con el ratón de verdad, sobre lo dibujado.
+
+priv struct Mouse { scene: ui.Scene<Msg>, now: u64 = 1_000_000_000 }
+
+/// Dos veces: la primera mide las tarjetas y la segunda las pone en su lugar, como en la ventana.
+priv fn Mouse.look(mut m: Mouse, mut s: State) {
+    for _ in 0..2 {
+        let _ = m.scene.step_outline_with(s, mut ui.FakeShell {}, ui.OutlineText {}, { s, v => draw(.Main, s, mut v) })
+        let _ = s.measure({ id => m.scene.rect_of(id) })
+        m.scene.invalidate()
+    }
+}
+
+priv fn Mouse.put(mut m: Mouse, mut s: State, ev: ui.Input) {
+    m.scene.input_with(mut s, ev, { s, v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => update(mut s, move msg, mut cmds); cmds })
+    m.look(mut s)
+}
+
+priv fn Mouse.rest(mut m: Mouse, mut s: State, ms: u64) { m.now += ms * 1_000_000; m.put(mut s, .Tick { now_ns: m.now }) }
+
+test "con el ratón: un clic marca sin abrir, el segundo abre, y arrastrar desde un renglón hace el marco" {
+    let s = filled()
+    let m = Mouse { scene: ui.Scene.open<Msg>(65536u64, 900.0, 1200.0) }
+    m.scene.prefer(.Instant)
+    m.look(mut s)
+    let list = card_id(board_id(WHO), .Folders).child("body").child("pane").child("list0").child("all").child("in")
+    m.rest(mut s, 10)
+    let at = m.scene.rect_of(list.child("ea").child("hit")) ?? return
+    let far = m.scene.rect_of(list.child("ec").child("hit")) ?? return
+    let (x, y) = (at.x + 60.0, at.y + 10.0)
+    m.put(mut s, .Move { x, y })
+    m.put(mut s, .Down { x, y })
+    assert s.touched is .Some(t) && t.on == .Some("a") && !t.band
+    m.put(mut s, .Up { x, y })
+    assert s.touched is .None
+    assert picked(s) == "a" && s.orders.is_empty() && s.touched is .None
+    m.rest(mut s, 100)
+    m.put(mut s, .Down { x, y })
+    m.put(mut s, .Up { x, y })
+    assert asked(s, ["a"])
+    s.orders = []
+    m.rest(mut s, 2000)
+    m.put(mut s, .Down { x, y })
+    m.put(mut s, .Move { x: x + 30.0, y: far.y + 10.0 })
+    assert s.touched is .Some(t) && t.band && picked(s) == "abc"
+    m.put(mut s, .Up { x: x + 30.0, y: far.y + 10.0 })
+    assert picked(s) == "abc" && s.touched is .None && s.orders.is_empty()
+    // Con el teclado: Enter hace lo del doble clic.
+    m.put(mut s, .Activate { id: list.child("eb").child("hit") })
+    assert asked(s, ["b"])
+}
+
+test "CA-4: el doble clic sobre una compartida la abre, y nunca cae en «Bajar»" {
+    for (wide, tiles) in [(400.0f32, false), (400.0, true), (900.0, false), (900.0, true)] {
+        let s = filled()
+        s.prefs.tiles = tiles
+        does(mut s, .FolderGo([]))
+        said(mut s, "{\"event\":\"packet\",\"id\":\"$WHO\",\"packet\":{\"type\":\"aesy.folder\",\"body\":{\"path\":[],\"entries\":[{\"name\":\"DCIM\"}]}}}")
+        s.orders = []
+        let m = Mouse { scene: ui.Scene.open<Msg>(65536u64, wide, 1200.0) }
+        m.scene.prefer(.Instant)
+        m.look(mut s)
+        m.rest(mut s, 10)
+        let hit = card_id(board_id(WHO), .Folders).child("body").child("pane").child("list0").child("all").child("in").child("eDCIM").child("hit")
+        let at = m.scene.rect_of(hit) ?? { std.test.assert_msg(false, "no está a $wide"); return }
+        // En la punta, el medio y el final: lo que aparece al marcar no puede correrla de abajo de la mano.
+        for part in [0.1f32, 0.5, 0.9] {
+            does(mut s, .Unmark)
+            m.look(mut s)
+            m.rest(mut s, 1000)
+            let (x, y) = (at.x + 40.0, at.y + at.h * part)
+            m.put(mut s, .Move { x, y })
+            m.put(mut s, .Down { x, y })
+            m.put(mut s, .Up { x, y })
+            assert picked(s) == "DCIM" && s.orders.is_empty()
+            m.rest(mut s, 120)
+            m.put(mut s, .Down { x, y })
+            m.put(mut s, .Up { x, y })
+            std.test.assert_msg(s.folders is .Some(b) && b.path == ["DCIM"] && s.orders.len() == 1 && s.orders[0].line == send(WHO, .FolderAsk(["DCIM"])).line, "a $wide, cuadrícula $tiles, parte $part: ${s.orders.len()} pedidos")
+            does(mut s, .FolderGo([]))
+            said(mut s, "{\"event\":\"packet\",\"id\":\"$WHO\",\"packet\":{\"type\":\"aesy.folder\",\"body\":{\"path\":[],\"entries\":[{\"name\":\"DCIM\"}]}}}")
+            s.orders = []
+            m.look(mut s)
+        }
+    }
+}

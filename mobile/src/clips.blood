@@ -1,0 +1,123 @@
+namespace app
+
+// El historial del portapapeles de la PC: cada cosa copiada es un papelito que dice de qué clase es.
+
+@derive(Eq)
+enum Copied { Link(str), Colour(u32), Code, Note }
+
+/// De quién es el sitio de un enlace. Lo que va antes de `@` no es el sitio: sirve para hacerse pasar por otro.
+priv fn host_of(url: str) -> str {
+    let rest = url.split("://")
+    if rest.len() < 2 { return "" }
+    let end = rest[1].replace("\\", "/").replace("?", "/").replace("#", "/")
+    let parts = end.split("/")[0].split("@")
+    let host = parts[parts.len() - 1].lower()
+    if host.starts_with("www.") { host.replace("www.", "") } else { host }
+}
+
+priv fn hex_of(text: str) -> Option<u32> {
+    if !text.starts_with("#") || (text.len() != 4 && text.len() != 7) { return .None }
+    let n: u32 = 0
+    for i in 1..text.len() {
+        let b = text.byte(i).to_u32()
+        let digit = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { return .None }
+        n = n * 16 + digit
+        // `#abc` es `#aabbcc`.
+        if text.len() == 4 { n = n * 16 + digit }
+    }
+    .Some(n)
+}
+
+/// Un número, un teléfono o un código corto: dígitos, mayúsculas y separadores.
+priv fn is_code(text: str) -> bool {
+    if text.len() > 20 { return false }
+    let digits: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 48 && b <= 57 { digits += 1; continue }
+        if !((b >= 65 && b <= 90) || b == 32 || b == 45 || b == 43 || b == 46 || b == 40 || b == 41) { return false }
+    }
+    digits >= 3
+}
+
+fn copied_of(text: str) -> Copied {
+    let t = text.trim()
+    if aesy.core.is_web(t) { return .Link(host_of(t)) }
+    if hex_of(t) is .Some(rgb) { return .Colour(rgb) }
+    if is_code(t) { .Code } else { .Note }
+}
+
+/// Una cinta que sujeta el papelito.
+priv fn tape(mut v: native.View<Msg>, ink: native.Color, turn: f32) {
+    v.space("tape", native.Style { position: .Absolute, top: -7.0, left: 26.0, width: 46.0, height: 15.0, radius: 4.0, rotate: turn, background: ink.fade(0.55) })
+}
+
+priv fn draw_clip(s: State, d: aesy.model.Device, clip: aesy.core.Clip, i: u64, k: Look, mut v: native.View<Msg>) {
+    let what = copied_of(clip.peek)
+    let tone: aesy.theme.Tone = match what { .Link(_) => .Text, .Colour(_) => .Screen, .Code => .Ring, .Note => .Media }
+    let dye = k.dye(tone)
+    let key = "c${clip.no}"
+    let done = s.copied == clip.peek
+    let pop = unit(v.spring("done$key", if done { 1.0 } else { 0.0 }, native.SNAPPY))
+    // Se reparten de a uno: cada uno cae más despacio que el anterior.
+    let up = v.spring_from("deal$key", 0.0, 1.0, native.Motion { stiffness: 260.0 / (1.0 + 0.45 * i.to_f32()), damping: 26.0 / (1.0 + 0.2 * i.to_f32()) })
+    let side = if i % 2 == 0 { -1.0f32 } else { 1.0 }
+    let paper = dye.card.mix(dye.fill, pop)
+    let ink = k.ink.mix(dye.ink, pop)
+    let box = native.Style {
+        min_height: 84.0, padding: 16.0, padding_top: 18.0, radius: 10.0, radius_top_left: 24.0, radius_bottom_right: 24.0, gap: 14.0, align: .Center, background: paper,
+        opacity: unit(up * 1.5), move_y: (1.0 - up) * 46.0, rotate: side * (0.5 + 4.0 * (1.0 - up)), press_scale: 0.96, press_opacity: 0.92
+    }
+    v.row(key, box) { v =>
+        v.on_press(.CopyClip { id: d.id.clone(), no: clip.no, peek: clip.peek.clone() })
+        v.label(s.t("Copiar: ${clip.peek}", "Copy: ${clip.peek}"))
+        v.role(.Button)
+        tape(mut v, dye.fill, side * 4.0)
+        match what {
+            .Link(_) => badge(mut v, "k", .Link, 44.0, Skin { bg: dye.fill, ink: dye.ink }),
+            .Colour(rgb) => {
+                let c = Ink {}
+                let shape = body_path(28.0, 28.0, 25.0, 25.0, 0.8, 1.6, 1.0)
+                c.fill(shape, k.ink.fade(0.5), 2.0)
+                c.fill(shape, native.rgb(rgb))
+                c.show(mut v, "k", 56.0, 56.0, native.Style {})
+            }
+            _ => {}
+        }
+        v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0, gap: 4.0 }) { v =>
+            match what {
+                .Link(host) => {
+                    v.lines("d", host, 1, native.Style { color: ink, font_size: 19.0, line_height: 25.0, weight: .Bold })
+                    v.lines("p", clip.peek, 2, small_type(ink))
+                }
+                .Colour(_) => v.lines("p", clip.peek, 1, native.Style { color: ink, font_size: 24.0, line_height: 30.0, weight: .Bold, font: .Mono }),
+                .Code => v.lines("p", clip.peek, 2, native.Style { color: ink, font_size: 30.0, line_height: 36.0, weight: .Bold, tabular: true, letter_spacing: 1.0 }),
+                .Note => v.lines("p", clip.peek, 3, body_type(ink)),
+            }
+            v.row("o", native.Style { gap: 6.0 }) { v =>
+                draw_icon(mut v, "i", if clip.from.is_empty() { .Computer } else { .Phone }, 15.0, ink)
+                let who = if clip.from.is_empty() { d.name.clone() } else { clip.from.clone() }
+                v.lines("f", if done { s.t("Copiado", "Copied") } else { s.t("De $who", "From $who") }, 1, native.Style { shrink: 1.0, weight: if done { .Bold } else { .Regular }, ..small_type(ink) })
+            }
+        }
+        v.col("copy", native.Style { width: 48.0, height: 48.0, radius: 24.0, align: .Center, justify: .Center, scale: 1.0 + 0.18 * swing(pop), background: dye.fill.mix(dye.ink, pop) }) { v =>
+            draw_icon(mut v, "i", if done { .Check } else { .Copy }, 22.0, dye.ink.mix(dye.fill, pop))
+        }
+    }
+}
+
+fn draw_clips(s: State, k: Look, mut v: native.View<Msg>) {
+    let d = s.device() ?? return
+    let linked = d.online && d.paired
+    let width = v.env.width - v.env.left - v.env.right - SIDE * 2.0
+    draw_sheet(mut v, k) { v =>
+        if d.clips.is_empty() || !linked {
+            draw_void(s, if linked { .Blank } else { .Cut }, k, width, mut v)
+            v.text("none", if linked { s.t("Todavía no hay nada.", "Nothing yet.") } else { s.t("Sin conexión.", "Offline.") }, native.Style { text_align: .Center, ..head_type(k.ink) })
+            v.text("lead", s.t("Lo que se copie en ${d.name} y lo que le mandes aparece acá, un día como mucho. Las contraseñas marcadas no entran.", "What is copied on ${d.name}, and what you send it, shows up here for a day at most. Marked passwords are left out."), native.Style { text_align: .Center, ..body_type(k.soft) })
+        } else {
+            for i in 0..d.clips.len() { draw_clip(s, d, d.clips[i], i, k, mut v) }
+        }
+        v.text("why", s.t("Android no deja que una app lea el historial de este teléfono: de acá solo está lo que pasó por Aesy.", "Android does not let an app read this phone's own history: from here you only see what went through Aesy."), native.Style { text_align: .Center, ..small_type(k.soft) })
+    }
+}

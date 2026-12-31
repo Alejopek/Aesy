@@ -331,6 +331,16 @@ object LoopbackTest {
         check(!engA.sendPacket(idB.id, filePacket("late"), 50), "AR-3: a send nobody waited for reports false")
         busy.countDown()
         check(!gotB.await(500, TimeUnit.MILLISECONDS), "AR-3: and it is not sent afterwards")
+        // Un `stop` que el motor procesa antes que la oferta pendiente: la oferta no sale.
+        val held = CountDownLatch(1)
+        val stopped = AtomicBoolean(false)
+        hostA.scheduler.post { held.await(); stopped.set(true) }
+        val offered = AtomicBoolean(true)
+        val sender = kotlin.concurrent.thread { offered.set(engA.sendPacket(idB.id, filePacket("stopped"), wanted = { !stopped.get() })) }
+        Thread.sleep(100)
+        held.countDown()
+        sender.join(3000)
+        check(!offered.get() && !gotB.await(500, TimeUnit.MILLISECONDS), "CA-6: an offer stopped while it waited for the engine is not sent")
         engA.sendPacket(idB.id, filePacket("from-a"))
         engB.sendPacket(idA.id, filePacket("from-b"))
         check(gotA.await(5, TimeUnit.SECONDS) && gotB.await(5, TimeUnit.SECONDS), "share.request reached Engine.runAction packet in both directions")
@@ -846,11 +856,78 @@ object LoopbackTest {
         asks.listStarted("pc")
         for (i in 1..7) { check(asks.list("pc", i.toLong()), "LI-1: listing $i"); asks.listStarted("pc") }
         check(!asks.list("pc", 999) && asks.list("pc", 1000), "LI-1: 8 listings per second")
-        for (i in 1..64) check(asks.take("pc", 0), "LI-1: take $i")
-        check(!asks.take("pc", 0) && asks.take("otra", 63) && !asks.take("otra", 63), "LI-1: 64 takes waiting per device")
-        asks.takeDone("pc")
-        check(asks.take("pc", 0), "LI-1: a finished take makes room")
         println("OK LI-1 (límites de pedidos de carpetas)")
+
+        val list = { n: Int, name: String -> JsonArray(MutableList(n) { JsonStr(name) }) }
+        check(FilesCore.names(list(1000, "a"))?.size == 1000 && FilesCore.names(list(1001, "a")) == null && FilesCore.names(list(0, "a")) == null, "CA-6: 1 to 1000 names")
+        check(FilesCore.names(list(1, "..")) == null && FilesCore.names(JsonStr("a")) == null, "CA-3: names are names")
+        println("OK CA-6 (nombres de un pedido)")
+
+        val dirs = listOf("Viaje" to true, "nota" to false)
+        check(FilesCore.folderSlot("Viaje", dirs) == ("Viaje" to true) && FilesCore.folderSlot("otra", dirs) == ("otra" to false), "CA-5: same folder or a new one")
+        check(FilesCore.folderSlot("viaje", dirs) == ("viaje (2)" to false) && FilesCore.folderSlot("viaje", dirs + ("viaje (2)" to true), mine = "viaje (2)") == ("viaje (2)" to true), "CA-5: Viaje and viaje never mix")
+        check(FilesCore.folderSlot("Nota", dirs) == ("Nota (2)" to false) && FilesCore.folderSlot("nota", dirs) == ("nota (2)" to false), "CA-5: nor land on a file")
+
+        // Con `Viaje` ya en el teléfono, `viaje` y `viaje (2)` llegan a carpetas distintas, en cualquier orden.
+        for (order in listOf(listOf("viaje", "viaje (2)"), listOf("viaje (2)", "viaje"))) {
+            val disk = mutableListOf("Viaje" to true)
+            val given = HashMap<String, String>()
+            fun land(wanted: String): String {
+                val (name, there) = FilesCore.folderSlot(wanted, disk, given[wanted], given.filterKeys { it != wanted }.values)
+                if (name != wanted) given[wanted] = name
+                if (!there) disk.add(name to true)
+                return name
+            }
+            val first = order.map(::land)
+            check(first.toSet().size == 2 && "Viaje" !in first, "CA-5: three names, three folders ($first)")
+            check(order.map(::land) == first && land("Viaje") == "Viaje" && disk.size == 3, "CA-5: and the same ones next time ($disk)")
+        }
+
+        var aborted = 0
+        FilesCore.keep({ 1 }, { aborted++ }) { throw IllegalStateException("notify") }
+        check(aborted == 0, "AR-2: a failure after saving does not delete the file")
+        check(runCatching { FilesCore.keep<Int>({ throw IllegalStateException("save") }, { aborted++ }) {} }.isFailure && aborted == 1, "AR-2: a failed save is discarded")
+        check(runCatching { FilesCore.keep<Int>({ settled -> settled(); throw IllegalStateException("close") }, { aborted++ }) {} }.isFailure && aborted == 1, "AR-2: closing the connection cannot delete a saved file")
+
+        val queue0 = ArrayDeque(listOf("propio", "pedido 1", "pedido 2"))
+        FilesCore.addOwn(queue0, listOf("otro")) { it.startsWith("pedido") }
+        check(queue0.toList() == listOf("propio", "otro", "pedido 1", "pedido 2"), "CA-6: own sends go before what the other side asked")
+
+        val long = List(16) { "x".repeat(200) }
+        val hostile = FilesCore.askedFor(long, List(1000) { "n$it" })
+        check(FilesCore.fit(hostile, FilesCore.MAX_ASKED_BYTES).size in 1..700, "LI-1: the queue is capped by bytes")
+        check(FilesCore.askedFor(listOf("Fotos", "DCIM", "Camera"), List(10_000) { "IMG_20261231_$it.jpg" }.take(1000)).let { FilesCore.fit(it, FilesCore.MAX_ASKED_BYTES / 10).size == 1000 }, "LI-1: 10000 ordinary files fit")
+        val tight = FilesCore.unfold(FilesCore.askedFor(long.take(14), listOf("d"))[0], List(20) { FolderEntry("f$it", 1) }, 100, 20_000)
+        check(tight.second == "busy" && tight.first.size in 1..4, "LI-1: unfolding obeys the byte cap (${tight.first.size})")
+
+        val many = FilesCore.askedFor(listOf("Fotos"), List(5000) { "a$it" }) + FilesCore.askedFor(listOf("Fotos", "sub"), listOf("b"))
+        val said = FilesCore.notices(many.map { "pc" to it })
+        check(said.map { it.second.asked } == listOf(listOf("Fotos", "a0"), listOf("Fotos", "sub", "b")) && many.all { it.told.get() }, "CA-2: one notice per folder, not per file")
+
+        val named = FilesCore.askedFor(listOf("Fotos", "DCIM"), listOf("a.jpg", "Viaje", "no-está")) + FilesCore.askedFor(listOf("Fotos"), listOf("a.jpg"))
+        val rows = listOf(FolderEntry("a.jpg", 7, 9, "id:a"), FolderEntry("Viaje", id = "id:viaje"), FolderEntry("a.jpg", 1, 1, "id:otra"))
+        val before = named.sumOf { it.bytes }
+        FilesCore.resolve(named, listOf("Fotos", "DCIM"), rows)
+        check(named.sumOf { it.bytes } == before + named.sumOf { it.entry?.id.orEmpty().toByteArray().size }, "LI-1: the provider id counts too")
+        check(named.map { it.entry?.id } == listOf("id:a", "id:viaje", null, null) && named.map { it.missing } == listOf(false, false, true, false), "CA-4: one listing resolves every name asked from that folder")
+        check(FilesCore.unfold(named[1], rows, 10).first.map { it.entry?.id }.toSet() == setOf("id:a", "id:viaje", "id:otra"), "CA-4: what unfolds carries the provider's identifier")
+
+        val (top, other) = FilesCore.askedFor(listOf("Fotos"), listOf("Viaje", "a.jpg"))
+        check(top.path == listOf("Fotos", "Viaje") && top.asked == top.path && top.folder == "" && other.told !== top.told, "CA-6: one notice per asked name")
+        val inside = listOf(FolderEntry("b.jpg", 1), FolderEntry(".oculto", 1), FolderEntry("día"), FolderEntry("a/b", 1), FolderEntry("a.jpg", 1))
+        val (found, whole) = FilesCore.unfold(top, inside, 10)
+        check(whole == null && found.map { it.name } == listOf("a.jpg", "b.jpg", "día") && found.all { it.folder == "Viaje" && it.asked == top.asked && it.told === top.told }, "CA-3 CA-6: what takes the folder's place")
+        check(FilesCore.unfold(found[2], listOf(FolderEntry("c", 1)), 10).first.single().let { it.folder == "Viaje/día" && it.path == listOf("Fotos", "Viaje", "día", "c") }, "CA-6: the tree is kept")
+        check(FilesCore.unfold(top, inside, 2).let { it.first.size == 2 && it.second == "busy" }, "CA-6: what does not fit is said")
+        val deep = Asked(List(FilesCore.MAX_PARTS) { "d" }, "", listOf("d", "d"))
+        check(FilesCore.unfold(deep, listOf(FolderEntry("x", 1)), 10) == (emptyList<Asked>() to "io") && FilesCore.unfold(deep, emptyList(), 10).second == null, "CA-6: no deeper than MAX_PARTS")
+        println("OK CA-6 (abrir una carpeta cuando le toca)")
+
+        val queue = ArrayDeque(listOf(top, other))
+        check(FilesCore.replaceHead(queue, top, found) && queue.toList() == found + other, "CA-6: same place in the queue")
+        queue.removeAll { it.told === top.told }
+        check(!FilesCore.replaceHead(queue, found[0], found) && queue.toList() == listOf(other), "CA-6: stopped while opening, nothing comes back")
+        println("OK CA-6 (cortar mientras se abre)")
     }
 
     private fun testFilesCore() {

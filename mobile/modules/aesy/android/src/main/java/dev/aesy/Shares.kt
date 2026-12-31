@@ -18,6 +18,13 @@ object Shares {
     class Share(val name: String, val tree: Uri)
     class Found(val uri: Uri, val dir: Boolean)
 
+    /**
+     * Lo que ya se listó, directo por su identificador. El proveedor comprueba que siga dentro del árbol compartido. `null` si
+     * esa compartida ya no está.
+     */
+    fun document(context: Context, share: String, id: String): Uri? =
+        saved(context).firstOrNull { it.name == share }?.let { DocumentsContract.buildDocumentUriUsingTree(it.tree, id) }
+
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun saved(context: Context): List<Share> =
@@ -109,8 +116,8 @@ object Shares {
             val name = row.getString(1)
             if (name != null && FilesCore.isOpenName(name)) {
                 out.add(
-                    if (row.getString(2) == Document.MIME_TYPE_DIR) FolderEntry(name)
-                    else FolderEntry(name, row.getLong(4).coerceAtLeast(0), row.getLong(5).coerceAtLeast(0)),
+                    if (row.getString(2) == Document.MIME_TYPE_DIR) FolderEntry(name, id = row.getString(0))
+                    else FolderEntry(name, row.getLong(4).coerceAtLeast(0), row.getLong(5).coerceAtLeast(0), row.getString(0)),
                 )
             }
             true

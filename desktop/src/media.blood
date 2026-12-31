@@ -30,7 +30,9 @@ fn media(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
         let art = s.picture(p.art ?? "")
         // Sobre la carátula, todo con la tinta que más contrasta.
         let k = if s.spilled && art is .Some(_) { Look { soft: k.ink, ..k.clone() } } else { k.clone() }
-        v.stack("all", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { v =>
+        // La tarjeta se desvanece al irse y se lo contagia a lo de adentro: sin esto, la carátula recién guardada volvía entera por
+        // un cuadro y se borraba encima de todo.
+        v.stack("all", ui.Box { style: v.style(ui.Style { snap_children: true }), w: .Fixed(w), h: .Fixed(h) }) { v =>
             let part = v.spring("spill", if s.spilled && art is .Some(_) { 1.0 } else { 0.0 }, motion.Token { enter: motion.Spring { duration: 0.95, bounce: 0.0 }, exit: motion.Spring { duration: 0.6, bounce: 0.0 } })
             if part > 0.002 && art is .Some(a) {
                 // Cubre la tarjeta sin deformarse, y respira apenas para que no parezca una foto pegada.

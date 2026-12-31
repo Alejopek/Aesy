@@ -40,14 +40,33 @@ data class TransferProgress(
 
 class TransferException(val why: String) : IOException(why)
 
-/** Sin `size` es una carpeta. `modified` en milisegundos. */
-data class FolderEntry(val name: String, val size: Long? = null, val modified: Long = 0)
+/** Sin `size` es una carpeta. `modified` en milisegundos. `id` es el del proveedor: nunca llega de la red ni sale a ella. */
+data class FolderEntry(val name: String, val size: Long? = null, val modified: Long = 0, val id: String = "")
+
+/** Algo que pidió el otro: `path` desde la compartida, `folder` donde cae allá y `asked` lo que eligió la persona. */
+class Asked(
+    val path: List<String>,
+    val folder: String,
+    val asked: List<String>,
+    val told: AtomicBoolean = AtomicBoolean(),
+    /** Lo que dijo el proveedor al listar su carpeta: con eso se abre sin volver a buscarlo. */
+    var entry: FolderEntry? = null,
+) {
+    /** Se listó su carpeta y no estaba. */
+    var missing = false
+    val name get() = path.last()
+    val share get() = path.first()
+    /** Lo que pesa en la cola: las rutas y los nombres que guarda. */
+    val bytes: Long get() = own + utf8(entry?.id.orEmpty())
+    private val own = (path.sumOf { utf8(it) } + asked.sumOf { utf8(it) } + utf8(folder)).toLong()
+
+    private fun utf8(text: String) = text.toByteArray(Charsets.UTF_8).size
+}
 
 /** LI-1: cuánto se le acepta a cada equipo mientras espera al único hilo de las carpetas. */
 class AskGate {
     private val listing = HashSet<String>()
     private val recent = HashMap<String, ArrayDeque<Long>>()
-    private val takes = HashMap<String, Int>()
 
     /** Un listado en espera y 8 por segundo. */
     @Synchronized
@@ -61,18 +80,6 @@ class AskGate {
 
     @Synchronized
     fun listStarted(id: String) { listing.remove(id) }
-
-    /** `queued`: los que ya esperan para salir. */
-    @Synchronized
-    fun take(id: String, queued: Int): Boolean {
-        val waiting = takes[id] ?: 0
-        if (waiting + queued >= FilesCore.MAX_TAKES) return false
-        takes[id] = waiting + 1
-        return true
-    }
-
-    @Synchronized
-    fun takeDone(id: String) { takes[id] = (takes[id] ?: 1) - 1 }
 }
 
 object FilesCore {
@@ -87,7 +94,11 @@ object FilesCore {
     const val MAX_SHARES = 8
     const val MAX_ENTRIES = 1000
     const val MAX_ROWS = 5000
-    const val MAX_TAKES = 64
+    /** LI-1: lo que espera salir a pedido de un equipo. El cupo es de cada uno: así ninguno deja sin lugar a otro. */
+    const val MAX_ASKED = 10_000
+    /** Y en bytes de rutas y nombres, igual que en la PC: con rutas de 16 partes largas, 10000 cosas no entran en memoria.
+     * shortcut: el identificador de lo que ya entró se suma después y puede pasarse; mide como su ruta, así que a lo sumo es el doble. */
+    const val MAX_ASKED_BYTES = 4L shl 20
     /** La compartida y todo lo que se puede bajar desde ella. */
     const val MAX_PARTS = 17
 
@@ -108,6 +119,25 @@ object FilesCore {
 
     /** Como lo va a escribir Android: esos signos no existen en una tarjeta. Buscarla con el nombre original no la encontraría. */
     fun plainName(name: String): String = name.map { if (it in "\"*/:<>?\\|") '_' else it }.joinToString("")
+
+    /**
+     * En qué carpeta de `existing` (nombre y si es carpeta) cae `wanted`, y si ya está o hay que crearla. El almacenamiento del
+     * teléfono no distingue mayúsculas: `viaje` al lado de `Viaje` pasa a `viaje (2)`. `mine` es el nombre que ya se le dio y
+     * `taken` los que se les dieron a otros en la misma carpeta: así `viaje` y `viaje (2)` nunca terminan juntos.
+     */
+    fun folderSlot(wanted: String, existing: List<Pair<String, Boolean>>, mine: String? = null, taken: Collection<String> = emptyList()): Pair<String, Boolean> {
+        fun used(name: String) = existing.any { it.first.equals(name, ignoreCase = true) }
+        fun given(name: String) = taken.any { it.equals(name, ignoreCase = true) }
+        if (mine != null && (mine to true in existing || !used(mine))) return mine to (mine to true in existing)
+        if (!given(wanted)) {
+            if (wanted to true in existing) return wanted to true
+            if (!used(wanted)) return wanted to false
+        }
+        // Con número solo se crea: una que ya estaba puede ser de otro nombre.
+        var n = 2
+        while (used("$wanted ($n)") || given("$wanted ($n)")) n++
+        return "$wanted ($n)" to false
+    }
 
     /** `primary:Movies/Aesy` es `Movies/Aesy`. La raíz de una tarjeta se queda con su nombre. */
     fun treeLabel(id: String): String = id.substringAfter(':').ifEmpty { id.substringBefore(':') }
@@ -142,6 +172,83 @@ object FilesCore {
         val items = (value as? JsonArray)?.items ?: return null
         if (items.size > MAX_PARTS) return null
         return items.map { (it as? JsonStr)?.value?.takeIf(::isOpenName) ?: return null }
+    }
+
+    /** De 1 a 1000 nombres de una misma carpeta; `null` si alguno no vale. */
+    fun names(value: JsonValue?): List<String>? {
+        val items = (value as? JsonArray)?.items ?: return null
+        if (items.isEmpty() || items.size > MAX_ENTRIES) return null
+        return items.map { (it as? JsonStr)?.value?.takeIf(::isOpenName) ?: return null }
+    }
+
+    fun askedFor(path: List<String>, names: List<String>): List<Asked> = names.map { Asked(path + it, "", path + it) }
+
+    /**
+     * Lo que ocupa el lugar de una carpeta en la cola, y por qué algo quedó afuera si fue así.
+     * Lo que está más hondo que `MAX_PARTS` no se manda.
+     */
+    fun unfold(dir: Asked, found: List<FolderEntry>, room: Int, bytes: Long = MAX_ASKED_BYTES): Pair<List<Asked>, String?> {
+        val open = found.filter { isOpenName(it.name) }.sortedWith { a, b -> byName(a.name, b.name) }
+        if (dir.path.size >= MAX_PARTS) return emptyList<Asked>() to (if (open.isEmpty()) null else "io")
+        val folder = if (dir.folder.isEmpty()) dir.name else "${dir.folder}/${dir.name}"
+        val inside = fit(open.take(room.coerceAtLeast(0)).map { Asked(dir.path + it.name, folder, dir.asked, dir.told, it) }, bytes)
+        return inside to (if (open.size > inside.size) "busy" else null)
+    }
+
+    /**
+     * Lo nombrado de una misma carpeta se resuelve con una sola lectura de ella, no una por archivo. Lo que no aparece en `rows`
+     * ya no está.
+     */
+    fun resolve(items: List<Asked>, parent: List<String>, rows: List<FolderEntry>) {
+        val byName = HashMap<String, FolderEntry>()
+        for (row in rows) byName.putIfAbsent(row.name, row)
+        for (item in items) {
+            if (item.entry != null || item.path.size != parent.size + 1 || item.path.subList(0, parent.size) != parent) continue
+            item.entry = byName[item.name]
+            item.missing = item.entry == null
+        }
+    }
+
+    /** Los primeros que entran en `bytes`. */
+    fun fit(items: List<Asked>, bytes: Long): List<Asked> {
+        var left = bytes
+        return items.takeWhile { left -= it.bytes; left >= 0 }
+    }
+
+    /** Lo que manda la persona no espera detrás de todo lo que el otro equipo pidió. */
+    fun <T> addOwn(queue: ArrayDeque<T>, own: List<T>, isAsked: (T) -> Boolean) {
+        val at = queue.indexOfFirst(isAsked)
+        queue.addAll(if (at < 0) queue.size else at, own)
+    }
+
+    /** Un aviso por cada carpeta desde la que se pidió, no uno por archivo; los demás quedan dados por avisados. */
+    fun <K> notices(cut: List<Pair<K, Asked>>): List<Pair<K, Asked>> {
+        val fresh = cut.filter { !it.second.told.getAndSet(true) }
+        return fresh.distinctBy { it.first to it.second.asked.dropLast(1) }
+    }
+
+    /**
+     * `abort` solo si no se llegó a guardar: lo que falle después no puede borrar un archivo ya guardado. `save` avisa apenas lo
+     * guardó, porque todavía le queda cerrar la conexión.
+     */
+    fun <T> keep(save: (settled: () -> Unit) -> T, abort: () -> Unit, tell: (T) -> Unit) {
+        var settled = false
+        val saved = try { save { settled = true } } catch (e: Throwable) { if (!settled) abort(); throw e }
+        try { tell(saved) } catch (_: Exception) {}
+    }
+
+    /** Si `head` sigue primero, lo cambia por `with`. Si no, es que lo cortaron mientras se abría. */
+    fun <T> replaceHead(queue: ArrayDeque<T>, head: T, with: List<T>): Boolean {
+        if (queue.firstOrNull() !== head) return false
+        queue.removeFirst()
+        queue.addAll(0, with)
+        return true
+    }
+
+    fun folderReply(path: List<String>, why: String? = null): JsonObj {
+        val body = JsonObj().put("path", JsonArray(path.map { JsonStr(it) }.toMutableList<JsonValue>()))
+        if (why != null) body.put("why", why)
+        return JsonObj().put("type", "aesy.folder").put("body", body)
     }
 
     /** Por bytes, como compara Blood: el orden de `String` en Java es otro fuera del plano básico. */

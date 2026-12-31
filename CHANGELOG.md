@@ -7,6 +7,24 @@
   and hidden files are never shown. Both sides need this version. *Ver las carpetas que comparte el otro equipo, en el teléfono y en la
   PC: bajar archivos y dejar otros ahí. Cada equipo muestra solo las carpetas que se eligieron en él, hasta ocho, y solo a los equipos
   que dejes. No se puede borrar, renombrar ni pisar nada, y lo oculto no se muestra. Hace falta esta versión en los dos.*
+- Download several files or whole folders at once. On the PC: click to select, double click to open, press and hold or drag a frame to
+  pick many, sort by name, date, size or type, and see them as a list, as a grid or in a large panel. *Bajar varios archivos o carpetas
+  enteras de una vez. En la PC: un clic marca, dos abren, y manteniendo apretado o arrastrando un marco se marcan muchos; se ordenan por
+  nombre, fecha, tamaño o tipo, y se ven en lista, en cuadrícula o en un panel grande.*
+- On the phone, the shared folders and what was copied on the PC have a look of their own: folders and files drawn by kind, press and
+  hold to pick several, and each copied thing as a note that says what it is: a link, a colour, a number or a text. *En el teléfono,
+  las carpetas compartidas y lo copiado en la PC tienen cara propia: carpetas y archivos dibujados según lo que son, mantener apretado
+  para marcar varios, y cada cosa copiada como un papelito que dice qué es: un enlace, un color, un número o un texto.*
+- Many files in a row are one single notice, sound and vibration, and they can all be stopped at once. *Muchos archivos seguidos son un
+  solo aviso, sonido y vibración, y se pueden parar todos juntos.*
+- With the see-through window, the background is now the clearest part and the sidebar stands out from it. *Con la ventana de vidrio,
+  ahora el fondo es lo más transparente y la barra se distingue de él.*
+- Fixed: on some phones Aesy's sounds followed the ringtone volume and could be heard with the media volume at zero. *Arreglado: en
+  algunos teléfonos los sonidos de Aesy seguían el volumen del timbre y se oían con el multimedia en cero.*
+- Fixed: on the phone, holding a button of the home screen left a spike where the thread meets the devices. *Arreglado: en el teléfono,
+  al mantener apretado un botón del inicio quedaba una púa donde el hilo se une a los equipos.*
+- Fixed: closing a song's cover flashed the whole picture for an instant. *Arreglado: al cerrar la carátula, la foto entera aparecía
+  un instante.*
 - The phone's screen and cameras also work without a cable, over Android's wireless debugging (Android 11 or later). The first time you
   pair it from the window, with the six digits the phone shows. *La pantalla y las cámaras del teléfono también andan sin cable, con la
   depuración inalámbrica de Android (11 o más nuevo). La primera vez se vincula desde la ventana, con los seis números que muestra el

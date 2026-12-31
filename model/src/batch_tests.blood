@@ -1,0 +1,42 @@
+namespace aesy.model
+
+priv fn move_of(no: u64, progress: Progress) -> Transfer { Transfer { no, device: "a", name: "f$no", incoming: true, done: 0, total: .None, progress } }
+
+priv const MS: u64 = 1_000_000
+
+test "cien archivos seguidos avisan una vez al empezar y una al terminar" {
+    let b = Batch {}
+    let heard: Vec<Option<Tide>> = []
+    let now: u64 = 5
+    for no in 0u64..100 {
+        for progress in [Progress.Active, .Done] {
+            let news = b.hear([move_of(no, progress)], now)
+            if news is .Some(_) { heard.push(news) }
+            now += 200 * MS
+            let news = b.settle(now)
+            if news is .Some(_) { heard.push(news) }
+        }
+    }
+    assert heard == [Option.Some(Tide.Start)] && b.ending()
+    // Otra novedad cualquiera no estira la espera.
+    assert b.hear([], now) is .None && b.settle(now + 399 * MS) is .None
+    assert b.settle(now + 400 * MS) == .Some(.End) && !b.ending() && b.settle(now + 9000 * MS) is .None
+    assert b.hear([move_of(200, .Active)], now) == .Some(.Start)
+}
+
+test "si algo falla se dice una vez, en el momento, y no se festeja al final" {
+    let b = Batch {}
+    assert b.hear([move_of(1, .Active), move_of(2, .Active)], 1) == .Some(.Start)
+    assert b.hear([move_of(1, .Failed), move_of(2, .Active)], 2) == .Some(.Fail)
+    assert b.hear([move_of(1, .Failed), move_of(2, .Failed)], 3) is .None
+    assert b.settle(3 + LULL) is .None && !b.ending()
+}
+
+test "se ve lo que está pasando, lo que falló y lo último que terminó" {
+    let m = Model {}
+    for no in 0u64..30 { m.transfers.push(move_of(no, if no == 9 { .Active } else if no == 20 { .Failed } else { .Done })) }
+    m.transfers.push(Transfer { device: "b", ..move_of(99, .Active) })
+    let (seen, more) = m.recent("a")
+    assert [t.no for t in seen] == [0, 1, 2, 3, 9, 20] && more
+    assert m.recent("b").0.len() == 1 && !m.recent("b").1
+}

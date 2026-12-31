@@ -158,20 +158,20 @@ fn Scene.thread_path(n: Scene) -> str {
     out
 }
 
-/// De cada cuerpo sale una gota que se estira y termina en el hilo.
-priv fn Scene.roots_path(n: Scene) -> str {
-    let out = ""
-    for end in [0.0f32, 1.0] {
-        let run: Vec<Knot> = []
-        for i in 0u64..12 {
-            let t = i.to_f32() / 11.0
-            let (x, y) = n.thread(std.f32.abs(end - 0.17 * t))
-            run.push(Knot { x, y, half: 13.0 * std.f32.pow(1.0 - t, 1.9) + 0.4 })
-        }
-        out.push(ribbon(run))
+/// De cada cuerpo sale una gota que se estira y termina en el hilo. `end`: 0, la de este teléfono; 1, la del otro.
+priv fn Scene.root(n: Scene, end: f32) -> Vec<Knot> {
+    let (x, y) = n.thread(end)
+    // Nace bien adentro: desde el borde asomaba la esquina del corte.
+    let run: Vec<Knot> = [Knot { x: mix(x, if end == 0.0 { n.mine.x } else { n.theirs.x }, 0.6), y, half: 13.4 }]
+    for i in 0u64..12 {
+        let t = i.to_f32() / 11.0
+        let (x, y) = n.thread(std.f32.abs(end - 0.17 * t))
+        run.push(Knot { x, y, half: 13.0 * std.f32.pow(1.0 - t, 1.9) + 0.4 })
     }
-    out
+    run
 }
+
+fn Scene.roots_path(n: Scene) -> str { "${ribbon(n.root(0.0), true)}${ribbon(n.root(1.0), true)}" }
 
 /// Las hebras de las que cuelgan las cuentas.
 priv fn Scene.strands_path(n: Scene) -> str {

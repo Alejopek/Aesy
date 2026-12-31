@@ -153,7 +153,7 @@ class AesyService : Service() {
                 snapshotState.transfer(line)
                 eventSink?.invoke(line)
             },
-            sendPacket = { id, p -> engine?.sendPacket(id, p) == true },
+            sendPacket = { id, p, wanted -> engine?.sendPacket(id, p, wanted = wanted) == true },
             useLocalNetwork = ::useLocalNetwork,
         )
         notificationsPlugin = NotificationPlugin(this)

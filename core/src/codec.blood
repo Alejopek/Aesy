@@ -230,7 +230,8 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
         return .Some(.Batch { files: count(b, "numberOfFiles")?, bytes: count(b, "totalPayloadSize")? })
     }
     if kind == FOLDERS {
-        if b.get_view("take") is .Some(list) { return .Some(.FileAsk(inner_parts(list)?)) }
+        if yes(b, "stop") { return .Some(.FileStop) }
+        if b.get_view("take") is .Some(list) { return parse_take(list, b.get_view("names")?) }
         return .Some(.FolderAsk(parts_of(b.get_view("list")?)?))
     }
     if kind == "aesy.folder" { return .Some(.Folder(parse_folder(b)?)) }
@@ -408,7 +409,8 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
         }
         .Batch { files, bytes } => { w.field_u64("numberOfFiles", files); w.field_u64("totalPayloadSize", bytes) }
         .FolderAsk(path) => w.field("list", path),
-        .FileAsk(path) => w.field("take", path),
+        .FileAsk { path, names } => { w.field("take", path); w.field("names", names) }
+        .FileStop => w.field_bool("stop", true),
         .Folder(f) => put_folder(mut w, f),
         .Clipboard { text, at } => {
             w.field_str("content", text)

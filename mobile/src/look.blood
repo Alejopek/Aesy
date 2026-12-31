@@ -52,6 +52,17 @@ fn Look.dyed(k: Look, tone: aesy.theme.Tone) -> Look {
     Look { primary: d.fill, on_primary: d.ink, high: d.card, tint: d.card.mix(d.fill, 0.16), on_tint: k.ink, ..k }
 }
 
+fn contrast(a: native.Color, b: native.Color) -> f64 { aesy.theme.contrast(a.argb & 0xFFFFFF, b.argb & 0xFFFFFF) }
+
+/// `base` teñido hasta `want`, o hasta donde la tinta se siga leyendo encima: hay paletas que no dan para más.
+fn Look.wash(k: Look, base: native.Color, fill: native.Color, want: f32) -> native.Color {
+    for step in 0u64..8 {
+        let c = base.mix(fill, want * (1.0 - step.to_f32() / 8.0))
+        if contrast(k.ink, c) >= 4.5 { return c }
+    }
+    base
+}
+
 @derive(Copy)
 struct Skin { bg: native.Color, ink: native.Color }
 

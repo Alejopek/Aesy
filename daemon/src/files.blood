@@ -45,6 +45,11 @@ struct Job {
     nested: bool
     /// De una carpeta compartida de acá, porque lo pidió el otro equipo.
     shared: Vec<str> = []
+    /// Lo que la persona eligió, aunque esto sea algo de adentro, y si ya se le avisó que falló.
+    asked: Vec<str> = []
+    quiet: bool = false
+    /// El número del trabajo que se pidió: dos pedidos de lo mismo se avisan por separado.
+    root: u64 = 0
     /// A cuál de las compartidas de allá va.
     into: Vec<str> = []
 }
@@ -189,27 +194,48 @@ fn Daemon.send_paths(mut d: Daemon, id: str, paths: Vec<str>, into: Vec<str>) ->
     }
     if found.is_empty() { return .Err("io") }
     if d.core.channel(id) is .None { return .Err("offline") }
-    if d.jobs.len() + found.len() > MAX_JOBS { return .Err("busy") }
+    // Lo que piden los otros tiene su propio cupo: no le saca lugar a la persona.
+    let own: u64 = 0
+    for job in d.jobs { if job.shared.is_empty() { own += 1 } }
+    if own + found.len() > MAX_JOBS { return .Err("busy") }
     let first = d.last_transfer + 1
     for i in 0..found.len() { found[i].no = d.next_transfer(); found[i].into = into.clone() }
     let count = found.len()
-    d.jobs.append_move(move found)
+    // Lo que manda la persona no espera detrás de todo lo que ese equipo pidió.
+    let before = d.jobs.len()
+    for i in 0..d.jobs.len() { if d.jobs[i].device == id && !d.jobs[i].shared.is_empty() { before = i; break } }
+    d.insert_jobs(before, move found)
     .Ok((first, count))
 }
 
+fn Daemon.insert_jobs(mut d: Daemon, i: u64, move jobs: Vec<Job>) {
+    let after: Vec<Job> = []
+    while d.jobs.len() > i { after.push((try d.jobs.pop()).ok() ?? break) }
+    d.jobs.append_move(move jobs)
+    while !after.is_empty() { d.jobs.push((try after.pop()).ok() ?? break) }
+}
+
+/// Un paso por equipo y por vuelta: abrir una carpeta, o un archivo que no deja transferencia, no frena lo demás.
 fn Daemon.start_jobs(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let stepped: Vec<str> = []
     let i: u64 = 0
     while i < d.jobs.len() {
         let device = d.jobs[i].device.clone()
-        let busy = false
-        for k in 0..d.transfers.len_linear() { if !d.transfers[k].incoming && d.transfers[k].device == device { busy = true } }
-        if busy { i += 1; continue }
+        if stepped.contains(device) || d.sending(device) { i += 1; continue }
+        stepped.push(device)
         let job = d.jobs.remove(i) ?? return
+        if !job.shared.is_empty() && d.unfold(at, job, i, mut queue) { continue }
         if (try d.offer(at, job, mut queue)) is .Err(why) {
             if job.shared.is_empty() { d.publish_failure(job.no, job.device, job.name, false, why) }
-            else { let _ = d.core.send(at, job.device, .Folder(aesy.core.Folder { path: job.shared.clone(), snag: .Some(.Gone) }), mut queue) }
+            else { d.snag(at, job, if why == .Busy { .Busy } else { .Io }, mut queue) }
         }
     }
+    d.more_jobs = stepped.any { id => !d.sending(id) && d.jobs.any { job => job.device == id } }
+}
+
+fn Daemon.sending(d: Daemon, id: str) -> bool {
+    for k in 0..d.transfers.len_linear() { if !d.transfers[k].over && !d.transfers[k].incoming && d.transfers[k].device == id { return true } }
+    false
 }
 
 priv fn listen_data() -> (std.os.Fd, u16) needs { std.sys.Net } fails { Trouble } {
@@ -506,7 +532,17 @@ fn Daemon.tick_transfers(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.c
         if d.transfers[i].sent && !d.transfers[i].sum && d.transfers[i].wire[0].pending() == 0 { d.complete(at, i) }
         else { d.give_up(at, i, if d.transfers[i].listener.is_empty_linear() { .Timeout } else { .Ignored }) }
     }
+    // `stop` o un permiso pueden haber vaciado la cola: sin esto, se seguiría sin esperar para siempre.
+    d.more_jobs = false
     if !d.jobs.is_empty() { d.start_jobs(at, mut queue) }
+}
+
+/// El otro equipo ya no quiere nada de lo que pidió. Lo que la persona manda por su cuenta sigue.
+fn Daemon.stop_asked(mut d: Daemon, at: aesy.core.Now, id: str) needs { World } {
+    d.jobs.retain { job => job.device != id || job.shared.is_empty() }
+    for i in 0..d.transfers.len_linear() {
+        if !d.transfers[i].over && !d.transfers[i].incoming && d.transfers[i].shared && d.transfers[i].device == id { d.give_up(at, i, .Cancelled) }
+    }
 }
 
 fn Daemon.cancel(mut d: Daemon, at: aesy.core.Now, no: Option<u64>, id: str) -> bool needs { World } {

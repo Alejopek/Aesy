@@ -309,7 +309,7 @@ fn State.shows(s: State, d: aesy.model.Device) -> Vec<Card> {
     if linked && d.allows("media") && d.current() is .Some(p) && (!(p.title ?? "").is_empty() || p.playing == .Some(true)) { out.push(.Media) }
     if s.model.transfers.any({ t => t.device == d.id }) { out.push(.Transfers) }
     if linked && d.allows("notifications") && !d.notices.is_empty() { out.push(.Notices) }
-    if browsable(d) { out.push(.Folders) }
+    if d.browsable() { out.push(.Folders) }
     out.push(.Permits)
     out
 }

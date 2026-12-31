@@ -1,0 +1,19 @@
+namespace aesy.daemon
+
+test "CA-6: lo que desaparece entre la lista y la mirada cuenta como fallo y lo demás sale" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("aesy")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.join("d")?
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.create_dir("$dir/sub")?
+        std.sys.Fs.close_quiet(std.sys.Fs.open("$dir/a", .Truncate)?)
+        std.sys.Fs.symlink("/", "$dir/enlace")?
+        let (names, gone, more) = sendable(dir, ["a", "no-está", ".x", "enlace", "sub"], 10)
+        assert names == ["a", "sub"] && gone && !more
+        let (first, none, left) = sendable(dir, ["a", "sub"], 1)
+        assert first == ["a"] && !none && left
+        let (nothing, _, deeper) = sendable(dir, ["a"], 0)
+        assert nothing.is_empty() && deeper
+    }
+}

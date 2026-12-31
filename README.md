@@ -32,7 +32,7 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 |---|---|
 | **Notifications** | See them on the PC grouped by app, with their pictures. Reply, use their buttons or dismiss them. |
 | **Files and folders** | Drag them onto the window, or share them from Android. Between two Aesy, folders keep their structure and the sender knows what arrived whole. On both you choose the folder they land in. |
-| **Shared folders** | From one device, look through the folders you chose to share on the other, download files and leave others there. Nothing gets deleted or overwritten. |
+| **Shared folders** | From one device, look through the folders you chose to share on the other, download files or whole folders and leave others there. Nothing gets deleted or overwritten. |
 | **Clipboard and text** | Copy on one side, paste on the other, and see the last things you copied on the PC from either one. Links open in the browser. |
 | **Touchpad and keyboard** | The phone moves the pointer, with two and three finger gestures, and types in any language. |
 | **Music and volume** | Control what is playing, in both directions, with its cover. |
@@ -48,7 +48,7 @@ remote commands and slides are not there yet. [What works, and how it was checke
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/phone-dark.webp">
-  <img src="docs/img/phone-light.webp" alt="The app: home, touchpad, permissions and settings.">
+  <img src="docs/img/phone-light.webp" alt="The app: home, the shared folders of the PC with one drawing per kind of file, and what was copied on it as paper notes.">
 </picture>
 </div>
 

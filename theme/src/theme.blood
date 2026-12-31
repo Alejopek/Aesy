@@ -175,12 +175,13 @@ priv fn ensure_contrast(fg_l: f64, chroma: f64, hue: f64, bgs: [u32], min_ratio:
     if found { best } else if darker { 0x000000 } else { 0xFFFFFF }
 }
 
-/// Elige tinta clara u oscura sobre `bg` garantizando razón >= 4.5.
+/// Elige tinta clara u oscura sobre `bg` garantizando razón >= 4.5. Donde sirven las dos gana la clara: si no, entre colores
+/// parecidos de una misma paleta unos la llevan negra y otros blanca.
 priv fn pick_on(bg: u32, hue: f64, chroma: f64) -> u32 {
     let bgs = [bg]
     let dark_c = contrast(0x000000, bg)
     let light_c = contrast(0xFFFFFF, bg)
-    if dark_c >= light_c {
+    if dark_c >= light_c && light_c < 4.5 {
         ensure_contrast(0.18, chroma, hue, bgs, 4.5, true)
     } else {
         ensure_contrast(0.95, chroma, hue, bgs, 4.5, false)

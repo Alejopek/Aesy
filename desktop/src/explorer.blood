@@ -1,0 +1,253 @@
+namespace aesy.desktop
+
+// Lo que hay en una carpeta del otro equipo: en su tarjeta o, más grande, en un panel encima de la ventana.
+
+priv fn tone_of(kind: aesy.model.Kind) -> aesy.theme.Tone {
+    match kind { .Folder | .Other => .Files, .Image => .Screen, .Video => .Ring, .Audio => .Media, .Page => .Text, .Archive => .Notices, .App => .Good, .Code => .Ping }
+}
+
+/// `room`: el ancho. `most`: hasta dónde crece la lista; `.None`, ocupa lo que quede.
+fn explorer(s: State, d: aesy.model.Device, b: aesy.model.Browser, k: Look, room: f32, most: Option<f32>, mut v: ui.View<Msg>) {
+    let dye = k.dye(.Files)
+    v.row("bar", ui.Box { w: .Fill, gap: 4.0 }) { v =>
+        crumbs(s, b, k, room - 76.0, mut v)
+        v.space()
+        round(mut v, "sort", .Sort, s.t("Ordenar", "Sort"), 34.0, if s.sorting { k.inside(dye) } else { k.bare() }, .Sorting)
+        v.describe(if s.sorting { ui.EXPANDED } else { 0u8 }, "")
+        round(mut v, "view", if s.prefs.tiles { .Rows } else { .Grid }, if s.prefs.tiles { s.t("Ver en lista", "See as a list") } else { s.t("Ver en cuadrícula", "See as a grid") }, 34.0, k.bare(), .Tiles)
+    }
+    if s.sorting { orders(s, k, room, mut v) }
+    let .Some(f) = b.folder else {
+        write(mut v, "wait", if s.unanswered() { s.t("No contesta. Fijate que en ${d.name} estén encendidos Archivos y Mis carpetas compartidas para esta PC.", "It is not answering. Check that Files and My shared folders are on for this PC on ${d.name}.") } else { s.t("Esperando a ${d.name}…", "Waiting for ${d.name}…") }, 13.0, PLAIN, k.soft)
+        v.describe_live_polite()
+        return
+    }
+    if f.snag is .Some(snag) {
+        write(mut v, "snag", aesy.model.snag_text(s.prefs.spanish, snag), 13.0, PLAIN, k.error)
+        v.describe_live_polite()
+        return
+    }
+    let roomy = room > 460.0
+    // Siempre ocupa su lugar: si apareciera al marcar, correría la lista y el segundo clic caería en «Bajar».
+    if !b.path.is_empty() || !f.entries.is_empty() { v.row("here", ui.Box { w: .Fill, h: .Fixed(40.0), gap: 12.0, align: .Center }) { v => actions(s, d, b, f, k, roomy, mut v) } }
+    if f.entries.is_empty() {
+        write(mut v, "empty", if b.path.is_empty() { s.t("${d.name} todavía no comparte ninguna carpeta. Se eligen en la app, en Ajustes.", "${d.name} is not sharing any folder yet. They are chosen in the app, under Settings.") } else { s.t("Está vacía.", "It is empty.") }, 13.0, PLAIN, k.soft)
+        return
+    }
+    let (first, seen) = s.in_view()
+    let mesh = Mesh.of(room, s.prefs.tiles)
+    let long = mesh.tall(seen.len())
+    let down = s.touched is .Some(_)
+    // Lo que sobra abajo es para poder tocar donde no hay nada.
+    v.col("pane", ui.Box { w: .Fill, h: if most is .Some(top) { .Fixed(std.num.min<f32>(long + 16.0, top)) } else { .Fill } }) { v =>
+        v.scroll("list$first", ui.Box { w: .Fill, h: .Fill }) { v =>
+            v.stack("all", ui.Box { w: .Fill, h: .Fixed(long) }) { v =>
+                if s.prefs.tiles {
+                    let tracks: Vec<ui.GridTrack> = [.Fixed { pt: mesh.w } for _ in 0..mesh.cols]
+                    v.grid("in", ui.Box { gap: SPLIT }, tracks[..]) { v => for i in 0..seen.len() { item(s, b, seen[i], i, mesh, down, k, mut v) } }
+                } else {
+                    v.col("in", ui.Box { w: .Fill, gap: SPLIT }) { v => for i in 0..seen.len() { item(s, b, seen[i], i, mesh, down, k, mut v) } }
+                }
+                if s.touched is .Some(t) && t.band {
+                    let (x, y, w, h) = t.frame()
+                    v.col("band", ui.Box { w: .Fixed(x + w), pad: ui.Insets { left: x, top: y } }) { v =>
+                        let st = v.style(ui.Style { bg: .Some(dye.fill.with_alpha(0.16)), border: .Some(dye.fill), border_w: 1.5, radius: 10.0 })
+                        v.col("in", ui.Box { style: st, w: .Fixed(w), h: .Fixed(h) }) { _v => }
+                    }
+                }
+            }
+            v.on_input { move ev => grasp(ev, down, .None, 0.0, 0.0, mesh) }
+        }
+    }
+    // Donde se termina la lista. Si no entra entera, acá no se llega.
+    v.on_input { move ev => grasp(ev, down, .None, 0.0, 0.0, mesh) }
+    let total = f.entries.len()
+    if total > PAGE {
+        v.row("pages", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { v =>
+            write(mut v, "n", s.t("${first + 1} a ${first + seen.len()} de $total", "${first + 1} to ${first + seen.len()} of $total"), 12.5, PLAIN, k.soft)
+            v.space()
+            if first > 0 { pill(mut v, "back", .None, s.t("Anteriores", "Previous"), k.inside(dye), .FolderPage(first / PAGE - 1)) }
+            if first + seen.len() < total { pill(mut v, "more", .None, s.t("Ver más", "See more"), k.inside(dye), .FolderPage(first / PAGE + 1)) }
+        }
+    }
+    if f.cut { write(mut v, "cut", s.t("Hay más de lo que se ve acá.", "There is more than what is shown here."), 12.5, PLAIN, k.soft) }
+}
+
+/// Con algo marcado, bajarlo. Sin nada, mandar algo a esta carpeta.
+priv fn actions(s: State, d: aesy.model.Device, b: aesy.model.Browser, f: aesy.core.Folder, k: Look, roomy: bool, mut v: ui.View<Msg>) {
+    let dye = k.dye(.Files)
+    let n = b.picks.len()
+    if n > 0 {
+        let bytes: u64 = 0
+        let whole = true
+        for e in f.entries { if b.picks.contains(e.name) { if e.size is .Some(size) { bytes = bytes.saturating_add(size) } else { whole = false } } }
+        pill(mut v, "take", .Some(.Down), s.t("Bajar $n", "Download $n"), k.skin(dye.fill, dye.ink), .Fetch)
+        // Cuánto pesa una carpeta no se sabe hasta bajarla.
+        write(mut v, "sum", if whole { aesy.model.size_text(s.prefs.spanish, bytes) } else { s.t("Con sus carpetas enteras", "With their whole folders") }, 12.5, PLAIN, k.soft)
+        v.describe_live_polite()
+        v.space()
+        round(mut v, "none", .Close, s.t("Desmarcar todo", "Unmark everything"), 34.0, k.bare(), .Unmark)
+        return
+    }
+    if !b.path.is_empty() { pill(mut v, "send", .Some(.Send), s.t("Mandar acá", "Send here"), k.inside(dye), .Wish(.Files { id: d.id.clone(), folder: false, into: b.path.clone() })) }
+    if roomy { write(mut v, "tip", s.t("Doble clic abre. Para marcar, mantené apretado o arrastrá.", "Double click opens. To select, press and hold, or drag."), 12.5, PLAIN, k.soft) }
+    else if b.path.is_empty() { write(mut v, "tip", s.t("Doble clic abre.", "Double click opens."), 12.5, PLAIN, k.soft) }
+}
+
+/// Tocar el que ya está lo da vuelta.
+priv fn orders(s: State, k: Look, room: f32, mut v: ui.View<Msg>) {
+    let dye = k.dye(.Files)
+    let all = [aesy.model.By.Name, .Date, .Size, .Kind]
+    let cols: u64 = if room < 460.0 { 2 } else { 4 }
+    let wide = std.num.min<f32>((room - SPLIT * (cols - 1).to_f32()) / cols.to_f32(), 150.0)
+    v.col("orders", ui.Box { gap: SPLIT }) { v =>
+        for n in 0..4 / cols {
+            v.row("o$n", ui.Box { gap: SPLIT }) { v =>
+                for i in n * cols..(n + 1) * cols {
+                    let by = all[i]
+                    let on = s.prefs.order.by == by
+                    let label = by.label(s.prefs.spanish)
+                    let skin = if on { k.skin(dye.fill, dye.ink) } else { k.inside(dye) }
+                    tap(mut v, by.name(), if on { s.t("Ordenado por $label. Dar vuelta", "Sorted by $label. Reverse") } else { s.t("Ordenar por $label", "Sort by $label") }, skin, ui.Box { w: .Fixed(wide), h: .Fixed(36.0), gap: 8.0, align: .Center, justify: .Center }, .SortBy(by)) { v, near =>
+                        live_icon(mut v, "i", by.icon(), 16.0, skin.ink, near)
+                        write(mut v, "t", label, 13.0, MEDIUM, skin.ink)
+                        let turn = v.spring("turn", if on && s.prefs.order.back { 1.0 } else { 0.0 }, JELLY)
+                        if on { v.canvas("way", ui.Size { w: 14.0, h: 14.0 }) { mut c, _ => paint_posed(mut c, .Down, 0.0, 0.0, 14.0, skin.ink, Pose { turn: turn * 3.14159 }) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn item(s: State, b: aesy.model.Browser, e: aesy.core.Entry, i: u64, mesh: Mesh, down: bool, k: Look, mut v: ui.View<Msg>) {
+    let (x, y) = mesh.spot(i)
+    let on = b.picks.contains(e.name)
+    // Mientras se mantiene apretado ya se va encendiendo.
+    let want: f32 = if on { 1.0 } else if s.lingering() && s.touched is .Some(t) && t.on == .Some(e.name.clone()) { 0.4 } else { 0.0 }
+    let kind = aesy.model.kind_of(e)
+    let (dye, own) = (k.dye(.Files), k.dye(tone_of(kind)))
+    // Con cien a la vista, rehacer en cada cuadro los que no cambiaron costaba un cuarto de núcleo.
+    let same = ((e.name.clone(), e.size, e.modified, want), (i, mesh.w, mesh.cols, down), (k.ink, k.soft, k.primary, k.on_primary), (own.fill, dye.fill, dye.card, (s.prefs.spanish, s.zone, s.prefs.tiles))).stamp()
+    let .Some(memo) = v.begin_memo("m${e.name}", same) else { return }
+    defer v.end_memo(move memo)
+    // Al ordenar, cada uno viaja a su lugar nuevo.
+    let st = v.style(ui.Style { animate: true, fade_enter: true, enter_dy: 12.0, transition: .Curve(HONEY.enter) })
+    v.stack("e${e.name}", ui.Box { style: st, w: .Fixed(mesh.w), h: .Fixed(mesh.h) }) { v =>
+        let near = v.spring("near", if v.is_hovered(v.scope_id().child("hit")) { 1.0 } else { 0.0 }, JELLY)
+        let lit = v.spring("lit", want, JELLY)
+        let bg = ui.Color.over_srgb(ui.Color.mix_srgb(k.inside(dye).bg, dye.fill, 0.22 * ui.clamp01(lit)), k.ink, 0.07 * ui.clamp01(near))
+        let hit = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(ui.Color.over_srgb(bg, k.ink, 0.12)), radius: 16.0 + 6.0 * near, border: .Some(dye.fill.with_alpha(ui.clamp01(lit))), border_w: 2.0, pad: ui.Insets.zero() })
+        v.button_box("hit", "", .Fill, .Fill, hit, .Enter(e.name.clone()))
+        v.describe_label(if e.size is .Some(_) { s.t("Bajar ${e.name}", "Download ${e.name}") } else { s.t("Abrir la carpeta ${e.name}", "Open the folder ${e.name}") })
+        v.describe(if on { ui.SELECTED } else { 0u8 }, "")
+        v.on_key(.Space, ui.Mods {}, .Mark(e.name.clone()))
+        v.on_input { move ev => grasp(ev, down, .Some(e.name.clone()), x, y, mesh) }
+        if s.prefs.tiles {
+            v.col("in", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets { top: 12.0, left: 8.0, right: 8.0 } }) { v =>
+                v.decorative()
+                blob(mut v, kind.icon(), 52.0, own, k, near, lit)
+                let (top, low) = halves(e.name)
+                v.col("n", ui.Box { w: .Fill, align: .Center }) { v =>
+                    write(mut v, "a", top, 12.5, MEDIUM, k.ink)
+                    if !low.is_empty() { write(mut v, "b", low, 12.5, MEDIUM, k.ink) }
+                }
+            }
+            return
+        }
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets { left: 8.0, right: 14.0 } }) { v =>
+            v.decorative()
+            blob(mut v, kind.icon(), 34.0, own, k, near, lit)
+            v.col("c", ui.Box { w: .Fill, gap: 1.0 }) { v =>
+                v.text_box("n", e.name, .Fill, .Fixed(19.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(13.5, MEDIUM) }))
+                let size = if e.size is .Some(bytes) { aesy.model.size_text(s.prefs.spanish, bytes) } else { "" }
+                let day = if e.modified > 0 { aesy.model.day_text(s.prefs.spanish, e.modified, s.zone) } else { "" }
+                let what = "$size${if size.is_empty() || day.is_empty() { "" } else { " · " }}$day"
+                if !what.is_empty() { write(mut v, "s", what, 12.0, PLAIN, if on { k.ink } else { k.soft }) }
+            }
+        }
+    }
+}
+
+/// Los dos renglones de una ficha: `pkg/ui` no centra un texto que baja solo. Se corta en el medio, porque el final dice qué
+/// tipo de archivo es.
+fn halves(name: str) -> (str, str) {
+    if name.len() <= 14 { return (name.clone(), "") }
+    let cut = name.floor_char_boundary(13)
+    for i in 5..cut { match name.byte(i) { 32 | 45 | 46 | 95 => cut = i + 1, _ => {} } }
+    let rest = name[cut..]
+    (name[..cut].trim(), if rest.len() <= 14 { rest.clone() } else { "…${rest[rest.floor_char_boundary(rest.len() - 11)..]}" })
+}
+
+/// Qué es, por forma y color. Marcado, se da vuelta y muestra un tilde.
+priv fn blob(mut v: ui.View<Msg>, icon: aesy.model.Icon, size: f32, dye: Dye, k: Look, near: f32, lit: f32) {
+    let mid = size * 0.5
+    if near == 0.0 && lit == 0.0 {
+        v.canvas_static("i", ui.Size { w: size, h: size }) { mut c =>
+            paint_cookie(mut c, ui.canvas.Pt.new(mid, mid), mid - 2.0, 8.0, 0.06, 0.0, dye.fill, dye.fill)
+            paint_icon(mut c, icon, size * 0.24, size * 0.24, size * 0.52, dye.ink)
+        }
+        return
+    }
+    let part = ui.clamp01(lit)
+    v.canvas("i", ui.Size { w: size, h: size }) { mut c, _ =>
+        let fill = ui.Color.mix_srgb(dye.fill, k.primary, part)
+        paint_cookie(mut c, ui.canvas.Pt.new(mid, mid), mid - 2.0 + near, 8.0, 0.06, near * 0.8 + lit * 1.6, fill, fill)
+        if part > 0.5 { paint_posed(mut c, .Check, size * 0.24, size * 0.24, size * 0.52, k.on_primary, Pose { turn: (1.0 - lit) * 1.2 }) }
+        else { paint_posed(mut c, icon, size * 0.24, size * 0.24, size * 0.52, dye.ink, gesture(icon, near)) }
+    }
+}
+
+/// El camino. `pkg/ui` no tiene filas que bajen de renglón: se cortan acá.
+priv fn crumbs(s: State, b: aesy.model.Browser, k: Look, room: f32, mut v: ui.View<Msg>) {
+    let font = ui.Font.sized(12.5, MEDIUM)
+    let lines: Vec<Vec<(u64, str, f32)>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..b.path.len() + 1 {
+        let label = if i == 0 { s.t("Compartidas", "Shared") } else { "› ${b.path[i - 1]}" }
+        let wide = std.num.min<f32>(std.f32.ceil(v.measure_text(label, font)) + 20.0, room)
+        if used > 0.0 && used + wide > room { lines.push([]); used = 0.0 }
+        used += wide + 4.0
+        lines[lines.len() - 1].push((i, label, wide))
+    }
+    v.col("path", ui.Box { gap: 4.0 }) { v =>
+        for n in 0..lines.len() {
+            v.row("l$n", ui.Box { gap: 4.0 }) { v =>
+                for (i, label, wide) in lines[n] {
+                    let to: Vec<str> = [b.path[j].clone() for j in 0..i]
+                    let ink = if i == b.path.len() { k.ink } else { k.soft }
+                    let go = if i == 0 { s.t("Ir a las compartidas", "Go to the shared folders") } else { s.t("Ir a ${b.path[i - 1]}", "Go to ${b.path[i - 1]}") }
+                    tap(mut v, "c$i", go, k.bare(), ui.Box { w: .Fixed(wide), h: .Fixed(30.0), align: .Center, justify: .Center }, .FolderGo(to)) { v, _ =>
+                        v.text_box("t", label, .Fixed(wide - 16.0), .Fixed(18.0), v.style(ui.Style { color: .Some(ink), font }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Las carpetas despegadas de su tarjeta. `up`: cuánto terminó de subir. Tocar afuera las devuelve.
+// shortcut: flota adentro de la ventana, no como otra del sistema; cambiarlo si alguien las quiere al lado de otra cosa.
+fn float(s: State, d: aesy.model.Device, b: aesy.model.Browser, k: Look, w: f32, h: f32, up: f32, mut v: ui.View<Msg>) {
+    let edge: f32 = if w < WIDE { 8.0 } else { 34.0 }
+    let wide = std.num.min<f32>(w - edge * 2.0, 1160.0)
+    let dye = k.dye(.Files)
+    let veil = v.style(ui.Style { bg: .Some(k.surface.with_alpha(0.66)), overlay: true, blocks_input: true, fade_enter: true, fade_exit: true })
+    v.stack("float", ui.Box { style: veil, w: .Fill, h: .Fill }) { v =>
+        let clear = ui.Color.clear()
+        v.button_box("out", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero() }), .Float)
+        v.describe_label(s.t("Devolver las carpetas a su tarjeta", "Return the folders to their card"))
+        let st = v.style(ui.Style { bg: .Some(dye.card), radius: 28.0, clip_children: true, overlay: true, blocks_input: true, scale: 0.88 + 0.12 * up })
+        v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v => v.col("panel", ui.Box { style: st, w: .Fixed(wide), h: .Fixed(h - edge * 2.0), gap: 12.0, pad: ui.Insets.all(18.0) }) { v =>
+            v.describe_dialog()
+            v.row("head", ui.Box { w: .Fill, h: .Fixed(40.0), gap: 12.0, align: .Center }) { v =>
+                badge(mut v, "i", .Folder, 36.0, dye.fill, dye.ink, k.time)
+                v.text_box("t", s.t("Carpetas de ${d.name}", "Folders on ${d.name}"), .Fill, .Fixed(24.0), v.style(ui.Style { color: .Some(k.ink), font: ui.Font.sized(17.0, STRONG) }))
+                v.describe_heading()
+                round(mut v, "shrink", .Shrink, s.t("Devolver las carpetas a su tarjeta", "Return the folders to their card"), 38.0, k.bare(), .Float)
+                round(mut v, "close", .Close, s.t("Cerrar las carpetas", "Close the folders"), 38.0, k.bare(), .Folders)
+            }
+            explorer(s, d, b, k, wide - 36.0, .None, mut v)
+        } }
+    }
+}

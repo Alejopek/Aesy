@@ -46,7 +46,11 @@ test "la gota de la barra, la tinta y las galletas entran en su lienzo aunque re
     let ink = ui.Color.from_rgb(0xffffff, 1.0)
     for flat in [true, false] { for (from, to) in [(100.0f32, 100.0f32), (100.0, 400.0), (430.0, 90.0)] {
         let c = paper(92.0, 700.0)
-        paint_bay(mut c, 92.0, 84.0, from, to, 40.0, flat, ink)
+        let bay = Bay { edge: 92.0, deep: 84.0, from, to, half: 40.0 }
+        paint_bay(mut c, bay, flat, ink)
+        assert c.dropped() == 0
+        let c = paper(900.0, 700.0)
+        paint_frame(mut c, 900.0, 700.0, bay, 10.0, 30.0, flat, ink)
         assert c.dropped() == 0
     } }
     for step in 0u64..12 {

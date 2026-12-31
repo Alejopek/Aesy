@@ -1,0 +1,46 @@
+namespace aesy.model
+
+// Cien archivos seguidos son una sola noticia: una al empezar, y otra cuando hace un rato que no queda ninguno.
+
+/// Entre un archivo y el siguiente pasa menos que esto.
+priv const LULL: u64 = 600_000_000
+/// Los terminados que se muestran.
+priv const RECENT: u64 = 4
+
+@derive(Copy, Eq, Show)
+pub enum Tide { Start, End, Fail }
+
+@derive(Eq, Show)
+pub struct Batch { moving: Vec<u64> = [], busy: bool = false, failed: bool = false, idle: u64 = 0 }
+
+pub fn Batch.hear(mut b: Batch, all: Vec<Transfer>, now: u64) -> Option<Tide> {
+    let out: Option<Tide> = .None
+    let moving = [t.no for t in all if t.progress is .Active]
+    if !b.busy && moving.any({ no => !b.moving.contains(no) }) { b.busy = true; b.failed = false; out = .Some(.Start) }
+    if !b.failed && all.any({ t => t.progress is .Failed && b.moving.contains(t.no) }) { b.failed = true; out = .Some(.Fail) }
+    b.idle = if !b.busy || !moving.is_empty() { 0 } else if b.idle > 0 { b.idle } else { std.num.max(now, 1) }
+    b.moving = moving
+    out
+}
+
+/// Hay que mirarla mientras `ending`. Si algo falló ya se dijo.
+pub fn Batch.settle(mut b: Batch, now: u64) -> Option<Tide> {
+    if b.idle == 0 || now < b.idle + LULL { return .None }
+    b.busy = false
+    b.idle = 0
+    if b.failed { .None } else { .Some(.End) }
+}
+
+pub fn Batch.ending(b: Batch) -> bool { b.idle > 0 }
+
+/// Las de un equipo que vale la pena ver: lo que está pasando, lo que falló y lo último que terminó. `true` si hay más.
+pub fn Model.recent(m: Model, device: str) -> (Vec<Transfer>, bool) {
+    let out: Vec<Transfer> = []
+    let done: u64 = 0
+    for t in m.transfers {
+        if t.device != device { continue }
+        if t.progress is .Done { done += 1; if done > RECENT { continue } }
+        out.push(t.clone())
+    }
+    (out, done > RECENT)
+}

@@ -121,6 +121,8 @@ SCENES = {
     "enviando": [devices(PHONE, LAPTOP), BATTERY, transfer(2, "fotos/IMG_2041.jpg", 0, 9000000, "failed", why="integrity"),
                  transfer(1, "contrato firmado.pdf", 482113, 482113, "done", True, path="/tmp/contrato firmado.pdf"),
                  transfer(3, "Viaje a Bariloche 4K.mp4", 100 << 20, 700 << 20, "active"), transfer(3, "Viaje a Bariloche 4K.mp4", 260 << 20, 700 << 20, "active")],
+    "bajando": [devices({**PHONE, "folders": True}, LAPTOP), BATTERY, *[transfer(n, f"foto {n:04}.jpg", 4 << 20, 4 << 20, "done", True, path=f"/tmp/foto {n:04}.jpg") for n in range(30)],
+                transfer(31, "foto 0031.jpg", 1 << 20, 4 << 20, "active", True)],
     "codigo": [devices(LAPTOP, {**NEAR, "asking": {"code": "7F3A91C2", "theirs": True, "confirmed": False, "left": 24}})],
     "pedido": [devices(LAPTOP, {**NEAR, "asking": {"code": "7F3A91C2", "theirs": False, "confirmed": False, "left": 24}})],
     "sinred": [devices({**PHONE, "online": False}, LAPTOP)],
