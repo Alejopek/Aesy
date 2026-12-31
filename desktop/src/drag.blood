@@ -1,0 +1,198 @@
+namespace aesy.desktop
+
+// Mover una tarjeta: arrastrando su nombre o con los botones que aparecen al tocarlo.
+
+/// Menos que esto es un toque.
+priv const SLOP: f32 = 6.0
+/// A cuánto se achica la que va en la mano, mientras se siga leyendo.
+priv const HAND: f32 = 560.0
+/// La que todavía no se midió.
+priv const UNKNOWN: f32 = 160.0
+
+/// La tarjeta apretada. `x0`, `y0`: dónde se apretó; `gx`, `gy`: ese punto medido desde su esquina; `from`: de dónde
+/// salió; `rows`: cómo quedaría si se soltara ahora.
+@derive(Eq)
+struct Drag { card: Card, x0: f32, y0: f32, x: f32, y: f32, gx: f32, gy: f32, moved: bool, from: Spot, rows: Vec<Row> }
+
+/// Lo que la ventana midió del último cuadro: dónde están las tarjetas y cuánto mide cada una.
+struct Board { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, tall: Vec<(Card, f32)> = [] }
+
+fn State.rows(s: State) -> Vec<Row> {
+    if s.drag is .Some(g) && g.moved { g.rows.clone() } else { s.prefs.cards.clone() }
+}
+
+fn State.tall(s: State, shown: Vec<Card>) -> Vec<Tall> {
+    let out: Vec<Tall> = []
+    for card in shown {
+        let h = UNKNOWN
+        for (c, was) in s.board.tall { if c == card { h = was } }
+        out.push(Tall { card, h })
+    }
+    out
+}
+
+priv fn State.on_board(s: State) -> Vec<Tall> { if s.device() is .Some(d) { s.tall(s.shows(d)) } else { [] } }
+
+fn State.grab(mut s: State, card: Card, x: f32, y: f32, gx: f32, gy: f32) {
+    let from = spot_of(arrange(s.prefs.cards, s.on_board(), s.board.w), card) ?? return
+    s.drag = .Some(Drag { card, x0: x, y0: y, x, y, gx, gy, moved: false, from, rows: s.prefs.cards.clone() })
+}
+
+fn State.haul(mut s: State, x: f32, y: f32) {
+    let g = s.drag.clone() ?? return
+    let moved = g.moved || std.f32.abs(x - g.x0) > SLOP || std.f32.abs(y - g.y0) > SLOP
+    let rows = if moved { dropped(s.prefs.cards, s.on_board(), g.card, g.from.x + g.from.w * 0.5 + x - g.x0, y - g.gy - s.board.y, g.from.w, s.board.w) } else { g.rows.clone() }
+    s.drag = .Some(Drag { x, y, moved, rows, ..g })
+}
+
+fn State.settle(mut s: State) {
+    let g = s.drag.clone() ?? return
+    s.drag = .None
+    if !g.moved { if g.card == .Permits { s.permits = !s.permits } else { s.handle(g.card) }; return }
+    s.grabbed = .None
+    s.place(g.rows.clone())
+}
+
+fn State.handle(mut s: State, card: Card) { s.grabbed = if s.grabbed == .Some(card) { .None } else { .Some(card) } }
+
+fn State.place(mut s: State, move rows: Vec<Row>) {
+    if rows == s.prefs.cards { return }
+    s.prefs.cards = rows
+    s.wishes.push(.Prefs)
+}
+
+fn State.shift(mut s: State, card: Card, up: bool) { s.place(shifted(s.prefs.cards, s.on_board(), card, up, s.board.w)) }
+
+fn State.slide(mut s: State, card: Card, right: bool) { s.place(slid(s.prefs.cards, s.on_board(), card, right, s.board.w)) }
+
+fn State.card_name(s: State, card: Card) -> str {
+    match card {
+        .Mirror => s.t("Pantalla", "Screen")
+        .Clips => s.t("Copiado", "Copied")
+        .Media => s.t("Música", "Music")
+        .Transfers => s.t("Archivos", "Files")
+        .Notices => s.t("Notificaciones", "Notifications")
+        .Permits => s.t("Permisos", "Permissions")
+    }
+}
+
+// Lo que se dibuja
+
+/// Aprieta y arrastra el nodo recién declarado. `inset`: a cuánto de la esquina de la tarjeta está.
+fn grip(mut v: ui.View<Msg>, card: Card, inset: f32) {
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .Some(.Grab { card, x: ev.x, y: ev.y, gx: ev.x - ev.rect.x + inset, gy: ev.y - ev.rect.y + inset })
+            .Move => .Some(.Haul { x: ev.x, y: ev.y })
+            .End => .Some(.Settle)
+            .Cancel => .Some(.Unhaul)
+        }
+    }
+}
+
+/// Lo mismo que arrastrar, para quien usa el teclado o no puede.
+fn movers(s: State, card: Card, k: Look, mut v: ui.View<Msg>) {
+    let name = s.card_name(card)
+    // Opaco: el foco se marca oscureciendo este fondo, y también tiene que verse adentro de una tarjeta.
+    let skin = k.skin(ui.Color.mix_srgb(k.high, k.ink, 0.08), k.ink)
+    round(mut v, "up", .Up, s.t("Subir $name", "Move $name up"), 34.0, skin, .Shift { card, up: true })
+    round(mut v, "down", .Down, s.t("Bajar $name", "Move $name down"), 34.0, skin, .Shift { card, up: false })
+    if columns(s.board.w) < 2 { return }
+    let b = ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center }
+    for right in [false, true] {
+        let label = if right { s.t("$name a la derecha", "$name to the right") } else { s.t("$name a la izquierda", "$name to the left") }
+        tap(mut v, if right { "right" } else { "left" }, label, skin, b, .Slide { card, right }) { v, _ =>
+            v.canvas("i", ui.Size { w: 17.0, h: 17.0 }) { mut c, _ =>
+                paint_posed(mut c, .Back, 0.0, 0.0, 17.0, skin.ink, Pose { turn: if right { 3.14159 } else { 0.0 } })
+            }
+        }
+    }
+}
+
+// shortcut: arrastrar no corre la página sola; si molesta con muchas tarjetas, mover el scroll al llegar al borde cuando
+// pkg/ui lo permita.
+/// Las tarjetas son hermanas en una sola pila y se ubican con su margen: al cambiar de columna siguen siendo el mismo
+/// nodo, y así no se corta el arrastre ni se pierde el foco.
+fn board(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
+    let tall = s.tall(s.shows(d))
+    let spots = arrange(s.rows(), tall, w)
+    let held: Option<Drag> = if s.drag is .Some(g) && g.moved { .Some(g.clone()) } else { .None }
+    v.stack("board", ui.Box { w: .Fill }) { v =>
+        // El hueco donde va a caer.
+        if held is .Some(g) && spot_of(spots, g.card) is .Some(to) {
+            v.col("hole", ui.Box { w: .Fixed(to.x + to.w), pad: ui.Insets { left: to.x, top: to.y } }) { v =>
+                let st = v.style(ui.Style { bg: .Some(k.primary.with_alpha(0.04)), border: .Some(k.primary.with_alpha(0.55)), border_w: 2.0, radius: 24.0, animate: true, transition: .Curve(HONEY.enter) })
+                v.col("in", ui.Box { style: st, w: .Fixed(to.w), h: .Fixed(to.h) }) { _v => }
+            }
+        }
+        // La que va en la mano se declara última: queda encima de las demás.
+        for spot in spots { if !(held is .Some(g) && g.card == spot.card) { slot(s, d, k, spot, .None, mut v) } }
+        if held is .Some(g) && spot_of(spots, g.card) is .Some(to) { slot(s, d, k, Spot { x: g.x - g.gx - s.board.x, y: g.y - g.gy - s.board.y, ..to }, .Some(g), mut v) }
+    }
+}
+
+/// En la mano se achica alrededor del puntero, para no tapar dónde va a caer. Puede salirse del tablero: el margen no
+/// puede ser negativo, pero lo alineado al final de un lugar más chico se sale para el otro lado.
+priv fn slot(s: State, d: aesy.model.Device, k: Look, spot: Spot, held: Option<Drag>, mut v: ui.View<Msg>) {
+    let name = spot.card.name()
+    let lift = v.spring("lift$name", if held is .Some(_) { 1.0 } else { 0.0 }, JELLY)
+    let over = spot.y < 0.0
+    let tail = if over { std.num.max<f32>(0.0 - spot.y - spot.h, 0.0) } else { 0.0 }
+    let place = v.style(ui.Style { overlay: held is .Some(_), blocks_input: false })
+    v.row("r$name", ui.Box { style: place, w: .Hug, h: if over { .Fixed(spot.y + spot.h + tail) } else { .Hug }, align: if over { .End } else { .Start }, pad: ui.Insets { top: std.num.max<f32>(spot.y, 0.0) } }) { v =>
+        v.col("w$name", ui.Box { w: .Fixed(spot.x + spot.w), h: if over { .Fixed(spot.h + tail) } else { .Hug }, align: .End }) { v =>
+            let small = std.num.clamp<f32>(HAND / spot.w, 0.6, 0.92) - 1.0
+            let st = if held is .Some(g) { v.style(ui.Style { scale: 1.0 + small * lift, rotation: 1.2 * lift, anchor_x: g.gx / spot.w, anchor_y: g.gy / std.num.max<f32>(spot.h, 1.0) }) } else { v.style(ui.Style { scale: 1.0 + 0.025 * lift }) }
+            v.col("lift", ui.Box { style: st, w: .Fixed(spot.w) }) { v =>
+                match spot.card {
+                    .Mirror => draw_mirror(s, d, k, mut v),
+                    .Clips => clips(s, k, spot.w, mut v),
+                    .Media => media(s, d, k, spot.w, mut v),
+                    .Transfers => transfers(s, d, k, spot.w, mut v),
+                    .Notices => notices(s, d, k, spot.w, mut v),
+                    .Permits => permits(s, d, k, mut v),
+                }
+            }
+        }
+    }
+}
+
+// Lo que se mide
+
+priv fn board_id(d: aesy.model.Device) -> ui.Id {
+    let id = ui.Id.root()
+    for step in ["root", "page", "panel", "scroll", "center", "body", "d${d.id}", "board"] { id = id.child(step) }
+    id
+}
+
+priv fn card_id(board: ui.Id, card: Card) -> ui.Id { board.child("r${card.name()}").child("w${card.name()}").child("lift").child(card.name()) }
+
+fn State.handle_id(s: State, d: aesy.model.Device, card: Card) -> ui.Id {
+    let id = card_id(board_id(d), card)
+    if card == .Permits { id.child("open").child("hit") } else { id.child("head").child("tab") }
+}
+
+/// Lee del cuadro dibujado. `true` si algo cambió y hay que volver a acomodar.
+fn State.measure(mut s: State, rect: |ui.Id| -> Option<ui.Rect>) -> bool {
+    let d = s.device() ?? return false
+    let at = board_id(d)
+    let area = rect(at) ?? return false
+    let changed = std.f32.abs(area.x - s.board.x) > 0.5 || std.f32.abs(area.y - s.board.y) > 0.5 || std.f32.abs(area.w - s.board.w) > 0.5
+    s.board.x = area.x
+    s.board.y = area.y
+    s.board.w = area.w
+    let tall: Vec<(Card, f32)> = []
+    for card in s.shows(d) {
+        let was: Option<f32> = .None
+        for (c, h) in s.board.tall { if c == card { was = .Some(h) } }
+        // La que va en la mano está agrandada: vale lo que medía.
+        let held = s.drag is .Some(g) && g.card == card
+        let h = if held && was is .Some(h) { h } else if rect(card_id(at, card)) is .Some(r) { r.h } else { continue }
+        if !(was is .Some(w) && std.f32.abs(w - h) <= 0.5) { changed = true }
+        tall.push((card, h))
+    }
+    // Las que hoy no están no se olvidan.
+    for (c, h) in s.board.tall { if !tall.any({ t => t.0 == c }) { tall.push((c, h)) } }
+    s.board.tall = tall
+    changed
+}

@@ -1,0 +1,314 @@
+namespace aesy.desktop
+
+// Las tarjetas que se mueven: en qué fila y columna va cada una y dónde cae. Acá no se dibuja nada.
+
+/// Lo más angosta que puede ser una tarjeta y que todo se lea.
+priv const COLUMN: f32 = 352.0
+priv const GAP: f32 = 14.0
+priv const GUTTER: f32 = 16.0
+
+@derive(Copy, Eq, Show)
+enum Card { Mirror, Clips, Media, Transfers, Notices, Permits }
+
+/// Una fila: columnas de izquierda a derecha, y en cada una sus tarjetas de arriba abajo.
+@derive(Eq, Show)
+struct Row { cols: Vec<Vec<Card>> }
+
+/// Una tarjeta que hoy se ve y lo que mide.
+@derive(Copy)
+struct Tall { card: Card, h: f32 }
+
+@derive(Copy, Eq)
+struct Spot { card: Card, row: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+/// Dónde está guardada: fila, columna y lugar en ella.
+@derive(Copy)
+struct Seat { row: u64, col: u64, at: u64 }
+
+priv fn every() -> Vec<Card> { [.Mirror, .Clips, .Media, .Transfers, .Notices, .Permits] }
+
+fn usual() -> Vec<Row> {
+    [alone(.Mirror), alone(.Clips), Row { cols: [[.Media, .Transfers], [.Notices]] }, alone(.Permits)]
+}
+
+priv fn alone(c: Card) -> Row { Row { cols: [[c]] } }
+
+fn Card.name(c: Card) -> str {
+    match c { .Mirror => "mirror", .Clips => "clips", .Media => "media", .Transfers => "transfers", .Notices => "notices", .Permits => "permits" }
+}
+
+fn card_named(name: str) -> Option<Card> {
+    for c in every() { if c.name() == name { return .Some(c) } }
+    .None
+}
+
+/// Una fila por texto: `media+transfers|notices`.
+fn stored(rows: Vec<Row>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows {
+        let text = ""
+        for i in 0..r.cols.len() {
+            if i > 0 { text.push("|") }
+            for j in 0..r.cols[i].len() {
+                if j > 0 { text.push("+") }
+                text.push(r.cols[i][j].name())
+            }
+        }
+        out.push(text)
+    }
+    out
+}
+
+/// Lo desconocido se ignora, lo repetido vale una vez y lo que falta va en su propia fila, detrás de la que siempre
+/// tuvo antes: un archivo viejo o roto no esconde una tarjeta.
+fn restored(saved: Vec<str>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let seen: Vec<Card> = []
+    for text in saved {
+        let cols: Vec<Vec<Card>> = []
+        for part in text.split("|") {
+            let stack: Vec<Card> = []
+            for name in part.split("+") {
+                if card_named(name) is .Some(c) && !seen.contains(c) { seen.push(c); stack.push(c) }
+            }
+            if !stack.is_empty() { cols.push(stack) }
+        }
+        if !cols.is_empty() { out.push(Row { cols }) }
+    }
+    if seen.is_empty() { return usual() }
+    let next: u64 = 0
+    for c in every() {
+        if seen.contains(c) { next = (seat_of(out, c) ?? continue).row + 1; continue }
+        out = in_row(out, next, c)
+        next += 1
+    }
+    out
+}
+
+fn seat_of(rows: Vec<Row>, c: Card) -> Option<Seat> {
+    for row in 0..rows.len() {
+        for col in 0..rows[row].cols.len() {
+            for at in 0..rows[row].cols[col].len() { if rows[row].cols[col][at] == c { return .Some(Seat { row, col, at }) } }
+        }
+    }
+    .None
+}
+
+// Los tres modos de poner una tarjeta que no está: fila propia, columna nueva o adentro de una columna.
+
+priv fn in_row(rows: Vec<Row>, at: u64, c: Card) -> Vec<Row> {
+    let out = rows.clone()
+    out.insert(at, alone(c)) ?? ()
+    out
+}
+
+priv fn in_col(rows: Vec<Row>, row: u64, at: u64, c: Card) -> Vec<Row> {
+    let out = rows.clone()
+    out[row].cols.insert(at, [c]) ?? ()
+    out
+}
+
+priv fn in_stack(rows: Vec<Row>, to: Seat, c: Card) -> Vec<Row> {
+    let out = rows.clone()
+    out[to.row].cols[to.col].insert(to.at, c) ?? ()
+    out
+}
+
+/// Sin ella y sin lo que deje vacío. Una fila que se queda con una sola columna se abre en filas sueltas: así se puede
+/// poner algo al lado de cada una.
+priv fn without(rows: Vec<Row>, c: Card) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for r in rows {
+        let cols: Vec<Vec<Card>> = []
+        for stack in r.cols {
+            let rest: Vec<Card> = [x for x in stack if x != c]
+            if !rest.is_empty() { cols.push(rest) }
+        }
+        if cols.len() == 1 { for x in cols[0] { out.push(alone(x)) } } else if !cols.is_empty() { out.push(Row { cols }) }
+    }
+    out
+}
+
+priv fn height_of(tall: Vec<Tall>, c: Card) -> Option<f32> {
+    for t in tall { if t.card == c { return .Some(t.h) } }
+    .None
+}
+
+priv fn seen_in(cols: Vec<Vec<Card>>, tall: Vec<Tall>) -> u64 {
+    let n: u64 = 0
+    for stack in cols { if stack.any({ c => height_of(tall, c) is .Some(_) }) { n += 1 } }
+    n
+}
+
+/// Cuántas columnas entran a este ancho.
+fn columns(w: f32) -> u64 {
+    let n: u64 = 1
+    while w >= (COLUMN + GUTTER) * (n + 1).to_f32() - GUTTER { n += 1 }
+    n
+}
+
+/// Dónde va cada una de las que se ven. Lo que hoy no se ve no deja hueco, y si no entran todas las columnas, las que
+/// sobran siguen debajo de la última.
+fn arrange(rows: Vec<Row>, tall: Vec<Tall>, w: f32) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let top: f32 = 0.0
+    for row in 0..rows.len() {
+        let n = std.num.min(seen_in(rows[row].cols, tall), columns(w))
+        if n == 0 { continue }
+        let wide = (w - GUTTER * (n - 1).to_f32()) / n.to_f32()
+        let ends: Vec<f32> = [top for _ in 0..n]
+        let col: u64 = 0
+        for stack in rows[row].cols {
+            let any = false
+            let to = std.num.min(col, n - 1)
+            for card in stack {
+                let h = height_of(tall, card) ?? continue
+                any = true
+                out.push(Spot { card, row, x: to.to_f32() * (wide + GUTTER), y: ends[to], w: wide, h })
+                ends[to] += h + GAP
+            }
+            if any { col += 1 }
+        }
+        for e in ends { top = std.num.max<f32>(top, e) }
+    }
+    out
+}
+
+fn spot_of(spots: Vec<Spot>, c: Card) -> Option<Spot> {
+    for s in spots { if s.card == c { return .Some(s) } }
+    .None
+}
+
+/// Lo lejos que queda ese lugar de la tarjeta que se lleva en la mano: `mid` es su centro de costado, `y` su borde de
+/// arriba y `was` lo que medía de ancho.
+priv fn far(spots: Vec<Spot>, card: Card, mid: f32, y: f32, was: f32, w: f32) -> f32 {
+    let s = spot_of(spots, card) ?? return 1.0e9
+    let side = std.f32.abs(mid - s.x - s.w * 0.5)
+    // Salir de todo el ancho cuesta menos que cruzar media ventana.
+    if s.w > w - 1.0 { side *= 1.5 }
+    // Sola en su columna, sirve cualquier altura de las que tiene al lado.
+    let foot = s.y
+    let lone = true
+    for o in spots {
+        if o.card == card || o.row != s.row { continue }
+        if o.x == s.x { lone = false }
+        foot = std.num.max<f32>(foot, o.y + o.h)
+    }
+    let off = std.f32.abs(y - s.y)
+    let up = if lone && y > s.y { std.num.max<f32>(y - foot, 0.0) + 0.1 * off } else { off }
+    side + 0.5 * up + 0.05 * std.f32.abs(was - s.w)
+}
+
+/// La misma fila con `card` en el lugar de cada una de las que se ven, y las demás corridas.
+priv fn reseated(rows: Vec<Row>, tall: Vec<Tall>, card: Card) -> Vec<Vec<Row>> {
+    let row = (seat_of(rows, card) ?? return []).row
+    let mates: Vec<Card> = []
+    for stack in rows[row].cols { for c in stack { if c != card && height_of(tall, c) is .Some(_) { mates.push(c) } } }
+    let out: Vec<Vec<Row>> = []
+    for i in 0..mates.len() + 1 {
+        let line = mates.clone()
+        line.insert(i, card) ?? ()
+        let next = rows.clone()
+        let k: u64 = 0
+        for col in 0..next[row].cols.len() {
+            for at in 0..next[row].cols[col].len() {
+                if height_of(tall, next[row].cols[col][at]) is .Some(_) { next[row].cols[col][at] = line[k]; k += 1 }
+            }
+        }
+        out.push(move next)
+    }
+    out
+}
+
+/// Las filas con `card` en el lugar que la deje más cerca de donde se la lleva. Prueba todos los lugares posibles; ante
+/// dos que se ven igual, gana el que ya tenía y después la fila propia.
+fn dropped(rows: Vec<Row>, tall: Vec<Tall>, card: Card, mid: f32, y: f32, was: f32, w: f32) -> Vec<Row> {
+    let rest = without(rows, card)
+    // Con una sola columna no se ve quién va al lado de quién: que ordenar no lo desarme.
+    let options: Vec<Vec<Row>> = if columns(w) == 1 { reseated(rows, tall, card) } else { [] }
+    for i in 0..rest.len() + 1 { options.push(in_row(rest, i, card)) }
+    for row in 0..rest.len() {
+        let cols = rest[row].cols
+        if seen_in(cols, tall) < columns(w) { for i in 0..cols.len() + 1 { options.push(in_col(rest, row, i, card)) } }
+        for col in 0..cols.len() { for at in 0..cols[col].len() + 1 { options.push(in_stack(rest, Seat { row, col, at }, card)) } }
+    }
+    let best = rows.clone()
+    let near = far(arrange(rows, tall, w), card, mid, y, was, w)
+    for next in options {
+        let off = far(arrange(next, tall, w), card, mid, y, was, w)
+        if off < near - 0.5 { best = next.clone(); near = off }
+    }
+    best
+}
+
+/// Sube o baja un lugar entre las que se ven. La que comparte fila, al llegar a la punta de su columna, sale a una propia.
+fn shifted(rows: Vec<Row>, tall: Vec<Tall>, card: Card, up: bool, w: f32) -> Vec<Row> {
+    let spots = arrange(rows, tall, w)
+    let own = spot_of(spots, card) ?? return rows.clone()
+    let next: Option<Spot> = .None
+    let mates: Vec<Card> = []
+    for s in spots {
+        if s.row == own.row && s.x != own.x { mates.push(s.card); continue }
+        if (if up { s.y < own.y } else { s.y > own.y }) && (up || next is .None) { next = .Some(s) }
+    }
+    if next is .Some(s) && s.row == own.row { return swapped(rows, card, s.card) }
+    let rest = without(rows, card)
+    // Al lado de quién va la fila propia: de sus compañeras, o de la fila vecina.
+    let edge: Option<Card> = if !mates.is_empty() { .Some(mates[if up { 0 } else { mates.len() - 1 }]) } else if next is .Some(s) { .Some(s.card) } else { .None }
+    let to = edge.and_then({ move c => seat_of(rest, c) }) ?? return rows.clone()
+    if columns(w) == 1 && rest[to.row].cols.len() > 1 { return in_stack(rest, Seat { at: if up { to.at } else { to.at + 1 }, ..to }, card) }
+    in_row(rest, if up { to.row } else { to.row + 1 }, card)
+}
+
+priv fn swapped(rows: Vec<Row>, a: Card, b: Card) -> Vec<Row> {
+    [Row { cols: [[if c == a { b } else if c == b { a } else { c } for c in stack] for stack in r.cols] } for r in rows]
+}
+
+/// La corre de costado: una columna si comparte fila; si está sola, al lado de la de arriba, o de la de abajo si es la primera.
+fn slid(rows: Vec<Row>, tall: Vec<Tall>, card: Card, right: bool, w: f32) -> Vec<Row> {
+    let spots = arrange(rows, tall, w)
+    let own = spot_of(spots, card) ?? return rows.clone()
+    let next: Option<Spot> = .None
+    let host: Option<Spot> = .None
+    let mates = false
+    let crowd = false
+    for s in spots {
+        if s.row < own.row || (s.row > own.row && host is .None) { host = .Some(s) }
+        if s.row != own.row || s.card == card { continue }
+        if s.x == own.x { crowd = true } else { mates = true }
+        // Las columnas vienen de izquierda a derecha: a la izquierda vale la última; a la derecha, la primera.
+        if (if right { s.x > own.x && next is .None } else { s.x < own.x }) { next = .Some(s) }
+    }
+    let from = seat_of(rows, card) ?? return rows.clone()
+    if mates {
+        let to = next.and_then({ move s => seat_of(rows, s.card) }) ?? return rows.clone()
+        let out = rows.clone()
+        if crowd {
+            out[from.row].cols[from.col].retain({ c => c != card })
+            out[to.row].cols[to.col].insert(0, card) ?? ()
+        } else {
+            let stack = out[from.row].cols.remove(from.col) ?? return rows.clone()
+            out[from.row].cols.insert(to.col, move stack) ?? ()
+        }
+        return out
+    }
+    let rest = without(rows, card)
+    let to = host.and_then({ move s => seat_of(rest, s.card) }) ?? return rows.clone()
+    let cols = rest[to.row].cols
+    if seen_in(cols, tall) < columns(w) { return in_col(rest, to.row, if right { cols.len() } else { 0 }, card) }
+    let col = if right { cols.len() - 1 } else { 0 }
+    in_stack(rest, Seat { row: to.row, col, at: cols[col].len() }, card)
+}
+
+/// Lo que de verdad se ve de este equipo. Tiene que decir lo mismo que cada tarjeta antes de dibujarse.
+fn State.shows(s: State, d: aesy.model.Device) -> Vec<Card> {
+    let linked = d.online && d.paired
+    let out: Vec<Card> = []
+    if linked && s.mirroring { out.push(.Mirror) }
+    if s.clipping { out.push(.Clips) }
+    if linked && d.allows("media") && d.current() is .Some(p) && (!(p.title ?? "").is_empty() || p.playing == .Some(true)) { out.push(.Media) }
+    if s.model.transfers.any({ t => t.device == d.id }) { out.push(.Transfers) }
+    if linked && d.allows("notifications") && !d.notices.is_empty() { out.push(.Notices) }
+    out.push(.Permits)
+    out
+}

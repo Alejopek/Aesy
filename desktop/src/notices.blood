@@ -13,7 +13,7 @@ fn notices(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>)
     let loose: u64 = 0
     for n in d.notices { if n.clearable { loose += 1 } }
     let tight = w < 460.0
-    pool(mut v, "notices", .Bell, if tight { s.t("Avisos · ${d.notices.len()}", "Notices · ${d.notices.len()}") } else { s.t("Notificaciones · ${d.notices.len()}", "Notifications · ${d.notices.len()}") }, .Notices, k, 14.0, { v =>
+    pool(mut v, s, "notices", .Bell, if tight { s.t("Avisos · ${d.notices.len()}", "Notices · ${d.notices.len()}") } else { s.t("Notificaciones · ${d.notices.len()}", "Notifications · ${d.notices.len()}") }, .Notices, k, 14.0, { v =>
         if loose > 1 { sweep(s, d, k, mut v) }
         round(mut v, "fold", if s.folded { .Down } else { .Up }, if s.folded { s.t("Mostrar los avisos", "Show notifications") } else { s.t("Plegar los avisos", "Fold notifications") }, 36.0, k.quiet(), .Fold)
         v.describe(if s.folded { 0u8 } else { ui.EXPANDED }, "")

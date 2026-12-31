@@ -4,8 +4,6 @@ namespace aesy.desktop
 enum Win { Main }
 
 priv const WIDE: f32 = 640.0
-/// Desde acá entran dos columnas y todo se lee.
-priv const PAIR: f32 = 720.0
 
 fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
     let n = s.themes.to_f32()
@@ -66,7 +64,8 @@ priv fn panel(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(k.low.with_alpha(k.sheet)), radius: 30.0, clip_children: true })
     v.col("panel", ui.Box { style: st, w: .Fill, h: .Fill }) { v =>
         let side: f32 = if w < WIDE { 12.0 } else { 24.0 }
-        let inner = std.num.min<f32>(w - side * 2.0, 1120.0)
+        // Las tarjetas de un equipo se reparten por toda la ventana; lo que se lee de corrido, no.
+        let inner = std.num.min<f32>(w - side * 2.0, if s.page is .Device && s.device() is .Some(_) { 2000.0 } else { 1120.0 })
         v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(side, 18.0) }) { v =>
             v.row("center", ui.Box { w: .Fill, justify: .Center }) { v =>
                 v.col("body", ui.Box { w: .Fixed(inner) }) { v =>
@@ -150,23 +149,7 @@ priv fn device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<M
         }
     }
     if linked && s.typing is .Text { .. } { compose(s, k, mut v) }
-    if linked && s.mirroring { draw_mirror(s, d, k, mut v) }
-    if s.clipping { clips(s, k, w, mut v) }
-    // Los avisos crecen: van en su columna y no empujan a lo demás.
-    let news = linked && d.allows("notifications") && !d.notices.is_empty()
-    let pair = w >= PAIR && news && (d.current() is .Some(_) || s.model.transfers.any({ t => t.device == d.id }))
-    let each = if pair { (w - 16.0) * 0.5 } else { w }
-    if pair { v.row("cols", ui.Box { w: .Fill, gap: 16.0 }) { v => columns(s, d, k, each, linked, news, mut v) } }
-    else { v.col("cols", ui.Box { w: .Fill, gap: 14.0 }) { v => columns(s, d, k, each, linked, news, mut v) } }
-    permits(s, d, k, mut v)
-}
-
-priv fn columns(s: State, d: aesy.model.Device, k: Look, each: f32, linked: bool, news: bool, mut v: ui.View<Msg>) {
-    v.col("left", ui.Box { w: .Fixed(each), gap: 14.0 }) { v =>
-        if linked { media(s, d, k, each, mut v) }
-        transfers(s, d, k, each, mut v)
-    }
-    if news { v.col("right", ui.Box { w: .Fixed(each), gap: 14.0 }) { v => notices(s, d, k, each, mut v) } }
+    board(s, d, k, w, mut v)
 }
 
 priv fn impostor(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
@@ -194,7 +177,7 @@ priv fn pairing(s: State, d: aesy.model.Device, ask: aesy.model.Ask, k: Look, mu
 }
 
 priv fn compose(s: State, k: Look, mut v: ui.View<Msg>) {
-    pool(mut v, "compose", .Text, s.t("Un texto o un enlace", "Some text or a link"), .Text, k, 16.0, { _v => }) { v =>
+    pool(mut v, s, "compose", .Text, s.t("Un texto o un enlace", "Some text or a link"), .Text, k, 16.0, { _v => }) { v =>
         v.row("form", ui.Box { gap: 10.0, align: .Center }) { v =>
             input(mut v, "text", s.t("Escribí acá. Un enlace se abre en el otro equipo", "Type here. A link opens on the other device"), s.draft, k, .Submit)
             pill(mut v, "ok", .Some(.Send), s.t("Enviar", "Send"), k.filled(), .Submit)
@@ -203,10 +186,10 @@ priv fn compose(s: State, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// Tocar uno lo vuelve a copiar.
-priv fn clips(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
+fn clips(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
     let dye = k.dye(.Media)
     let list = s.model.clips
-    pool(mut v, "clips", .Copy, s.t("Copiado", "Copied"), .Media, k, 14.0, { v => if !list.is_empty() { pill(mut v, "clear", .None, s.t("Borrar todo", "Clear all"), k.quiet(), .ClearClips) } }) { v =>
+    pool(mut v, s, "clips", .Copy, s.t("Copiado", "Copied"), .Media, k, 14.0, { v => if !list.is_empty() { pill(mut v, "clear", .None, s.t("Borrar todo", "Clear all"), k.quiet(), .ClearClips) } }) { v =>
         if !list.is_empty() {
             v.scroll("list", ui.Box { w: .Fill, h: .Fixed(std.num.min<f32>(list.len().to_f32() * 54.0 - 6.0, 318.0)), gap: 6.0 }) { v =>
                 for c in list {
@@ -227,13 +210,13 @@ priv fn clips(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
 
 // Transferencias
 
-priv fn transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
+fn transfers(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: ui.View<Msg>) {
     let any = false
     let finished = false
     for t in s.model.transfers { if t.device == d.id { any = true; if !(t.progress is .Active) { finished = true } } }
     if !any { return }
     let dye = k.dye(.Files)
-    pool(mut v, "transfers", .Folder, s.t("Archivos", "Files"), .Files, k, 16.0, { _v => }) { v =>
+    pool(mut v, s, "transfers", .Folder, s.t("Archivos", "Files"), .Files, k, 16.0, { _v => }) { v =>
         for t in s.model.transfers {
             if t.device != d.id { continue }
             let st = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: 14.0 })

@@ -15,6 +15,8 @@ struct Prefs {
     /// Los equipos cuya pantalla se puede abrir desde acá. PE-1: ninguno hasta que se enciende.
     screens: Vec<str> = []
     icon: str = USUAL_ICON
+    /// Las tarjetas, en orden y de qué lado. Vale para todos los equipos.
+    cards: Vec<Row> = usual()
 }
 
 fn Prefs.parse(text: str, spanish: bool) -> Prefs {
@@ -27,12 +29,13 @@ fn Prefs.parse(text: str, spanish: bool) -> Prefs {
         rail: aesy.core.flag(doc, "rail") ?? true
         screens: aesy.core.strings(doc, "screens")
         icon: known_icon(aesy.core.text(doc, "icon") ?? "")
+        cards: restored(aesy.core.strings(doc, "cards"))
     }
 }
 
 fn Prefs.encode(p: Prefs) -> str {
     let motion = match p.motion { .Full => "full", .Saver => "saver", .Still => "still" }
-    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass},\"rail\":${p.rail},\"screens\":${std.json.encode(p.screens)},\"icon\":\"${p.icon}\"}\n"
+    "{\"motion\":\"$motion\",\"language\":\"${if p.spanish { "es" } else { "en" }}\",\"sound\":${p.sound},\"glass\":${p.glass},\"rail\":${p.rail},\"screens\":${std.json.encode(p.screens)},\"icon\":\"${p.icon}\",\"cards\":${std.json.encode(stored(p.cards))}}\n"
 }
 
 /// Lo único que se escribe a la vez. Abrir uno cierra el otro. Lo que es para un equipo lo lleva adentro: así no
@@ -50,7 +53,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon, Agent }
+enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon, Agent, Reread }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -80,6 +83,16 @@ enum Msg {
     Draft(str)
     Submit
     Permits
+    /// Apretaron el nombre de una tarjeta, la arrastran, la sueltan o se cancela.
+    Grab { card: Card, x: f32, y: f32, gx: f32, gy: f32 }
+    Haul { x: f32, y: f32 }
+    Settle
+    Unhaul
+    /// Muestra o esconde los botones para moverla.
+    Handle(Card)
+    Shift { card: Card, up: bool }
+    Slide { card: Card, right: bool }
+    Measure
     Forget(str)
     /// Abre o cierra los avisos de una app.
     App(str)
@@ -139,6 +152,12 @@ struct State {
     picked: str = ""
     page: Page = .Device
     permits: bool = false
+    drag: Option<Drag> = .None
+    /// La que muestra sus botones para moverla.
+    grabbed: Option<Card> = .None
+    board: Board = Board {}
+    /// Cuántas veces más hay que mirar el cuadro por si cambió de tamaño.
+    measuring: u8 = 0
     /// La app cuyos avisos se ven enteros: de a una, así la lista no crece sin fin.
     app: Option<str> = .None
     all_apps: bool = false
@@ -290,6 +309,7 @@ fn State.take(mut s: State, news: aesy.model.News) {
 
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.cue_for(msg) is .Some(cue) { s.sound(cue) }
+    if !(msg is .Clock | .Measure) { s.measuring = 2 }
     match move msg {
         .Clock => {}
         .Wire | .Retry => s.wire_ready = true
@@ -297,11 +317,15 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Palette => s.palette_ready = true
         .Dropped => s.drop_ready = true
         .Window { focused } => s.focused = focused
-        .Pick(id) => { s.picked = move id; s.page = .Device; s.armed = ""; s.let_go() }
+        .Pick(id) => { s.picked = move id; s.page = .Device; s.armed = ""; s.drag = .None; s.grabbed = .None; s.let_go() }
         .Open(page) => {
+            // Otra ventana, o la persona a mano, pudo cambiar el permiso: que Ajustes diga lo que vale.
+            if page is .Settings { s.wishes.push(.Reread) }
             s.page = page
             s.typing = .None
             s.armed = ""
+            s.drag = .None
+            s.grabbed = .None
             if page is .Add { s.orders.push(order("seek", { mut _o => })) }
         }
         .Pair(id) => s.orders.push(order_for("pair", id))
@@ -330,6 +354,14 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Draft(text) => s.draft = text
         .Submit => s.submit()
         .Permits => s.permits = !s.permits
+        .Grab { card, x, y, gx, gy } => s.grab(card, x, y, gx, gy)
+        .Haul { x, y } => s.haul(x, y)
+        .Settle => s.settle()
+        .Unhaul => s.drag = .None
+        .Handle(card) => s.handle(card)
+        .Shift { card, up } => s.shift(card, up)
+        .Slide { card, right } => s.slide(card, right)
+        .Measure => if s.measuring > 0 { s.measuring -= 1 }
         .App(app) => s.app = if s.app == .Some(app.clone()) { .None } else { .Some(app) }
         .Apps => s.all_apps = !s.all_apps
         .Sweep { id, app } => s.sweep(id, app)
@@ -367,7 +399,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Source(source) => { s.source = source; s.wishes.push(.Source) }
         .Toast(text) => s.say(text)
         .Hush(no) => if no == s.toast_no { s.toast = "" }
-        .Escape => if !(s.typing is .None) { s.typing = .None } else if !(s.page is .Device) { s.page = .Device } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = "" }
+        .Escape => if s.drag is .Some(_) { s.drag = .None } else if s.grabbed is .Some(_) { s.grabbed = .None } else if !(s.typing is .None) { s.typing = .None } else if !(s.page is .Device) { s.page = .Device } else if s.spilled { s.spilled = false } else { s.toast = ""; s.armed = "" }
         .Quit => cmds.quit()
     }
 }
@@ -407,7 +439,7 @@ fn State.field_of(s: State, what: Typing) -> ui.Id {
     let path: Vec<str> = match what {
         .Text { device } => ["d$device", "compose", "body", "form", "text"],
         .Address => ["add", "address", "form", "ip"],
-        .Reply { device, notice, .. } => ["d$device", "cols", "right", "notices", "body", "g${if s.notice(device, notice) is .Some(n) { n.app } else { "" }}", "n$notice", "reply", "text"],
+        .Reply { device, notice, .. } => ["d$device", "board", "wnotices", "lift", "notices", "body", "g${if s.notice(device, notice) is .Some(n) { n.app } else { "" }}", "n$notice", "reply", "text"],
         .Seed => ["settings", "colours", "form", "rgb"],
         .None | .Unpair { .. } => return ui.Id.none(),
     }

@@ -1,0 +1,154 @@
+namespace aesy.desktop
+
+priv fn all(h: f32) -> Vec<Tall> { [Tall { card: c, h } for c in every()] }
+priv fn some(cards: Vec<Card>) -> Vec<Tall> { [Tall { card: c, h: 100.0 } for c in cards] }
+priv fn at(rows: Vec<Row>, tall: Vec<Tall>, w: f32, c: Card) -> Spot { spot_of(arrange(rows, tall, w), c) ?? Spot { card: c, w: -1.0 } }
+/// Lo que se ve, escrito como se guarda.
+priv fn text(rows: Vec<Row>) -> str {
+    let out = ""
+    for r in stored(rows) { out.push(if out.is_empty() { r } else { " $r" }) }
+    out
+}
+priv fn rows_of(text: str) -> Vec<Row> { restored(text.split(" ")) }
+priv const USUAL: str = "mirror clips media+transfers|notices permits"
+
+/// Agarra `c` de donde está y la lleva `dx`, `dy`.
+priv fn drag(rows: Vec<Row>, tall: Vec<Tall>, w: f32, c: Card, dx: f32, dy: f32) -> str {
+    let from = at(rows, tall, w, c)
+    text(dropped(rows, tall, c, from.x + from.w * 0.5 + dx, from.y + dy, from.w, w))
+}
+
+test "el orden guardado se repara: ni lo roto ni lo viejo esconde una tarjeta" {
+    assert text(usual()) == USUAL && restored(stored(usual())) == usual()
+    assert restored([]) == usual() && restored(["otra", "", ":l", "|+|"]) == usual() && restored(["media:l", "notices:w"]) == usual()
+    // Repetida vale una vez; la que falta, en su fila detrás de la que siempre tuvo antes.
+    let fixed = restored(["notices|media+notices", "clips+rara"])
+    for c in every() { assert seat_of(fixed, c) is .Some(_) }
+    assert text(restored(["permits", "mirror"])) == "permits mirror clips media transfers notices"
+    assert Prefs.parse("{\"cards\":7}", false).cards == usual()
+}
+
+test "sin nada guardado se ve como siempre, y lo que no está no deja un hueco" {
+    let tall = all(100.0)
+    assert at(usual(), tall, 1000.0, .Clips).w == 1000.0 && at(usual(), tall, 1000.0, .Media).w == 492.0
+    assert at(usual(), tall, 1000.0, .Notices).x == 508.0 && at(usual(), tall, 1000.0, .Notices).y == at(usual(), tall, 1000.0, .Media).y
+    assert at(usual(), tall, 1000.0, .Permits).y == at(usual(), tall, 1000.0, .Transfers).y + 114.0
+    let few = some([.Notices, .Permits])
+    assert at(usual(), few, 1000.0, .Notices).w == 1000.0 && at(usual(), few, 1000.0, .Permits).y == 114.0
+    // Angosta: una debajo de la otra.
+    let narrow = arrange(usual(), tall, 500.0)
+    for i in 0..narrow.len() { assert narrow[i].w == 500.0 && narrow[i].y == i.to_f32() * 114.0 }
+    assert columns(719.0) == 1 && columns(720.0) == 2 && columns(1120.0) == 3
+    // Tres donde entran dos: la que sobra sigue abajo.
+    let three = restored(["clips|media|notices"])
+    assert at(three, some([.Clips, .Media, .Notices]), 1120.0, .Notices).x > 700.0
+    let folded = at(three, some([.Clips, .Media, .Notices]), 800.0, .Notices)
+    assert folded.x == at(three, some([.Clips, .Media, .Notices]), 800.0, .Media).x && folded.y == 114.0
+}
+
+test "cualquiera va al lado de cualquiera, de los dos lados" {
+    // Todas a lo ancho y sin nada al lado: así no se podía armar una pareja.
+    let rows = restored(["mirror", "clips", "media", "transfers", "notices", "permits"])
+    let tall = some([.Clips, .Notices, .Permits])
+    let base = "mirror clips media transfers"
+    assert drag(rows, tall, 1120.0, .Notices, 160.0, -114.0) == "mirror clips|notices media transfers permits"
+    assert drag(rows, tall, 1120.0, .Notices, -160.0, -114.0) == "mirror notices|clips media transfers permits"
+    assert drag(rows, tall, 1120.0, .Permits, 160.0, -100.0) == "$base notices|permits"
+    for a in [Card.Clips, .Notices, .Permits] {
+        for b in [Card.Clips, .Notices, .Permits] {
+            if a == b { continue }
+            for right in [true, false] {
+                // Se la lleva a la altura que le queda a la otra una vez que esta sale.
+                let to = at(without(rows, a), tall, 1120.0, b).y
+                let got = rows_of(drag(rows, tall, 1120.0, a, if right { 280.0 } else { -280.0 }, to - at(rows, tall, 1120.0, a).y))
+                let one = at(got, tall, 1120.0, a)
+                let two = at(got, tall, 1120.0, b)
+                assert one.y == two.y && one.w == 552.0 && (one.x > two.x) == right
+            }
+        }
+    }
+}
+
+test "arrastrar para arriba y para abajo no la achica, y al medio vuelve a lo ancho" {
+    let rows = restored(["mirror", "clips", "media", "transfers", "notices", "permits"])
+    let tall = some([.Clips, .Notices, .Permits])
+    let dy: f32 = -320.0
+    while dy < 320.0 {
+        let got = rows_of(drag(rows, tall, 1120.0, .Notices, 0.0, dy))
+        assert at(got, tall, 1120.0, .Notices).w == 1120.0
+        dy += 10.0
+    }
+    assert drag(rows, tall, 1120.0, .Notices, 5.0, 8.0) == text(rows)
+    let pair = restored(["mirror", "clips|notices", "media", "transfers", "permits"])
+    assert drag(pair, tall, 1120.0, .Notices, -284.0, 114.0) == "mirror clips notices media transfers permits"
+    // Debajo de otra en su columna, y tres en una fila.
+    let few = some([.Clips, .Media, .Notices])
+    let trio = restored(["mirror", "clips|media", "notices", "transfers", "permits"])
+    assert drag(trio, few, 1120.0, .Notices, 370.0, -114.0) == "mirror clips|media|notices transfers permits"
+    assert drag(trio, few, 800.0, .Notices, 210.0, 0.0) == "mirror clips|media+notices transfers permits"
+}
+
+priv fn up(r: Vec<Row>, c: Card, w: f32) -> str { text(shifted(r, all(100.0), c, true, w)) }
+priv fn down(r: Vec<Row>, c: Card, w: f32) -> str { text(shifted(r, all(100.0), c, false, w)) }
+priv fn side(r: Vec<Row>, c: Card, right: bool) -> str { text(slid(r, all(100.0), c, right, 1120.0)) }
+
+test "ordenar con la ventana angosta no desarma lo que va de a dos" {
+    let tall = some([.Media, .Notices, .Permits])
+    assert drag(rows_of("mirror clips media|notices transfers permits"), tall, 500.0, .Notices, 0.0, -114.0) == "mirror clips notices|media transfers permits"
+    // Con una oculta en el medio también.
+    assert drag(usual(), tall, 500.0, .Notices, 0.0, -114.0) == "mirror clips notices+transfers|media permits"
+    assert drag(usual(), tall, 500.0, .Permits, 0.0, -228.0) == "permits mirror clips media+transfers|notices"
+}
+
+test "con los botones se llega a los mismos lugares" {
+    // En su columna se cambia con la vecina; en la punta sale a una fila propia.
+    assert up(usual(), .Transfers, 1120.0) == "mirror clips transfers+media|notices permits"
+    assert up(usual(), .Notices, 1120.0) == "mirror clips notices media transfers permits"
+    assert down(usual(), .Transfers, 1120.0) == "mirror clips media|notices transfers permits"
+    assert down(usual(), .Clips, 1120.0) == "mirror media+transfers|notices clips permits"
+    assert up(usual(), .Mirror, 1120.0) == USUAL && down(usual(), .Permits, 1120.0) == USUAL
+    // Angosta, se cambia con la de al lado sin desarmar la fila.
+    assert up(usual(), .Notices, 500.0) == "mirror clips media+notices|transfers permits"
+    assert side(usual(), .Clips, true) == "mirror|clips media+transfers|notices permits"
+    assert side(usual(), .Clips, false) == "clips|mirror media+transfers|notices permits"
+    assert side(usual(), .Mirror, true) == "clips|mirror media+transfers|notices permits"
+    assert side(usual(), .Notices, false) == "mirror clips notices|media+transfers permits"
+    assert side(usual(), .Media, true) == "mirror clips transfers|media+notices permits"
+    assert side(usual(), .Notices, true) == USUAL
+}
+
+test "tocar un nombre muestra sus botones, arrastrarlo lo mueve y Escape lo devuelve" {
+    let p = aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)
+    let s = State { from: Paint.of(p), to: Paint.of(p), prefs: Prefs { sound: false }, board: Board { w: 500.0 } }
+    let cmds = ui.Cmds<Msg>.new()
+    let v = std.json.Value.parse("{\"event\":\"devices\",\"devices\":[{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"name\":\"x\",\"kind\":\"phone\",\"paired\":true,\"online\":true,\"impostor\":false,\"allowed\":[]}]}") catch { _ => return }
+    let _ = s.model.apply(v, 0)
+    s.clipping = true
+    update(mut s, .Grab { card: .Permits, x: 10.0, y: 200.0, gx: 5.0, gy: 5.0 }, mut cmds)
+    update(mut s, .Settle, mut cmds)
+    assert s.permits && s.wishes.is_empty() && s.prefs.cards == usual()
+    update(mut s, .Handle(.Clips), mut cmds)
+    assert s.grabbed == .Some(.Clips)
+    update(mut s, .Escape, mut cmds)
+    assert s.grabbed is .None
+    // Arriba de todo; con Escape vuelve y no se guarda.
+    update(mut s, .Grab { card: .Permits, x: 10.0, y: 200.0, gx: 5.0, gy: 5.0 }, mut cmds)
+    update(mut s, .Haul { x: 10.0, y: 0.0 }, mut cmds)
+    assert s.rows() != usual()
+    update(mut s, .Escape, mut cmds)
+    update(mut s, .Haul { x: 10.0, y: 0.0 }, mut cmds)
+    update(mut s, .Settle, mut cmds)
+    assert s.rows() == usual() && s.wishes.is_empty()
+    update(mut s, .Grab { card: .Permits, x: 10.0, y: 200.0, gx: 5.0, gy: 5.0 }, mut cmds)
+    update(mut s, .Haul { x: 10.0, y: 0.0 }, mut cmds)
+    // Una novedad en el medio, y que la tarjeta arrastrada desaparezca, no rompen nada.
+    s.clipping = false
+    update(mut s, .Haul { x: 10.0, y: 0.0 }, mut cmds)
+    update(mut s, .Settle, mut cmds)
+    assert s.drag is .None && s.prefs.cards == usual() && s.wishes.is_empty()
+    s.clipping = true
+    update(mut s, .Grab { card: .Permits, x: 10.0, y: 200.0, gx: 5.0, gy: 5.0 }, mut cmds)
+    update(mut s, .Haul { x: 10.0, y: 0.0 }, mut cmds)
+    update(mut s, .Settle, mut cmds)
+    assert s.wishes == [Wish.Prefs] && s.prefs.cards[0] == Row { cols: [[Card.Permits]] }
+}

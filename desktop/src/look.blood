@@ -129,13 +129,17 @@ fn Look.inside(k: Look, dye: Dye) -> Skin { k.skin(ui.Color.mix_srgb(dye.card, d
 
 /// Todo lo que se toca pasa por acá: nombre para el lector de pantalla, foco, y una forma blanda que se hincha al
 /// acercarse. `body` recibe cuánto se acercó, de 0 a 1 y con rebote.
-fn tap(mut v: ui.View<Msg>, key: str, label: str, skin: Skin, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
+fn tap(mut v: ui.View<Msg>, key: str, label: str, skin: Skin, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) { held_tap(mut v, key, label, skin, b, .None, move msg, body) }
+
+/// Un `tap` que además se puede arrastrar: mueve esa tarjeta.
+fn held_tap(mut v: ui.View<Msg>, key: str, label: str, skin: Skin, b: ui.Box, held: Option<(Card, f32)>, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
     v.stack(key, ui.Box { w: b.w, h: b.h, min_w: b.min_w, min_h: b.min_h, max_w: b.max_w }) { v =>
         let near = v.spring("near", if v.is_hovered(v.scope_id().child("hit")) { 1.0 } else { 0.0 }, JELLY)
         let bg = ui.Color.over_srgb(skin.bg, skin.ink, 0.07 * ui.clamp01(near))
         let hit = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(ui.Color.over_srgb(skin.bg, skin.ink, 0.18)), radius: skin.radius + 6.0 * near, pad: ui.Insets.zero() })
         v.button_box("hit", "", .Fill, .Fill, hit, move msg)
         v.describe_label(label)
+        if held is .Some((card, inset)) { grip(mut v, card, inset) }
         v.row("in", ui.Box { style: b.style, w: b.w, h: b.h, gap: b.gap, align: b.align, justify: b.justify, pad: b.pad }) { v =>
             v.decorative()
             body(mut v, near)
@@ -203,12 +207,15 @@ fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg
 
 /// Una tarjeta con pestaña: las dos son un solo cuerpo, unido por una esquina para adentro. El color dice de qué
 /// función es. `tools`: lo que va al lado de la pestaña, sobre el fondo.
-fn pool(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, title: str, tone: aesy.theme.Tone, k: Look, pad: f32, tools: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+fn pool(mut v: ui.View<Msg>, s: State, key: str, icon: aesy.model.Icon, title: str, tone: aesy.theme.Tone, k: Look, pad: f32, tools: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
     let dye = k.dye(tone)
+    // Las que tienen nombre de tarjeta se mueven.
+    let card: Option<Card> = card_named(key)
     let st = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: 22.0, transition: .Curve(HONEY.enter) })
     v.col(key, ui.Box { style: st, w: .Fill }) { v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed(42.0), align: .End }) { v =>
-            let tab = v.style(ui.Style { bg: .Some(dye.card), radii: .Some(ui.CornerRadii { tl: 21.0, tr: 21.0 }) })
+            // `pressed_bg` marca el foco de teclado.
+            let tab = v.style(ui.Style { bg: .Some(dye.card), pressed_bg: .Some(ui.Color.over_srgb(dye.card, k.ink, 0.18)), radii: .Some(ui.CornerRadii { tl: 21.0, tr: 21.0 }) })
             v.row("tab", ui.Box { style: tab, w: .Hug, h: .Fixed(42.0), gap: 9.0, align: .Center, pad: ui.Insets { left: 12.0, right: 18.0 } }) { v =>
                 let near = v.spring("near", if v.hover_within(v.scope_id()) { 1.0 } else { 0.0 }, JELLY)
                 v.canvas("i", ui.Size { w: 28.0, h: 28.0 }) { mut c, _ =>
@@ -219,10 +226,17 @@ fn pool(mut v: ui.View<Msg>, key: str, icon: aesy.model.Icon, title: str, tone: 
                 write(mut v, "title", title, 13.5, MEDIUM, k.ink)
                 v.describe_heading()
             }
+            if card is .Some(c) {
+                v.on_click(.Handle(c))
+                v.describe_label(s.t("Mover ${s.card_name(c)}", "Move ${s.card_name(c)}"))
+                grip(mut v, c, 0.0)
+            }
             v.canvas_static("bend", ui.Size { w: 18.0, h: 18.0 }) { mut c => paint_fillet(mut c, 18.0, false, dye.card) }
             v.decorative()
             v.space()
-            v.row("tools", ui.Box { w: .Hug, h: .Fixed(42.0), gap: 6.0, align: .Center }) { v => tools(mut v) }
+            v.row("tools", ui.Box { w: .Hug, h: .Fixed(42.0), gap: 6.0, align: .Center }) { v =>
+                if card is .Some(c) && s.grabbed == card { movers(s, c, k, mut v) } else { tools(mut v) }
+            }
         }
         let st = v.style(ui.Style { bg: .Some(dye.card), radii: .Some(ui.CornerRadii { tr: 24.0, br: 24.0, bl: 24.0 }), clip_children: true })
         v.col("body", ui.Box { style: st, w: .Fill, gap: 12.0, pad: ui.Insets.all(pad) }) { v => body(mut v) }

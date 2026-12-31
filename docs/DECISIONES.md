@@ -2,6 +2,15 @@
 
 La más nueva arriba.
 
+## 2026-12-30 · Las tarjetas van en filas y se mueven dentro de una sola pila
+
+Se guardan en `ventana.json` por filas: `media+transfers|notices` son dos columnas, la primera con dos tarjetas. La primera
+versión le daba a cada una un lado, y Ale no podía poner dos juntas si las demás estaban a todo el ancho. Al arrastrar se prueban
+todos los lugares posibles y gana el que la deja más cerca de la mano. Entran las columnas que den al menos 352 puntos, y el
+tablero usa toda la ventana. Con una sola columna, ordenar no desarma las filas. Se dibujan como hermanas y se ubican con su margen, con los altos medidos del cuadro anterior:
+`pkg/ui` suelta el arrastre y pierde el foco si un nodo cambia de padre, así que no puede haber una caja por
+columna. Tocar el nombre muestra botones para moverla sin arrastrar (WCAG 2.5.7).
+
 ## 2026-12-29 · Lo que está abierto en pantalla es de un equipo
 
 Texto a medio escribir, permisos por aceptar, touchpad y barras quedan atados al equipo que se veía. Si ese

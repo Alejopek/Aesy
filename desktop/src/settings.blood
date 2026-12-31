@@ -93,7 +93,7 @@ fn permits(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
     card(mut v, "permits", "", k) { v =>
         let label = s.t("Permisos de ${d.name}", "Permissions for ${d.name}")
         let b = ui.Box { w: .Fill, h: .Fixed(34.0), gap: 12.0, align: .Center }
-        tap(mut v, "open", label, Skin { bg: k.high, ink: k.ink, radius: 12.0 }, b, .Permits) { v, near =>
+        held_tap(mut v, "open", label, Skin { bg: k.high, ink: k.ink, radius: 12.0 }, b, .Some((.Permits, 18.0)), .Permits) { v, near =>
             live_icon(mut v, "i", .Shield, 20.0, k.soft, near)
             write(mut v, "t", label, 14.0, MEDIUM, k.ink)
             v.space()
@@ -101,6 +101,7 @@ fn permits(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
             v.canvas("d", ui.Size { w: 18.0, h: 18.0 }) { mut c, _ => paint_posed(mut c, .Plus, 0.0, 0.0, 18.0, k.soft, Pose { turn: 0.785 * turned }) }
         }
         if !s.permits { return }
+        v.row("move", ui.Box { gap: 6.0 }) { v => movers(s, .Permits, k, mut v) }
         for f in aesy.core.FEATURES {
             let name = f.name()
             v.row("p$name", ui.Box { gap: 14.0, align: .Center }) { v =>

@@ -21,6 +21,7 @@ fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
         .Submit => if s.draft.trim().is_empty() { .None } else { .Some(if s.typing is .Text { .. } | .Reply { .. } { .Text } else { .On }) },
         .Type(what) => .Some(if what is .None { .Close } else { .Open }),
         .Permits => .Some(if s.permits { .Close } else { .Open }),
+        .Settle => if s.drag is .Some(g) && !g.moved && g.card == .Permits { .Some(if s.permits { .Close } else { .Open }) } else { .None },
         .App(app) => .Some(if s.app == .Some(app.clone()) { .Close } else { .Open }),
         .Apps => .Some(if s.all_apps { .Close } else { .Open }),
         .Fold => .Some(if s.folded { .Open } else { .Close }),

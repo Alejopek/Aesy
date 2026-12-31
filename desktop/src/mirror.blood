@@ -163,7 +163,7 @@ fn State.close_mirror(mut s: State, mut helper: Vec<Helper>) needs { std.sys.Pro
 fn draw_mirror(s: State, d: aesy.model.Device, k: Look, mut v: ui.View<Msg>) {
     let dye = k.dye(.Screen)
     let allowed = s.prefs.screens.contains(d.id)
-    pool(mut v, "mirror", .Cast, s.t("Pantalla del teléfono", "Phone screen"), .Screen, k, 16.0, { v => if allowed { toggle(mut v, "allow", s.t("Pantalla del teléfono", "Phone screen"), true, k, .Screens { id: d.id.clone(), on: false }) } }) { v =>
+    pool(mut v, s, "mirror", .Cast, s.t("Pantalla del teléfono", "Phone screen"), .Screen, k, 16.0, { v => if allowed { toggle(mut v, "allow", s.t("Pantalla del teléfono", "Phone screen"), true, k, .Screens { id: d.id.clone(), on: false }) } }) { v =>
         if !allowed {
             write(mut v, "why", s.t("Ves y manejás el teléfono desde acá, y también sus cámaras. Lo hace scrcpy, por la depuración USB de Android. Mientras la depuración está encendida, una PC autorizada puede leer los datos del teléfono, instalar apps y manejarlo. Encendela solo para esto y apagala después: Aesy no la toca.", "See and control the phone from here, and use its cameras. scrcpy does it, over Android's USB debugging. While debugging is on, an authorised PC can read the phone's data, install apps and control it. Turn it on only for this and turn it off afterwards: Aesy never touches it."), 13.0, PLAIN, k.ink)
             v.row("go", ui.Box { gap: 10.0 }) { v => pill(mut v, "on", .Some(.Check), s.t("Entiendo, encender", "I understand, turn on"), k.skin(dye.fill, dye.ink), .Screens { id: d.id.clone(), on: true }) }

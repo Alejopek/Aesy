@@ -4,8 +4,10 @@
 
 Changes for the PC. *Cambios para la PC.*
 
-- Move the cards by dragging them by their name, or with the buttons that appear when you click it. The order is remembered. *Mover
-  las tarjetas arrastrándolas del nombre, o con los botones que aparecen al tocarlo. El orden se recuerda.*
+- Move the cards by dragging them by their name: above, below or beside any other, with as many columns as fit. Clicking the name
+  shows buttons that do the same. The order is remembered, and the cards now use the whole window. *Mover las tarjetas arrastrándolas
+  del nombre: arriba, abajo o al lado de cualquier otra, con las columnas que entren. Al tocar el nombre aparecen botones para lo
+  mismo. El orden se recuerda, y las tarjetas ahora usan toda la ventana.*
 - `aesy mcp`: an AI agent can ask about your devices. It can only look, it starts off, and reading notifications is a separate switch in
   Settings. *Un agente de IA puede preguntar por tus equipos. Solo mira, viene apagado, y leer los avisos se enciende aparte en
   Ajustes.*

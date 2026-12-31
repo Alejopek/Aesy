@@ -21,6 +21,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.fds.bus >= 0 { sh.fd(s.fds.bus, .Bus) }
     if s.fds.watch >= 0 { sh.fd(s.fds.watch, .Palette) }
     if s.fds.drop >= 0 { sh.fd(s.fds.drop, .Dropped) }
+    if s.measuring > 0 { sh.every("measure", std.time.millis(FAST_MS), .Measure) }
     if !s.toast.is_empty() { sh.every("toast${s.toast_no}", std.time.millis(4500), .Hush(s.toast_no)) }
     if s.mirror is .Looking(_) | .On { .. } { sh.every("tend", std.time.millis(s.tend_ms()), .Tend) }
     if s.release is .Asking { sh.every("news", std.time.millis(200), .News) }
@@ -166,6 +167,7 @@ priv fn grant(mut s: State, mut o: Outside, mut links: Links, p: aesy.theme.Plac
             .Show(path) => o.reveal(path),
             .Prefs => if !save(p, "ventana.json", s.prefs.encode()) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
             // Si no se pudo guardar, se muestra lo que sigue valiendo: decir «apagado» sin que lo esté sería peor que el error.
+            .Reread => s.agent = agent_of(p),
             .Agent => if !save(p, aesy.model.AGENT_FILE, s.agent.encode()) { s.agent = agent_of(p); s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
             .Source => {
                 if !save(p, "tema.json", s.source.encode()) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) }
@@ -208,6 +210,27 @@ priv fn typeface(weight: str) -> str needs { std.sys.Fs } {
     let here = std.path.parent((try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "") ?? "/"
     let file = "${std.path.parent(here) ?? ""}/lib/aesy/Rubik-$weight.ttf"
     if (try std.sys.Fs.exists(file)).ok() == .Some(true) { file } else { "Rubik" }
+}
+
+/// Después de dibujar: cuánto mide cada tarjeta, la mano sobre un nombre y si el arrastre se cortó solo.
+priv fn look_at(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost } {
+    let ix = r.find_slot(.Main) ?? return false
+    let leased = r.take_slot(ix)
+    let changed = false
+    if move leased is .Some(lw) {
+        defer r.restore_slot(ix, move lw)
+        if s.page is .Device {
+            changed = s.measure({ id => lw.session.scene.rect_of(id) })
+            // La rueda o un aviso nuevo corren las tarjetas debajo de una mano quieta.
+            if changed && s.drag is .Some(g) { s.haul(g.x, g.y) }
+            // Si la tarjeta se fue de la pantalla, pkg/ui suelta el arrastre sin avisar.
+            if s.drag is .Some(_) && !lw.session.scene.is_dragging() { s.drag = .None; changed = true }
+        }
+        let over = lw.session.scene.hovered()
+        let hand = s.drag is .Some(_) || (s.page is .Device && s.device() is .Some(d) && s.shows(d).any({ c => s.handle_id(d, c) == over }))
+        let _ = lw.sh.set_cursor(if hand { .Pointer } else { .Default })
+    }
+    changed
 }
 
 priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys } {
@@ -293,6 +316,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
         }
         s.advance(std.sys.Clock.now())
         if !r.next(mut s, shell, draw, update) { break }
+        if look_at(mut s, mut r) { r.invalidate_all(); s.measuring = 2 }
     }
     let failed = r.open_error_count() > 0
     r.close()
