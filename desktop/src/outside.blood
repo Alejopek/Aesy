@@ -13,11 +13,11 @@ struct Outside {
 }
 
 @derive(Eq, Show)
-enum Answer { Files { id: str, paths: Vec<str> }, Image(str), Folder(str), NoService, NoDialog }
+enum Answer { Files { id: str, paths: Vec<str>, into: Vec<str> }, Image(str), Folder(str), Share(str), NoService, NoDialog }
 
 fn Outside.choose(mut o: Outside, wish: Wish, title: str) {
     o.asked += 1
-    let folder = wish is .Files { folder: true, .. } | .Folder
+    let folder = wish is .Files { folder: true, .. } | .Folder | .AddShare
     let options: Vec<(str, aesy.dbus.Value)> = [
         ("handle_token", .Str("aesy${o.asked}")), ("multiple", .Bool(wish is .Files { .. })), ("directory", .Bool(folder))
     ]
@@ -66,9 +66,10 @@ fn Outside.heard(mut o: Outside, m: aesy.dbus.Message) -> Option<Answer> {
     let paths = aesy.core.paths_of(list)
     if paths.is_empty() { return .None }
     match wish {
-        .Files { id, .. } => .Some(.Files { id: id.clone(), paths }),
+        .Files { id, into, .. } => .Some(.Files { id: id.clone(), paths, into: into.clone() }),
         .Image => .Some(.Image(paths[0].clone())),
         .Folder => .Some(.Folder(paths[0].clone())),
+        .AddShare => .Some(.Share(paths[0].clone())),
         _ => .None,
     }
 }

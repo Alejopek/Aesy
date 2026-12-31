@@ -28,6 +28,7 @@ fn State.cue_for(s: State, msg: Msg) -> Option<aesy.sound.Cue> {
         .Rail => .Some(if s.prefs.rail { .Close } else { .Open }),
         .Mirroring => .Some(if s.mirroring { .Close } else { .Open }),
         .Clipping => .Some(if s.clipping { .Close } else { .Open }),
+        .Folders => .Some(if s.folders is .Some(_) { .Close } else { .Open }),
         .Screens { on, .. } => .Some(if on { .On } else { .Off }),
         .Watch(_) => .Some(.Open),
         .Unmirror => .Some(.Close),

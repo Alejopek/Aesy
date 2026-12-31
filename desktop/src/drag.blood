@@ -72,6 +72,7 @@ fn State.card_name(s: State, card: Card) -> str {
         .Media => s.t("Música", "Music")
         .Transfers => s.t("Archivos", "Files")
         .Notices => s.t("Notificaciones", "Notifications")
+        .Folders => s.t("Carpetas", "Folders")
         .Permits => s.t("Permisos", "Permissions")
     }
 }
@@ -150,6 +151,7 @@ priv fn slot(s: State, d: aesy.model.Device, k: Look, spot: Spot, held: Option<D
                     .Media => media(s, d, k, spot.w, mut v),
                     .Transfers => transfers(s, d, k, spot.w, mut v),
                     .Notices => notices(s, d, k, spot.w, mut v),
+                    .Folders => folders(s, d, k, spot.w, mut v),
                     .Permits => permits(s, d, k, mut v),
                 }
             }

@@ -53,7 +53,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Join { show: Feed, id: str }, Unmirror, Release, Browse, Icon, Agent, Reread }
+enum Wish { Files { id: str, folder: bool, into: Vec<str> = [] }, Image, Folder, AddShare, Unshare(str), Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Join { show: Feed, id: str }, Unmirror, Release, Browse, Icon, Agent, Reread }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -115,6 +115,10 @@ enum Msg {
     Clipping
     Clip(u64)
     ClearClips
+    /// Abre o cierra la tarjeta de carpetas.
+    Folders
+    FolderGo(Vec<str>)
+    FolderPage(u64)
     Screens { id: str, on: bool }
     Watch(Feed)
     Unmirror
@@ -170,6 +174,11 @@ struct State {
     spilled: bool = false
     mirroring: bool = false
     clipping: bool = false
+    /// Lo que se está mirando en las carpetas del otro. `.None`: la tarjeta está cerrada.
+    folders: Option<aesy.model.Browser> = .None
+    folder_page: u64 = 0
+    /// El servicio ya contó qué comparte: sin eso, escribir la lista borraría las que no se vieron.
+    shares_known: bool = false
     mirror: Mirror = .Idle
     release: aesy.model.Release = .Idle
     agent: aesy.model.Agent = aesy.model.Agent {}
@@ -251,6 +260,7 @@ fn State.let_go(mut s: State) {
     if !s.picked.is_empty() && s.model.at(s.picked) is .None { s.picked = "" }
     // Emparejarlo de nuevo no le devuelve la pantalla. El que se desemparejó estando lejos ya no figura.
     if s.model.ready { for id in s.prefs.screens.clone() { if !s.model.devices.any({ d => d.id == id && d.paired }) { s.forbid(id) } } }
+    if s.folders is .Some(b) && !(s.device() is .Some(d) && d.id == b.device && browsable(d)) { s.folders = .None }
     if s.typing.device() is .Some(id) && !(s.device() is .Some(d) && d.id == id) { s.write_in(.None) }
     if s.typing.clone() is .Reply { device, notice, to } {
         let n = s.notice(device, notice)
@@ -308,6 +318,7 @@ fn State.take(mut s: State, news: aesy.model.News) {
         }
         // La ventana sigue los archivos de la PC, no lo que diga un teléfono. Y qué suena lo pregunta el daemon.
         .Theme(_) | .Players { .. } => return
+        .Folder { id, folder } => { s.hear_folder(id, folder); return }
     }
     s.toast_no += 1
 }
@@ -342,6 +353,10 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .Ping { .. } => s.fly(.Ping, false, .Some(3)),
                 .Ring(on) => if on { s.fly(.Ring, false, .Some(2)) }
                 .PlayerDo { .. } => {}
+                .FileAsk(path) => if !path.is_empty() {
+                    let name = path[path.len() - 1].clone()
+                    s.say(s.t("Bajando $name", "Downloading $name"))
+                }
                 _ => {}
             }
             if message is .NoticeDismiss(gone) && s.model.at(id) is .Some(i) { s.model.devices[i].notices.retain { n => n.id != gone }; s.let_go() }
@@ -381,6 +396,9 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Clipping => s.clipping = !s.clipping
         .Clip(no) => { s.orders.push(order("clip", { mut o => o.field_u64("no", no) })); s.say(s.t("Copiado.", "Copied.")) }
         .ClearClips => s.orders.push(order("clips_clear", { mut _o => }))
+        .Folders => s.toggle_folders()
+        .FolderGo(path) => s.visit(path)
+        .FolderPage(page) => s.folder_page = page
         .Screens { id, on } => {
             s.forbid(id)
             if on { s.prefs.screens.push(id); s.wishes.push(.Prefs) }

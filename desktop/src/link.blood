@@ -85,6 +85,15 @@ fn order(name: str, body: (mut std.json.Writer) -> ()) -> Order {
 
 fn order_for(name: str, id: str) -> Order { order(name, { mut o => o.field_str("id", id) }) }
 
+/// `into`: la carpeta compartida del otro donde dejarlos; vacía, a sus descargas.
+fn file_order(id: str, paths: Vec<str>, into: Vec<str>) -> Order {
+    order("file", { mut w =>
+        w.field_str("id", id)
+        w.field("paths", paths)
+        if !into.is_empty() { w.field("into", into) }
+    })
+}
+
 /// El daemon espera el mensaje como lo mandaría KDE Connect, lo interpreta y lo vuelve a armar.
 fn send(id: str, message: aesy.core.Message) -> Order {
     let text = message.encode(0).to_str() ?? "{}"

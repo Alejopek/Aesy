@@ -470,3 +470,117 @@ test "la carpeta para lo que llega se elige en Android, y si no se puede usar lo
         assert t.called("Aesy", "request") == argument("{\"do\":\"folder_usual\"}") && !t.has("$card/go/usual")
     }
 }
+
+priv const SHARER: str = "{\"id\":\"pc\",\"name\":\"arch-ale\",\"kind\":\"desktop\",\"paired\":true,\"online\":true,\"folders\":true,\"allowed\":[\"files\"]}"
+priv const DOOR: str = "root/nav/home/page/body/folders"
+priv const FOLDERS_AT: str = "root/nav/folders/page"
+priv const ROOTS: str = "{\"path\":[],\"entries\":[{\"name\":\"Fotos\"}]}"
+
+priv fn folder(body: str) -> str { "{\"event\":\"packet\",\"id\":\"pc\",\"packet\":{\"type\":\"aesy.folder\",\"body\":$body}}" }
+priv fn row(at: u64) -> str { "$FOLDERS_AT/rows/$at/e" }
+priv fn folder_asks(t: native.Test<State, Msg>) -> u64 { [a.no for a in t.app.state.asks if a.body.contains("aesy.folder.request")].len() }
+priv fn last_ask(t: native.Test<State, Msg>) -> str { t.app.state.asks[t.app.state.asks.len() - 1].body.clone() }
+
+priv fn browsing() -> native.Test<State, Msg> {
+    let t = open(devices(SHARER))
+    t.tap(DOOR)
+    t
+}
+
+test "CA-4: sin permiso de archivos o sin carpetas del otro lado no está la puerta" {
+    assert open(devices(SHARER)).has(DOOR)
+    assert !open(devices(PC)).has(DOOR)
+    assert !open(devices(SHARER.replace("\"files\"", "\"text\""))).has(DOOR)
+    assert !open(devices(SHARER.replace("\"folders\":true,", ""))).has(DOOR)
+    assert !open(devices(SHARER.replace("\"online\":true", "\"online\":false"))).has(DOOR)
+}
+
+test "CA-3: explorar pide la lista, entra, baja, sube y vuelve" {
+    let t = browsing()
+    assert last_ask(t).contains("\"list\":[]") && t.text("$FOLDERS_AT/top/why").contains("Esperando")
+    hear(mut t, folder(ROOTS))
+    assert t.prop(row(0), "accessibilityLabel") == "Abrir la carpeta Fotos" && !t.has("$FOLDERS_AT/top/go")
+    t.tap(row(0))
+    assert last_ask(t).contains("\"list\":[\"Fotos\"]")
+    // Una respuesta tarde de otra carpeta no cambia lo que se ve.
+    hear(mut t, folder(ROOTS))
+    assert !t.has(row(0))
+    hear(mut t, folder("{\"path\":[\"Fotos\"],\"entries\":[{\"name\":\"Viaje\"},{\"name\":\"<b>$$x {y}.jpg\",\"size\":2048}],\"cut\":true}"))
+    assert t.text("${row(1)}/t/n") == "<b>$$x {y}.jpg" && t.text("${row(1)}/t/d") == "2,0 KiB" && t.has("$FOLDERS_AT/top/cut")
+    t.tap(row(1))
+    assert last_ask(t).contains("\"take\":[\"Fotos\",\"<b>$$x {y}.jpg\"]") && t.text("root/toast").contains("Bajando")
+    hear(mut t, folder("{\"path\":[\"Fotos\",\"<b>$$x {y}.jpg\"],\"why\":\"busy\"}"))
+    assert t.text("root/toast").contains("ocupado") && t.has(row(1))
+    t.tap("$FOLDERS_AT/top/go/upload")
+    assert last_ask(t) == "{\"do\":\"pick\",\"id\":\"pc\",\"into\":[\"Fotos\"]}"
+    t.tap(row(0))
+    hear(mut t, folder("{\"path\":[\"Fotos\",\"Viaje\"],\"entries\":[]}"))
+    assert t.text("$FOLDERS_AT/top/why") == "Está vacía." && t.text("$FOLDERS_AT/top/head/path") == "Fotos / Viaje"
+    t.back()
+    assert last_ask(t).contains("\"list\":[\"Fotos\"]")
+    t.back()
+    assert last_ask(t).contains("\"list\":[]")
+    t.back()
+    t.settle()
+    assert t.app.state.pages.is_empty() && t.app.state.browser is .None
+}
+
+test "CA-6: sin respuesta, sin compartidas y con problema, cada uno lo dice" {
+    let t = browsing()
+    t.wait(6200.0)
+    assert t.text("$FOLDERS_AT/top/why").starts_with("No contesta")
+    hear(mut t, folder("{\"path\":[],\"entries\":[]}"))
+    assert t.text("$FOLDERS_AT/top/why").contains("todavía no comparte")
+    hear(mut t, folder("{\"path\":[],\"why\":\"gone\"}"))
+    assert t.text("$FOLDERS_AT/top/why").starts_with("Ya no está")
+}
+
+test "CA-6: desconectada, sin permiso o en segundo plano no queda lo visto, y al volver se pide de nuevo" {
+    let t = browsing()
+    hear(mut t, folder(ROOTS))
+    t.leave()
+    assert t.app.state.browser is .Some(b) && b.folder is .None
+    // Escondida no guarda lo que llegue tarde.
+    hear(mut t, folder(ROOTS))
+    assert t.app.state.browser is .Some(b) && b.folder is .None
+    t.come_back()
+    // Primero se contesta el pedido de antes; recién con el estado nuevo se vuelve a pedir.
+    t.reply("Aesy", 200, "{\"ok\":true}")
+    assert folder_asks(t) == 0
+    t.reply("Aesy", 200, "{\"ok\":true,\"events\":[]}")
+    assert folder_asks(t) == 1
+    hear(mut t, folder(ROOTS))
+    for gone in [SHARER.replace("\"online\":true", "\"online\":false"), SHARER.replace("\"files\"", "\"text\"")] {
+        hear(mut t, devices(gone))
+        assert !t.has(row(0)) && t.text("$FOLDERS_AT/top/why") == "Sin conexión."
+        let asked = folder_asks(t)
+        hear(mut t, devices(SHARER))
+        assert folder_asks(t) == asked + 1
+        hear(mut t, folder(ROOTS))
+        assert t.has(row(0))
+    }
+}
+
+test "CA-1: Ajustes muestra las compartidas, las quita y ofrece agregar hasta ocho" {
+    let card = "root/nav/settings/page/body/shares"
+    let t = open(devices(PC))
+    t.tap("root/nav/home/page/body/top/settings")
+    t.reply("Aesy", 200, status(",\"shares\":[{\"name\":\"Fotos\",\"ok\":true},{\"name\":\"Disco\",\"ok\":false}]"))
+    assert t.text("$card/sFotos/t/n") == "Fotos" && t.has("$card/sDisco/t/bad") && !t.has("$card/sFotos/t/bad")
+    t.tap("$card/go/add")
+    assert last_ask(t) == "{\"do\":\"open\",\"what\":\"share_folder\"}"
+    t.tap("$card/sDisco/no")
+    assert t.app.state.asks.any({ a => a.body == "{\"do\":\"unshare\",\"name\":\"Disco\"}" }) && last_ask(t) == "{\"do\":\"status\"}"
+    let eight = std.text.join(["{\"name\":\"c$i\",\"ok\":true}".clone() for i in 0..8], ",")
+    let full = open(devices(PC))
+    full.tap("root/nav/home/page/body/top/settings")
+    full.reply("Aesy", 200, status(",\"shares\":[$eight]"))
+    assert full.has("$card/sc7") && !full.has("$card/go/add")
+}
+
+test "LI-1: con mil nombres se dibujan solo los renglones a la vista" {
+    let t = browsing()
+    let many = std.text.join(["{\"name\":\"a$i\",\"size\":1}".clone() for i in 0..1000], ",")
+    hear(mut t, folder("{\"path\":[],\"entries\":[$many]}"))
+    assert t.has(row(0)) && !t.has(row(999))
+}

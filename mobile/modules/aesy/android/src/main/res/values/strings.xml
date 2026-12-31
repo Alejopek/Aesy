@@ -39,6 +39,8 @@
     <string name="aesy_share_too_many">Too many items (limit 1000)</string>
     <string name="aesy_share_off">It is off for that device. Turn it on in Aesy.</string>
     <string name="aesy_share_unreadable">The file could not be read</string>
+    <string name="aesy_shares_full">You already share eight folders</string>
+    <string name="aesy_shares_bad">That folder cannot be shared</string>
     <string name="aesy_transfer_cancel">Cancel</string>
     <string name="aesy_transfer_receiving">Receiving %1$s</string>
     <string name="aesy_transfer_sending">Sending %1$s</string>

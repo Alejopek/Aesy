@@ -801,9 +801,9 @@ object LoopbackTest {
         for (type in listOf(
             "kdeconnect.mpris.request", "kdeconnect.systemvolume.request", "kdeconnect.ping",
             "kdeconnect.findmyphone.request", "kdeconnect.share.request", "kdeconnect.mousepad.request",
-            "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn",
+            "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn", "aesy.folder", "aesy.folder.request",
         )) check(type in sends, "plugin sends $type")
-        for (type in listOf("kdeconnect.mpris", "kdeconnect.systemvolume", "aesy.theme", "aesy.ring", "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn.request")) {
+        for (type in listOf("kdeconnect.mpris", "kdeconnect.systemvolume", "aesy.theme", "aesy.ring", "aesy.ringing", "aesy.picture", "aesy.picture.request", "aesy.turn.request", "aesy.folder", "aesy.folder.request")) {
             check(type in accepts, "plugin accepts $type")
         }
         check("kdeconnect.share.request" in sends && "kdeconnect.clipboard" in sends, "share text/link and clipboard can be sent")
@@ -811,6 +811,47 @@ object LoopbackTest {
     }
 
     private fun why(run: () -> Unit): String? = try { run(); null } catch (e: TransferException) { e.why }
+
+    private fun testSharedFolders() {
+        for (ok in listOf("Fotos", "día 1", "a b.jpg", "x".repeat(200), "ñ".repeat(100), "\uD83D\uDE00")) check(FilesCore.isOpenName(ok), "CA-3: open name $ok")
+        for (bad in listOf("..", ".", "", "a/b", "/etc", "a\\b", ".ssh", "a\u0000b", "a\nb", "a\u007Fb", "a\u0085b", "a\u061Cb", "a\u200Fb", "a\u202Eb", "a\u2066b", "a\uD800b", "x".repeat(201), "ñ".repeat(101))) {
+            check(!FilesCore.isOpenName(bad), "CA-3: rejected name ${bad.take(20)}")
+            check(FilesCore.parts(JsonArray(mutableListOf(JsonStr("Fotos"), JsonStr(bad)))) == null, "CA-3: a bad part rejects the whole path")
+        }
+        check(FilesCore.parts(JsonArray()) == emptyList<String>(), "CA-3: empty path")
+        check(FilesCore.parts(JsonArray(MutableList(17) { JsonStr("a") }))?.size == 17 && FilesCore.parts(JsonArray(MutableList(18) { JsonStr("a") })) == null, "CA-3: at most 17 parts")
+        check(FilesCore.parts(JsonStr("Fotos")) == null && FilesCore.parts(JsonArray(mutableListOf(JsonNum("1")))) == null, "CA-3: only a list of names")
+
+        val (sorted, cut) = FilesCore.arrange(listOf(FolderEntry("viejo", 1, 1), FolderEntry("b"), FolderEntry("nuevo", 1, 2), FolderEntry("a", modified = 9), FolderEntry("igual", 0, 1)))
+        check(sorted.map { it.name } == listOf("a", "b", "nuevo", "igual", "viejo") && !cut, "folders by name, files by date")
+        check(FilesCore.arrange(listOf(FolderEntry("\uD83D\uDE00"), FolderEntry("\uFF21"))).first.map { it.name } == listOf("\uFF21", "\uD83D\uDE00"), "names by UTF-8 bytes, like Blood")
+        val (most, more) = FilesCore.arrange(List(1005) { FolderEntry("f$it", 1, it.toLong()) })
+        check(more && most.size == 1000 && most.first().name == "f1004" && most.last().name == "f5", "LI-1: the newest 1000 stay")
+        check(FilesCore.shareName("x", listOf()) == "x" && FilesCore.shareName("x", listOf("x", "x (2)")) == "x (3)", "CA-2: repeated names are numbered")
+        println("OK CA-3 (nombres, orden, corte y nombres de compartidas)")
+
+        var usual = 0
+        check(why { FilesCore.land<String>(listOf("Fotos"), { null as String? }, { usual++; "Descargas" }) } == "io" && usual == 0, "CA-5: aesyInto never falls back to Downloads")
+        check(why { FilesCore.land<String>(emptyList(), { it.firstOrNull() }, { usual++; "Descargas" }) } == "io" && usual == 0, "CA-5: nor when the destination is not understood")
+        check(FilesCore.land(null, { "compartida" }, { "Descargas" }) == "Descargas", "CA-5: without aesyInto it goes to Downloads")
+        println("OK CA-5 (lo que iba a una compartida no cae en Descargas)")
+
+        val on = setOf("pc")
+        check(!FilesCore.mustCut("pc", true, on, on) && !FilesCore.mustCut("pc", false, on, emptySet()), "CA-1: allowed goes on")
+        check(FilesCore.mustCut("pc", true, on, emptySet()) && FilesCore.mustCut("pc", true, emptySet(), on) && FilesCore.mustCut("pc", false, emptySet(), on), "CA-1: turning off browse or files cuts")
+        println("OK CA-1 (decisión de cortar al apagar browse)")
+
+        val asks = AskGate()
+        check(asks.list("pc", 0) && !asks.list("pc", 0) && asks.list("otra", 0), "LI-1: one listing waiting per device")
+        asks.listStarted("pc")
+        for (i in 1..7) { check(asks.list("pc", i.toLong()), "LI-1: listing $i"); asks.listStarted("pc") }
+        check(!asks.list("pc", 999) && asks.list("pc", 1000), "LI-1: 8 listings per second")
+        for (i in 1..64) check(asks.take("pc", 0), "LI-1: take $i")
+        check(!asks.take("pc", 0) && asks.take("otra", 63) && !asks.take("otra", 63), "LI-1: 64 takes waiting per device")
+        asks.takeDone("pc")
+        check(asks.take("pc", 0), "LI-1: a finished take makes room")
+        println("OK LI-1 (límites de pedidos de carpetas)")
+    }
 
     private fun testFilesCore() {
         // AR-1: carpetas relativas seguras y rechazo de rutas peligrosas.
@@ -1254,6 +1295,7 @@ object LoopbackTest {
         testManualHosts()
         testPluginContracts()
         testFilesCore()
+        testSharedFolders()
         testIdentityTooLong()
         testNoClientCertRejected()
         testHandshakeTimeout()

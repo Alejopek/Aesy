@@ -1,0 +1,142 @@
+namespace aesy.daemon
+
+// Las carpetas que esta PC comparte (CA-1 a CA-6). Qué se puede compartir y qué nombres valen lo decide `core`; acá se
+// abren. Cada paso parte de la carpeta ya abierta, por `/proc/self/fd`, así nada de lo que cambie mientras tanto desvía la ruta.
+
+/// LI-1: cuenta más que lo que pesa, porque además lee el disco.
+priv const LOOK_COST: u64 = 131072
+/// shortcut: de una carpeta con más nombres se miran los primeros por orden alfabético; subirlo si alguien lo nota.
+priv const MAX_LOOKED: u64 = 5000
+priv const MAX_ASKED: u64 = 64
+
+fn here(fd: std.os.Fd) -> str { "/proc/self/fd/${fd.borrow().raw_fd()}" }
+
+fn close_place(move place: Vec<std.os.Fd>) needs { std.sys.Fs } { place.drain_with { move fd => std.sys.Fs.close_quiet(move fd) } }
+
+/// Para mostrar: `/proc/self/fd/9/foto.jpg` no le dice nada a nadie.
+fn real_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !path.starts_with("/proc/self/fd/") { return path.clone() }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_link(here(fd))?
+}
+
+/// Lo eligió la persona: si es un enlace, vale la carpeta a la que apunta, y se juzga esa.
+priv fn open_share(home: str, path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, Trouble } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .Dir || !aesy.core.may_share(home, std.sys.Fs.read_link(here(fd))?) { fail Trouble.Io }
+    fd
+}
+
+/// La carpeta personal sin enlaces en el medio.
+priv fn real_home() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.sys.Env.var("HOME") ?? "", .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_link(here(fd))?
+}
+
+/// CA-2: se lee en cada pedido, así quitar una vale en el acto. Con su nombre para el otro lado, y si se puede usar.
+fn read_shares() -> Vec<aesy.model.Share> needs { std.sys.Env, std.sys.Fs } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.config"
+    let raw = (std.sys.Fs.read_regular_bounded_nofollow("$config/aesy/compartidas", 65536) ?? std.bytes.Bytes.new()).to_str() ?? ""
+    let paths = aesy.core.parse_shares(raw)
+    let names = aesy.core.share_names(paths)
+    let home = (try real_home()).ok() ?? ""
+    let out: Vec<aesy.model.Share> = []
+    for i in 0..paths.len() {
+        let ok = aesy.core.is_open_name(names[i]) && try { std.sys.Fs.close_quiet(open_share(home, paths[i])?); true } catch { _ => false }
+        out.push(aesy.model.Share { name: names[i].clone(), path: paths[i].clone(), ok })
+    }
+    out
+}
+
+/// Por qué no se pudo no se cuenta: sería decir qué hay fuera de lo compartido (CA-4).
+fn open_shared(parts: Vec<str>) -> std.os.Fd needs { std.sys.Env, std.sys.Fs } fails { Trouble } { try { walk(parts)? } catch { _ => fail Trouble.Io } }
+
+/// CA-3, CA-4: la primera parte es una compartida; las demás se abren de a una sin seguir enlaces.
+priv fn walk(parts: Vec<str>) -> std.os.Fd needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Trouble } {
+    if parts.is_empty() { fail Trouble.Io }
+    for s in read_shares() {
+        if s.name != parts[0] || !s.ok { continue }
+        let at = open_share(real_home()?, s.path)?
+        errdefer std.sys.Fs.close_quiet(move at)
+        for i in 1..parts.len() {
+            // Quien llama ya lo comprobó al leer el paquete. De esto depende no salir de la carpeta, así que va dos veces.
+            if !aesy.core.is_open_name(parts[i]) { fail Trouble.Io }
+            let next = std.sys.Fs.open("${here(at)}/${parts[i]}", .ReadNonBlockNoFollow)?
+            std.sys.Fs.close_quiet(move at)
+            at = move next
+        }
+        return at
+    }
+    fail Trouble.Io
+}
+
+fn open_shared_folder(parts: Vec<str>) -> std.os.Fd needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
+    let fd = open_shared(parts)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) && st.kind == .Dir { return fd }
+    fail Trouble.Io
+}
+
+/// CA-3, CA-4: sin lo oculto, sin enlaces y sin nada que no sea carpeta o archivo común.
+priv fn look_in(dir: str, mut f: aesy.core.Folder) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let looked: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if !aesy.core.is_open_name(e.name) { continue }
+        if looked == MAX_LOOKED { f.cut = true; break }
+        looked += 1
+        // Pudo desaparecer recién.
+        let st = (try std.sys.Fs.lstat("$dir/${e.name}")).ok() ?? continue
+        let modified = std.num.max(st.modified.ns / 1_000_000, 0).to_u64()
+        match st.kind {
+            .Dir => f.entries.push(aesy.core.Entry { name: e.name.clone(), modified }),
+            .File => f.entries.push(aesy.core.Entry { name: e.name.clone(), size: .Some(st.len), modified }),
+            _ => {}
+        }
+    }
+    f.arrange()
+}
+
+fn folder_at(path: Vec<str>) -> aesy.core.Folder needs { std.sys.Env, std.sys.Fs } {
+    let f = aesy.core.Folder { path: path.clone() }
+    if path.is_empty() { f.entries = [aesy.core.Entry { name: s.name.clone() } for s in read_shares() if s.ok]; return f }
+    let .Ok(fd) = move (try open_shared_folder(path)) else { f.snag = .Some(.Gone); return f }
+    defer std.sys.Fs.close_quiet(move fd)
+    if (try look_in(here(fd), mut f)) is .Err(_) { return aesy.core.Folder { path: path.clone(), snag: .Some(.Io) } }
+    f
+}
+
+fn Daemon.show_folder(mut d: Daemon, at: aesy.core.Now, id: str, path: Vec<str>, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let f = if d.may_give(at, id, LOOK_COST) { folder_at(path) } else { aesy.core.Folder { path: path.clone(), snag: .Some(.Busy) } }
+    let _ = d.core.send(at, id, .Folder(f), mut queue)
+}
+
+/// Va a la cola de siempre y se abre recién cuando le toca: si mientras tanto dejó de compartirse, no sale.
+fn Daemon.give_file(mut d: Daemon, at: aesy.core.Now, id: str, path: Vec<str>, mut queue: Vec<aesy.core.Action>) needs { World } {
+    let waiting: u64 = 0
+    for job in d.jobs { if job.device == id && !job.shared.is_empty() { waiting += 1 } }
+    if waiting >= MAX_ASKED || d.jobs.len() >= MAX_JOBS {
+        let _ = d.core.send(at, id, .Folder(aesy.core.Folder { path: path.clone(), snag: .Some(.Busy) }), mut queue)
+        return
+    }
+    let name = path[path.len() - 1].clone()
+    d.jobs.push(Job { no: d.next_transfer(), device: id.clone(), path: "", folder: "", name, nested: true, shared: path.clone() })
+}
+
+fn Daemon.shares_line(d: Daemon) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
+    let shares = read_shares()
+    line { mut w =>
+        w.field_str("event", "shares")
+        w.field_array("shares") { mut a =>
+            for s in shares {
+                a.object { mut o =>
+                    o.field_str("name", s.name)
+                    o.field_str("path", s.path)
+                    o.field_bool("ok", s.ok)
+                }
+            }
+        }
+    }
+}

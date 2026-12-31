@@ -18,7 +18,7 @@ object Landing {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun chosen(context: Context): Uri? = prefs(context).getString(KEY, null)?.let(Uri::parse)
+    fun chosen(context: Context): Uri? = prefs(context).getString(KEY, null)?.let(Uri::parse)
 
     /** `null`: Descargas/Aesy. */
     fun choose(context: Context, tree: Uri?) {
@@ -29,8 +29,9 @@ object Landing {
     /** Devuelve el permiso de las que ya no se usan. Solo al arrancar: algo que esté bajando todavía lo necesita. */
     fun tidy(context: Context) {
         val resolver = context.contentResolver
+        val used = Shares.trees(context) + listOfNotNull(chosen(context))
         for (old in resolver.persistedUriPermissions) {
-            if (old.uri != chosen(context)) try { resolver.releasePersistableUriPermission(old.uri, BOTH) } catch (_: SecurityException) {}
+            if (old.uri !in used) try { resolver.releasePersistableUriPermission(old.uri, BOTH) } catch (_: SecurityException) {}
         }
     }
 

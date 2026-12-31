@@ -1,0 +1,76 @@
+namespace aesy.model
+
+// Mirar las carpetas compartidas de otro equipo: es igual en la ventana y en el teléfono.
+
+/// Si en este tiempo no contesta, allá está apagado o no hay nadie.
+priv const PATIENCE: u64 = 6_000_000_000
+
+@derive(Eq, Show)
+pub struct Browser {
+    pub device: str
+    /// Vacío: la lista de compartidas.
+    pub path: Vec<str> = []
+    /// Lo último que contestó por `path`. Mientras se espera otra carpeta no hay nada.
+    pub folder: Option<aesy.core.Folder> = .None
+    pub asked: u64 = 0
+    /// La que se dejó sin esperar que contestara: si falla, ya no importa.
+    pub left: Vec<str> = []
+}
+
+/// Va a otra carpeta. Lo que devuelve hay que mandarlo.
+pub fn Browser.go(mut b: Browser, path: Vec<str>, now: u64) -> aesy.core.Message {
+    b.left = if b.folder is .None { b.path.clone() } else { [] }
+    b.path = path.clone()
+    b.folder = .None
+    b.asked = now
+    .FolderAsk(path.clone())
+}
+
+pub fn Browser.into(b: Browser, name: str) -> Vec<str> {
+    let path = b.path.clone()
+    path.push(name.clone())
+    path
+}
+
+pub fn Browser.above(b: Browser) -> Vec<str> {
+    let path = b.path.clone()
+    let _ = path.pop() ?? ""
+    path
+}
+
+/// Una respuesta que llega tarde, de otra carpeta, no cambia lo que se está mirando. `true` si era de un archivo pedido acá que
+/// no se pudo mandar.
+pub fn Browser.hear(mut b: Browser, id: str, f: aesy.core.Folder) -> bool {
+    if id != b.device { return false }
+    if f.path == b.path {
+        let own = f.clone()
+        // Más abajo no se podría bajar nada: no se ofrece entrar.
+        if b.path.len() + 1 == aesy.core.MAX_PARTS { own.entries.retain { e => e.size is .Some(_) }; own.cut = own.cut || own.entries.len() < f.entries.len() }
+        b.folder = .Some(own)
+        return false
+    }
+    f.path != b.left && f.snag is .Some(_) && f.path.len() == b.path.len() + 1 && f.path[..b.path.len()] == b.path[..]
+}
+
+pub fn Browser.silent(b: Browser, now: u64) -> bool { b.folder is .None && now >= b.asked + PATIENCE }
+
+/// Una carpeta compartida de esta PC. `ok`: el servicio la puede usar.
+@derive(Eq, Show)
+pub struct Share { pub name: str, pub path: str, pub ok: bool }
+
+priv fn parse_shares(list: std.json.Value) -> Vec<Share> {
+    let out: Vec<Share> = []
+    for i in 0..std.num.min(list.len(), aesy.core.MAX_SHARES) {
+        let o = list.at_view(i) ?? continue
+        out.push(Share { name: aesy.core.text(o, "name") ?? "", path: aesy.core.text(o, "path") ?? "", ok: aesy.core.yes(o, "ok") })
+    }
+    out
+}
+
+pub fn snag_text(spanish: bool, snag: aesy.core.Snag) -> str {
+    match snag {
+        .Gone => say(spanish, "Ya no está ahí, o dejó de compartirse.", "It is no longer there, or no longer shared."),
+        .Busy => say(spanish, "El otro equipo está ocupado. Probá en un momento.", "The other device is busy. Try again in a moment."),
+        .Io => say(spanish, "El otro equipo no la pudo leer.", "The other device could not read it."),
+    }
+}

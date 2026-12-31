@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.AssetFileDescriptor
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
@@ -25,6 +26,10 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -47,17 +52,24 @@ class FilesPlugin(
     private val activeCount = AtomicInteger(0)
     /** Solo para avisar al instante: quien decide es `core`. */
     @Volatile private var allowed: Set<String> = emptySet()
+    @Volatile private var browsing: Set<String> = emptySet()
+    /** Que cambiar un permiso y encolar no se crucen. */
+    private val permits = Any()
     private val active = ConcurrentHashMap<Long, ActiveTransfer>()
     private val queues = ConcurrentHashMap<String, ArrayDeque<SendJob>>()
     private val sendingDevice = ConcurrentHashMap.newKeySet<String>()
     private val receiveCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val lastNotification = ConcurrentHashMap<Long, AtomicLong>()
+    /** Un archivo vacío no abre conexión, y crearlo recorre carpetas: ni en el hilo del motor ni sin tope (LI-1). */
+    private val empties = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, LinkedBlockingQueue(MAX_EMPTIES)) { Thread(it, "aesy-empty").apply { isDaemon = true } }
 
     private class ActiveTransfer(
         val no: Long,
         val deviceId: String,
         val name: String,
         val incoming: Boolean,
+        /** La compartida de la que sale o a la que va, si es una. */
+        val share: String? = null,
         val cancelled: AtomicBoolean = AtomicBoolean(false),
         val source: Closeable? = null,
         @Volatile var socket: Socket? = null,
@@ -74,9 +86,12 @@ class FilesPlugin(
         val name: String,
         val size: Long?,
         val lastModified: Long?,
+        /** La carpeta compartida del otro donde tiene que quedar. */
+        val into: List<String>? = null,
     )
 
-    private class SendJob(val deviceId: String, val file: OpenedShare)
+    /** `asked`: la compartida de acá de la que lo pidió el otro. */
+    private class SendJob(val deviceId: String, val file: OpenedShare, val asked: String?)
 
     init {
         val ch = NotificationChannel(
@@ -96,6 +111,8 @@ class FilesPlugin(
         val name = body.str("filename") ?: return
         val folder = body.str("aesyFolder") ?: ""
         if (!FilesCore.isSafeFolder(folder)) return
+        // Un destino que no se entiende queda vacío, y eso falla: no se cambia por Descargas.
+        val into = body["aesyInto"]?.let { FilesCore.parts(it).orEmpty() }
         val sum = body.bool("aesySum") == true
         val payloadInfo = packet.obj("payloadTransferInfo")
         val port = payloadInfo?.long("port")?.toInt()
@@ -103,7 +120,11 @@ class FilesPlugin(
         val size = if (sizeRaw != null && sizeRaw >= 0) sizeRaw else null
 
         if (port == null) {
-            saveEmptyFile(deviceId, name, folder)
+            try {
+                empties.execute { saveEmptyFile(deviceId, name, folder, into) }
+            } catch (_: RejectedExecutionException) {
+                emit(nextNo.getAndIncrement(), deviceId, name, true, 0, 0, "failed", "busy")
+            }
             return
         }
         val channel = channelOf(deviceId) ?: return
@@ -114,14 +135,14 @@ class FilesPlugin(
             emit(no, deviceId, name, true, 0, size, "failed", "busy")
             return
         }
-        val tr = ActiveTransfer(no, deviceId, name, incoming = true)
+        val tr = ActiveTransfer(no, deviceId, name, incoming = true, share = into?.let { it.firstOrNull().orEmpty() })
         active[no] = tr
         acquireLocks()
 
         Thread({
             var target: SavedTarget? = null
             try {
-                target = createTarget(name, folder)
+                target = createTarget(name, folder, into)
                 emit(no, deviceId, name, true, 0, size, "active", null)
                 notifyProgressThrottled(no, name, true, 0, size)
                 val done = target.openOutput().use { out ->
@@ -165,21 +186,32 @@ class FilesPlugin(
         }, "aesy-rx-$no").apply { isDaemon = true; start() }
     }
 
-    fun enqueueOpenedSend(deviceId: String, files: List<OpenedShare>): String? {
+    fun enqueueOpenedSend(deviceId: String, files: List<OpenedShare>, asked: String? = null): String? {
         if (files.isEmpty()) return "io"
-        val why = if (channelOf(deviceId) == null) "offline" else if (deviceId !in allowed) "denied" else null
+        val online = channelOf(deviceId) != null
+        // `channelOf` espera al motor, que es quien cambia los permisos: nunca adentro de `permits`.
+        val why = synchronized(permits) {
+            val refused = if (!online) "offline" else if (FilesCore.mustCut(deviceId, asked != null, allowed, browsing)) "denied" else null
+            if (refused == null) {
+                val q = queues.getOrPut(deviceId) { ArrayDeque() }
+                synchronized(q) {
+                    for (file in files) q.addLast(SendJob(deviceId, file, asked))
+                }
+            }
+            refused
+        }
         if (why != null) {
             for (file in files) try { file.descriptor.close() } catch (_: IOException) {}
             emit(nextNo.getAndIncrement(), deviceId, files.first().name, false, 0, null, "failed", why)
             return why
         }
-        val q = queues.getOrPut(deviceId) { ArrayDeque() }
-        synchronized(q) {
-            for (file in files) q.addLast(SendJob(deviceId, file))
-        }
         pumpQueue(deviceId)
         return null
     }
+
+    fun askedWaiting(deviceId: String): Int = queues[deviceId]?.let { q -> synchronized(q) { q.count { it.asked != null } } } ?: 0
+
+    fun send(deviceId: String, packet: JsonObj): Boolean = sendPacket(deviceId, packet)
 
     private fun pumpQueue(deviceId: String) {
         if (!sendingDevice.add(deviceId)) return
@@ -211,11 +243,13 @@ class FilesPlugin(
         val name = file.name
         val knownSize = file.size
         var tempCache: File? = null
-        val tr = ActiveTransfer(no, job.deviceId, name, incoming = false, source = file.descriptor)
+        val tr = ActiveTransfer(no, job.deviceId, name, incoming = false, share = job.asked, source = file.descriptor)
         active[no] = tr
         acquireLocks()
 
         try {
+            // CA-1, CA-2: pudo apagarse o dejar de compartirse antes de quedar a la vista de `recheckPermissions` y `unshared`.
+            if (job.asked != null && (job.deviceId !in browsing || !Shares.has(context, job.asked))) throw TransferException("denied")
             val size: Long
             val inputStream = if (knownSize != null && knownSize >= 0L) {
                 size = knownSize
@@ -234,7 +268,7 @@ class FilesPlugin(
                 inputStream.close()
                 val pkt = JsonObj()
                     .put("type", "kdeconnect.share.request")
-                    .put("body", JsonObj().put("filename", name))
+                    .put("body", sendBody(file))
                 if (!sendPacket(job.deviceId, pkt)) throw TransferException("denied")
                 emit(no, job.deviceId, name, false, 0, 0, "done", null)
                 notifyDone(no, name)
@@ -243,7 +277,7 @@ class FilesPlugin(
 
             val server = FilesCore.bindDataPort()
             tr.serverSocket = server
-            val body = JsonObj().put("filename", name)
+            val body = sendBody(file)
             if (channel.plus) body.put("aesySum", true)
             file.lastModified?.let { body.put("lastModified", it) }
             val pkt = JsonObj()
@@ -290,6 +324,10 @@ class FilesPlugin(
         }
     }
 
+    private fun sendBody(file: OpenedShare): JsonObj = JsonObj().put("filename", file.name).apply {
+        file.into?.let { into -> put("aesyInto", JsonArray(into.map { JsonStr(it) }.toMutableList<JsonValue>())) }
+    }
+
     fun cancel(transferNo: Long?, deviceId: String?): Boolean {
         var found = false
         for (tr in active.values) {
@@ -310,20 +348,42 @@ class FilesPlugin(
         return found
     }
 
-    fun recheckPermissions(allowedFileDevices: Set<String>) {
-        allowed = allowedFileDevices
+    fun recheckPermissions(files: Set<String>, browse: Set<String>) {
+        synchronized(permits) {
+            allowed = files
+            browsing = browse
+            cut { id, share -> FilesCore.mustCut(id, share != null, files, browse) }
+        }
+    }
+
+    /** Dejó de compartirse: corta lo que salía de ella o iba a ella. */
+    fun unshared(name: String) = synchronized(permits) { cut { _, share -> share == name } }
+
+    private fun cut(drop: (deviceId: String, share: String?) -> Boolean) {
         for (tr in active.values) {
-            if (tr.deviceId !in allowedFileDevices) {
+            if (drop(tr.deviceId, tr.share)) {
                 tr.cancelled.set(true)
                 closeTransferSockets(tr)
             }
         }
-        for ((id, q) in queues.entries) {
-            if (id !in allowedFileDevices && queues.remove(id, q)) synchronized(q) { closeQueued(q) }
+        for (q in queues.values) synchronized(q) {
+            val jobs = q.iterator()
+            while (jobs.hasNext()) {
+                val job = jobs.next()
+                if (!drop(job.deviceId, job.asked)) continue
+                try { job.file.descriptor.close() } catch (_: IOException) {}
+                jobs.remove()
+            }
         }
     }
 
     override fun stop() {
+        // Lo que el hilo de las carpetas esté abriendo ya no entra.
+        synchronized(permits) {
+            allowed = emptySet()
+            browsing = emptySet()
+        }
+        empties.shutdownNow()
         for (tr in active.values) {
             tr.cancelled.set(true)
             closeTransferSockets(tr)
@@ -334,11 +394,12 @@ class FilesPlugin(
         if (instance === this) instance = null
     }
 
-    private fun saveEmptyFile(deviceId: String, name: String, folder: String) {
+    private fun saveEmptyFile(deviceId: String, name: String, folder: String, into: List<String>?) {
         val no = nextNo.getAndIncrement()
         var target: SavedTarget? = null
         try {
-            target = createTarget(name, folder)
+            if (into != null && deviceId !in browsing) throw TransferException("denied")
+            target = createTarget(name, folder, into)
             target.openOutput().close()
             target.commit()
             emit(no, deviceId, name, true, 0, 0, "done", null)
@@ -370,9 +431,17 @@ class FilesPlugin(
         val elsewhere: Boolean get() = false
     }
 
-    private fun createChosen(name: String, folder: String): SavedTarget? {
+    private fun createChosen(name: String, folder: String): SavedTarget? = createIn(name, folder) { Landing.root(context) }
+
+    /** CA-5: nada oculto, ni el nombre ni las carpetas que vengan con él. */
+    private fun createShared(name: String, folder: String, into: List<String>): SavedTarget? {
+        val hidden = !FilesCore.isOpenName(name) || folder.split('/').any { it.startsWith('.') }
+        return if (hidden) null else createIn(name, folder) { Shares.find(context, into)?.takeIf { it.dir }?.uri }
+    }
+
+    private fun createIn(name: String, folder: String, root: () -> Uri?): SavedTarget? {
         val part = try {
-            Landing.root(context)?.let { Landing.enter(context, it, folder) }?.let { Landing.reserve(context, it) }
+            root()?.let { Landing.enter(context, it, folder) }?.let { Landing.reserve(context, it) }
         } catch (_: Exception) {
             null
         } ?: return null
@@ -385,7 +454,10 @@ class FilesPlugin(
         }
     }
 
-    private fun createTarget(name: String, folder: String): SavedTarget {
+    private fun createTarget(name: String, folder: String, into: List<String>?): SavedTarget =
+        FilesCore.land(into, { createShared(name, folder, it) }, { createUsual(name, folder) })
+
+    private fun createUsual(name: String, folder: String): SavedTarget {
         createChosen(name, folder)?.let { return it }
         val lost = Landing.label(context).isNotEmpty()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -506,6 +578,7 @@ class FilesPlugin(
         const val CHANNEL_FILES = "aesy_files"
         private const val NOTIF_BASE = 1000
         private const val MAX_RECEIVES_PER_DEVICE = 8
+        private const val MAX_EMPTIES = 1024
         private const val NOTIFICATION_INTERVAL_MS = 500L
         private const val WAKE_TIMEOUT_MS = 30 * 60 * 1000L
         @Volatile var instance: FilesPlugin? = null

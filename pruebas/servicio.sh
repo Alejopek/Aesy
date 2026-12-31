@@ -76,6 +76,36 @@ for mala in "$sola" "$sola/" / /home "$sola/Fotos/vuelta" "$sola/.oculta" "$sola
     prueba "elegir «$mala» no abre nada" elegida "$mala" "$a_descargas && ! touch '$sola/no' && ! touch '$sola/.oculta/no'"
 done
 rm "$dir/cfg/aesy/carpeta"
+# CA-5: en las compartidas se escribe, y solo en las que `core` dejaría mostrar.
+compartidas() { # ORDEN CARPETA…
+    printf '%s\n' "${@:2}" >"$dir/cfg/aesy/compartidas"
+    en_sola "$1"
+}
+en_sola() { # ORDEN
+    echo "$1" >"$dir/orden"
+    unidad aesy-prueba-adentro "/bin/sh $dir/orden"
+    sed -i "/ExecPaths=/d; s|^Environment=|&HOME=$sola |" "$unidades/aesy-prueba-adentro.service"
+    una_vez
+}
+mkdir -p "$sola/Fotos/.git" "$sola/Fotos/día 1"; ln -s "$sola/.oculta" "$sola/disimulada"; ln -s "$sola/Fotos" "$sola/atajo"
+prueba "escribe en las compartidas y en nada más" compartidas "touch '$sola/Fotos/día 1/si' '$sola/Mis cosas ñ/si' && ! touch '$sola/no' && ! touch '$sola/.oculta/no'" "$sola/Fotos" "$sola/Mis cosas ñ"
+prueba "un enlace elegido abre la carpeta a la que lleva" compartidas "touch '$sola/Fotos/si'" "$sola/atajo"
+prueba "no abre ninguna de las que no se pueden compartir" compartidas "[ ! -L '$dir/cfg/aesy/compartida-1' ] && ! touch '$sola/no' && ! touch '$sola/.oculta/no' && ! touch '$sola/Fotos/.git/no'" \
+    "$sola" "$sola/" / /home /etc /tmp "$sola/Fotos/vuelta" "$sola/.oculta" "$sola/disimulada" "$sola/Fotos/.git" "$sola/no está" "" "Fotos"
+prueba "la que se deja de compartir se cierra" compartidas "! touch '$sola/Fotos/no'" "$sola/Mis cosas ñ"
+printf %s "$sola/Fotos" >"$dir/cfg/aesy/compartidas"
+prueba "una lista a mano, sin el último salto de renglón, vale igual" en_sola "touch '$sola/Fotos/si'"
+chmod 000 "$dir/cfg/aesy/compartidas"
+prueba "una lista ilegible no abre nada ni impide arrancar" en_sola "! touch '$sola/Fotos/no'"
+rm -f "$dir/cfg/aesy/compartidas"
+# El daemon de verdad, con el encierro puesto, las abre por `/proc/self/fd`.
+echo "$sola/Fotos" >"$dir/cfg/aesy/compartidas"
+systemctl --user stop aesy-prueba
+unidad aesy-prueba "$dir/aesyd"
+sed -i "s|^Environment=|&HOME=$sola |" "$unidades/aesy-prueba.service"; systemctl --user daemon-reload; systemctl --user start aesy-prueba
+las_ve() { for _ in $(seq 50); do responde && break; sleep 0.02; done; XDG_RUNTIME_DIR=$dir/run timeout 0.5 "$raiz/build/aesy" watch >"$dir/avisos" || true; grep -q '"name":"Fotos".*"ok":true' "$dir/avisos"; }
+prueba "encerrado también puede mostrar las compartidas" las_ve
+rm "$dir/cfg/aesy/compartidas"
 
 if compgen -G "$HOME/.ssh/*" >/dev/null; then prueba "no ve las claves SSH" adentro "! ls '$HOME'/.ssh/*"; fi
 exit $fallas

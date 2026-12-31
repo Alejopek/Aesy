@@ -585,3 +585,214 @@ test "la carpeta para lo que llega es una sola, y cerrar el diálogo no la cambi
     o.choose(.Folder, "")
     assert o.heard(closed(0, 1)) is .None && o.heard(closed(0, 2)) == .Some(.Folder("/home/a/Mis fotos"))
 }
+
+priv fn sharer(id: str, online: bool = true, files: bool = true, folders: bool = true) -> str {
+    "{\"id\":\"$id\",\"name\":\"x\",\"kind\":\"phone\",\"paired\":true,\"online\":$online,\"impostor\":false,\"folders\":$folders,\"allowed\":[${if files { "\"files\"" } else { "" }}]}"
+}
+
+priv fn connected(mut s: State, list: str) {
+    let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[$list]}", 0)
+    s.let_go()
+}
+
+priv fn answered(mut s: State, id: str, body: str) {
+    let news = hear(mut s, "{\"event\":\"packet\",\"id\":\"$id\",\"packet\":{\"type\":\"aesy.folder\",\"body\":$body}}", s.now)
+    if news is .Some(n) { s.take(n) }
+}
+
+priv fn asks(id: str, message: aesy.core.Message) -> Vec<u8> { send(id, message).line }
+
+priv fn looking(s: State) -> Vec<str> { if s.folders is .Some(b) { b.path.clone() } else { ["cerrada"] } }
+
+test "CA-1: la tarjeta de carpetas está solo con un equipo conectado que sabe y con Archivos" {
+    for (list, seen) in [(sharer(A), true), (sharer(A, false), false), (sharer(A, true, false), false), (sharer(A, true, true, false), false)] {
+        let s = fresh()
+        connected(mut s, list)
+        assert s.device() is .Some(d) && s.shows(d).contains(.Folders) == seen
+        press(mut s, .Folders)
+        assert (s.folders is .Some(_)) == seen && s.orders.len() == (if seen { 1u64 } else { 0 })
+    }
+    // Un orden guardado de antes la recibe, detrás de los avisos.
+    assert stored(restored(["mirror", "clips", "media+transfers|notices", "permits"])) == stored(usual())
+}
+
+test "CA-3: abrir pide la lista, se entra, se salta por el camino y lo que llega tarde no cambia nada" {
+    let s = fresh()
+    connected(mut s, sharer(A))
+    press(mut s, .Folders)
+    assert s.orders[0].line == asks(A, .FolderAsk([])) && looking(s).is_empty()
+    answered(mut s, A, "{\"path\":[],\"entries\":[{\"name\":\"Fotos\"}]}")
+    assert s.folders is .Some(b) && b.folder is .Some(f) && f.entries[0].name == "Fotos"
+    press(mut s, .FolderGo(["Fotos"]))
+    press(mut s, .FolderGo(["Fotos", "Viaje"]))
+    assert s.orders[2].line == asks(A, .FolderAsk(["Fotos", "Viaje"]))
+    answered(mut s, A, "{\"path\":[\"Fotos\"],\"entries\":[{\"name\":\"vieja\"}]}")
+    answered(mut s, B, "{\"path\":[\"Fotos\",\"Viaje\"],\"entries\":[{\"name\":\"ajena\"}]}")
+    assert s.folders is .Some(b) && b.folder is .None && s.toast.is_empty()
+    press(mut s, .FolderGo(["Fotos"]))
+    assert looking(s) == ["Fotos"]
+    press(mut s, .FolderGo([]))
+    assert looking(s).is_empty() && s.orders.len() == 5 && s.orders[4].line == asks(A, .FolderAsk([]))
+    press(mut s, .Folders)
+    assert s.folders is .None && s.orders.len() == 5
+}
+
+test "CA-4: tocar un archivo lo pide, y si no se puede mandar se dice" {
+    let s = fresh()
+    connected(mut s, sharer(A))
+    press(mut s, .Folders)
+    press(mut s, .FolderGo(["F"]))
+    press(mut s, .Send { id: A, message: .FileAsk(["F", "a.txt"]) })
+    assert s.orders[2].line == asks(A, .FileAsk(["F", "a.txt"])) && s.toast == "Downloading a.txt"
+    answered(mut s, A, "{\"path\":[\"F\",\"a.txt\"],\"why\":\"gone\"}")
+    assert s.toast.starts_with("Could not download it.") && looking(s) == ["F"]
+}
+
+test "CA-5: «Mandar acá» va a la carpeta de cuando se tocó" {
+    let s = fresh()
+    connected(mut s, sharer(A))
+    press(mut s, .Folders)
+    press(mut s, .FolderGo(["Fotos", "Viaje"]))
+    let o = Outside { bus: aesy.dbus.Bus.new(0) }
+    o.choose(.Files { id: A, folder: false, into: looking(s) }, "")
+    press(mut s, .FolderGo([]))
+    assert o.heard(closed(0, 1)) is .Some(.Files { id, paths, into }) && id == A && into == ["Fotos", "Viaje"]
+    assert std.text.from_utf8_lossy(file_order(A, ["/a/x"], ["Fotos", "Viaje"]).line).trim() == "{\"do\":\"file\",\"id\":\"$A\",\"paths\":[\"/a/x\"],\"into\":[\"Fotos\",\"Viaje\"]}"
+    assert !std.text.from_utf8_lossy(file_order(A, ["/a/x"], []).line).contains("into")
+}
+
+test "a los 6 segundos sin respuesta se da por que no contesta, contados desde que se mira la hora" {
+    let s = fresh()
+    connected(mut s, sharer(A))
+    press(mut s, .Folders)
+    s.now = 40_000_000_000
+    assert !s.unanswered()
+    s.stamp_folder()
+    s.now += 5_999_999_999
+    s.stamp_folder()
+    assert !s.unanswered()
+    s.now += 1
+    assert s.unanswered()
+    answered(mut s, A, "{\"path\":[],\"entries\":[]}")
+    assert !s.unanswered()
+}
+
+test "CA-1: desconectarse, sacar Archivos, desemparejar o mirar otro olvida lo visto" {
+    for list in ["${sharer(A, false)}", "${sharer(A, true, false)}", "${sharer(B)}"] {
+        let s = fresh()
+        connected(mut s, "${sharer(A)},${sharer(B)}")
+        press(mut s, .Pick(A))
+        press(mut s, .Folders)
+        connected(mut s, list)
+        assert s.folders is .None
+    }
+    let s = fresh()
+    connected(mut s, "${sharer(A)},${sharer(B)}")
+    press(mut s, .Folders)
+    press(mut s, .Pick(B))
+    assert s.folders is .None
+}
+
+priv fn shared(mut s: State, n: u64) {
+    let list = ""
+    for i in 0..n { list.push("${if i > 0 { "," } else { "" }}{\"name\":\"c$i\",\"path\":\"/a/c$i\",\"ok\":${i != 1}}") }
+    let v = std.json.Value.parse("{\"event\":\"shares\",\"shares\":[$list]}") catch { _ => return }
+    s.note(v)
+    let _ = s.model.apply(v, 0)
+}
+
+test "CA-2: agregar y quitar compartidas cambia lo que dice el archivo, no lo que muestra la ventana" {
+    let s = fresh()
+    // Otra ventana agregó `/a/otra` y esta todavía no se enteró.
+    shared(mut s, 1)
+    let two = Option.Some("/a/c0\n/a/otra")
+    assert s.reshare(two, .Some("/a/n"), "") == .Some("/a/c0\n/a/otra\n/a/n\n")
+    assert s.reshare(two, .None, "/a/c0") == .Some("/a/otra\n")
+    assert s.reshare(.Some(""), .Some("/a/n"), "") == .Some("/a/n\n")
+    let full = ""
+    for i in 0..8 { full.push("/a/c$i\n") }
+    // Repetida, con un nombre que no entra en un renglón, llena, o ilegible: escribir perdería lo que hay.
+    let bad: Vec<(Option<str>, str)> = [(two.clone(), "/a/c0"), (two.clone(), "/a/x\ny"), (.Some(full), "/a/n"), (.None, "/a/n")]
+    for (now, path) in bad { s.toast = ""; assert s.reshare(now, .Some(path.clone()), "") is .None && !s.toast.is_empty() }
+    // Con algo pasando se puede quitar, y agregar espera: las dos cosas lo cortan.
+    let _ = hear(mut s, progress(1, 10, "active"), 0)
+    assert s.reshare(two, .Some("/a/n"), "") is .None && s.reshare(two, .None, "/a/c0") == .Some("/a/otra\n")
+}
+
+test "si la conexión cambió sin cortarse, la carpeta se pide de nuevo" {
+    let s = fresh()
+    connected(mut s, sharer(A))
+    press(mut s, .Folders)
+    press(mut s, .FolderGo(["F"]))
+    answered(mut s, A, "{\"path\":[\"F\"],\"entries\":[]}")
+    let sent = s.orders.len()
+    let link = s.folders_link()
+    s.look_again(link)
+    s.look_again(.None)
+    assert s.orders.len() == sent && link is .Some(_)
+    let i = s.model.at(A) ?? return
+    s.model.devices[i].link += 1
+    s.look_again(link)
+    assert s.orders.len() == sent + 1 && s.orders[sent].line == asks(A, .FolderAsk(["F"])) && s.folders is .Some(b) && b.folder is .None
+}
+
+priv fn drawn(s: State, w: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(65536u64, w, 3000.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_outline_with(s, mut ui.FakeShell {}, ui.OutlineText {}, { s, v => draw(.Main, s, mut v) })
+    scene
+}
+
+priv fn inside(scene: ui.Scene<Msg>, id: ui.Id, w: f32) -> bool { scene.rect_of(id) is .Some(r) && r.x >= 0.0 && r.x + r.w <= w + 0.5 }
+
+test "LI-1: con 1000 nombres se dibujan de a 100" {
+    let s = fresh()
+    s.fds.daemon = 3
+    connected(mut s, sharer(A))
+    press(mut s, .Folders)
+    press(mut s, .FolderGo(["F"]))
+    let names = ""
+    for i in 0..1000 { names.push("${if i > 0 { "," } else { "" }}{\"name\":\"n$i\",\"size\":1}") }
+    answered(mut s, A, "{\"path\":[\"F\"],\"entries\":[$names],\"cut\":true}")
+    let body = card_id(board_id(A), .Folders).child("body")
+    for (page, first) in [(0u64, 0u64), (9, 900)] {
+        press(mut s, .FolderPage(page))
+        let scene = drawn(s, 900.0)
+        let list = body.child("list$page")
+        assert scene.rect_of(list.child("e$first").child("hit")) is .Some(_)
+        assert scene.rect_of(list.child("e${first + 99}").child("hit")) is .Some(_)
+        assert scene.rect_of(list.child("e${first + 100}").child("hit")) is .None
+        if first > 0 { assert scene.rect_of(list.child("e${first - 1}").child("hit")) is .None }
+        assert scene.rect_of(body.child("pages")) is .Some(_) && scene.rect_of(body.child("cut")) is .Some(_)
+    }
+}
+
+test "a 400 de ancho todo entra, con nombres y caminos largos" {
+    let s = fresh()
+    s.fds.daemon = 3
+    let long = "una-carpeta-con-un-nombre-larguisimo-que-no-entra-en-un-renglon-angosto"
+    connected(mut s, sharer(A).replace("\"name\":\"x\"", "\"name\":\"Samsung Galaxy S24 Ultra de casa\""))
+    press(mut s, .Folders)
+    press(mut s, .FolderGo(["F", long.clone(), long.clone()]))
+    answered(mut s, A, "{\"path\":[\"F\",\"$long\",\"$long\"],\"entries\":[{\"name\":\"$long\",\"size\":5}]}")
+    let card = card_id(board_id(A), .Folders)
+    let scene = drawn(s, 400.0)
+    let body = card.child("body")
+    for id in [card, body.child("here").child("send"), body.child("list0").child("e0").child("hit"), card.child("head").child("tools"), card.child("head").child("tools").child("close").child("hit")] { assert inside(scene, id, 400.0) }
+    let path = body.child("path")
+    let crumbs: u64 = 0
+    for line in 0..4 {
+        for i in 0..4 {
+            let id = path.child("l$line").child("c$i").child("hit")
+            if scene.rect_of(id) is .Some(_) { assert inside(scene, id, 400.0); crumbs += 1 }
+        }
+    }
+    assert crumbs == 4
+    // Ajustes, con una que no sirve.
+    shared(mut s, 2)
+    s.page = .Settings
+    let settings = drawn(s, 400.0)
+    let at = ui.Id.root()
+    for step in ["root", "page", "panel", "scroll", "center", "body", "settings", "shares"] { at = at.child(step) }
+    for id in [at, at.child("s0").child("r").child("no"), at.child("s1").child("bad"), at.child("go").child("add")] { assert inside(settings, id, 400.0) }
+}

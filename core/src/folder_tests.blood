@@ -1,0 +1,58 @@
+namespace aesy.core
+
+fn folder_ask(json: str) -> Option<Message> { read("{\"type\":\"aesy.folder.request\",\"body\":$json}") }
+
+test "CA-3: una ruta con una parte rara no se arregla, se rechaza" {
+    assert folder_ask("{\"list\":[]}") == .Some(.FolderAsk([]))
+    assert folder_ask("{\"list\":[\"Fotos\",\"día 1\"]}") == .Some(.FolderAsk(["Fotos", "día 1"]))
+    for bad in ["..", ".", "", "a/b", "/etc", "a\\\\b", ".ssh", "a\\u0000b", "a\\nb", "a\\u202eb", std.text.repeat("x", 201)] {
+        assert folder_ask("{\"list\":[\"Fotos\",\"$bad\"]}") is .None && folder_ask("{\"take\":[\"Fotos\",\"$bad\"]}") is .None
+        assert body("share.request", "{\"filename\":\"a\",\"aesyInto\":[\"$bad\"]}") is .None
+    }
+    // CA-5: lo que en Descargas vale, en una compartida no.
+    for hidden in ["\"filename\":\".bashrc\"", "\"filename\":\"a\",\"aesyFolder\":\"x/.git\"", "\"filename\":\"a\",\"aesyFolder\":\".git\""] {
+        assert body("share.request", "{$hidden}") is .Some(_) && body("share.request", "{$hidden,\"aesyInto\":[\"F\"]}") is .None
+    }
+    // Un archivo suelto en la lista de compartidas no existe.
+    assert folder_ask("{\"take\":[\"Fotos\"]}") is .None && folder_ask("{\"take\":[]}") is .None
+    for bad in ["{}", "{\"list\":true}", "{\"list\":\"Fotos\"}", "{\"list\":[1]}", "{\"list\":[[\"a\"]]}", "{\"take\":{}}"] { assert folder_ask(bad) is .None }
+    let deep = std.text.repeat("\"a\",", 17)
+    assert folder_ask("{\"list\":[$deep\"a\"]}") is .None
+}
+
+test "CA-3: de una lista ajena no entra un nombre que después no se podría pedir" {
+    let got = read("{\"type\":\"aesy.folder\",\"body\":{\"path\":[\"F\"],\"entries\":[{\"name\":\"..\"},{\"name\":\"a/b\"},{\"name\":\".x\"},{\"size\":1},{\"name\":\"ok\",\"size\":-4},{\"name\":\"foto.jpg\",\"size\":7,\"modified\":9}]}}")
+    assert got == .Some(.Folder(Folder { path: ["F"], entries: [Entry { name: "ok" }, Entry { name: "foto.jpg", size: .Some(7), modified: 9 }] }))
+    let many = std.text.repeat("{\"name\":\"a\"},", MAX_ENTRIES)
+    assert read("{\"type\":\"aesy.folder\",\"body\":{\"path\":[],\"entries\":[$many{\"name\":\"a\"}]}}") is .None
+}
+
+test "LI-1: la lista más grande entra en un paquete" {
+    let f = Folder { path: ["F"], entries: [Entry { name: "${std.text.repeat("\"", 190)}$i", size: .Some(1 << 52), modified: 1 << 45 } for i in 0..MAX_ENTRIES + 5] }
+    f.arrange()
+    assert f.cut && f.entries.len() == MAX_ENTRIES && Message.Folder(f).encode(1).len() < MAX_PACKET
+}
+
+test "carpetas por nombre, archivos por fecha" {
+    let f = Folder { path: [], entries: [Entry { name: "viejo", size: .Some(1), modified: 1 }, Entry { name: "b" }, Entry { name: "nuevo", size: .Some(1), modified: 2 }, Entry { name: "a", modified: 9 }, Entry { name: "igual", size: .Some(0), modified: 1 }] }
+    f.arrange()
+    assert [e.name.clone() for e in f.entries] == ["a", "b", "nuevo", "igual", "viejo"] && !f.cut
+}
+
+test "CA-2: qué carpeta se puede compartir" {
+    for ok in ["/home/ale/Fotos", "/home/ale/Documentos/viaje 1", "/mnt/datos", "/run/media/ale/USB/música"] { assert may_share("/home/ale", ok) }
+    for bad in ["", "/", "/home", "/home/ale", "/home/ale/", "/home/ale/.ssh", "/home/ale/Fotos/.git", "/home/ale/.config/aesy", "/home/alejandra/Fotos", "/home/ale/../otra",
+        "/home/ale//Fotos", "/etc", "/mnt", "/mnt/", "/media", "/mntx/a", "/proc/self", "Fotos"] { assert !may_share("/home/ale", bad) }
+    assert may_share("/mnt/d/ale", "/mnt/d/ale/Fotos") && may_share("/mnt/d/ale", "/mnt/d/alejandra")
+    for bad in ["/mnt/d", "/mnt/d/ale", "/mnt/d/ale/.ssh"] { assert !may_share("/mnt/d/ale", bad) }
+    // Sin una carpeta personal creíble no se abre todo el disco.
+    assert !may_share("", "/etc/passwd") && !may_share("/", "/etc/passwd")
+}
+
+test "CA-2: las elegidas, sin repetir y con nombres distintos" {
+    assert parse_shares("/a/x\n\n/b/x\nmal\n/a/x\n/c/y\n") == ["/a/x", "/b/x", "/c/y"]
+    let many = ""
+    for i in 0..20 { many.push("/a/$i\n") }
+    assert parse_shares(many).len() == MAX_SHARES
+    assert share_names(["/a/x", "/b/x", "/c/x (2)", "/d/y"]) == ["x", "x (2)", "x (2) (2)", "y"]
+}

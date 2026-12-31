@@ -67,7 +67,9 @@ fn fuzz_identity_bytes(mut t: std.Tape) -> Vec<u8> {
 }
 
 fn fuzz_message_line(mut t: std.Tape) -> Vec<u8> {
-    let kinds: [str; 23] = [
+    let kinds: [str; 25] = [
+        "aesy.folder",
+        "aesy.folder.request",
         "aesy.clips",
         "aesy.clips.request",
         "aesy.ring",
@@ -92,13 +94,14 @@ fn fuzz_message_line(mut t: std.Tape) -> Vec<u8> {
         "kdeconnect.mousepad.keyboardstate",
         "kdeconnect.mpris",
     ]
-    let k = kinds[t.pick(23)]
+    let k = kinds[t.pick(25)]
     let mode = t.pick(4)
     if mode == 0 {
         return t.bytes(256)
     }
     let body = if mode == 1 {
-        match t.pick(12) {
+        match t.pick(13) {
+            11 => "{\"list\":[${fuzz_json_val(mut t)}],\"path\":[${fuzz_json_val(mut t)}],\"entries\":[{\"name\":${fuzz_json_val(mut t)},\"size\":${fuzz_json_val(mut t)},\"modified\":${fuzz_json_val(mut t)}}],\"why\":${fuzz_json_val(mut t)}}",
             0 => "{\"pair\":${fuzz_json_val(mut t)},\"timestamp\":${fuzz_json_val(mut t)}}",
             1 => "{\"currentCharge\":${fuzz_json_val(mut t)},\"isCharging\":${fuzz_json_val(mut t)},\"thresholdEvent\":${fuzz_json_val(mut t)}}",
             2 => "{\"filename\":${fuzz_json_val(mut t)},\"lastModified\":${fuzz_json_val(mut t)},\"open\":${fuzz_json_val(mut t)}}",

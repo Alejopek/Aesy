@@ -7,7 +7,7 @@ fn received(dir: str, size: Option<u64>, sum: bool, parts: [str], ended: bool) -
     let t = Transfer {
         no: 1, device: "", name: "", incoming: true, path: "", size, host: "", cert: [], sum, until: 0
         file: std.sys.Fs.open("$dir/x", .Truncate)?, digest: aesy.tls.Digest.open()?, tail: std.bytes.Bytes.new()
-        listener: Vec.new_linear<std.os.Fd>(), wire: Vec.new_linear<Wire>()
+        listener: Vec.new_linear<std.os.Fd>(), wire: Vec.new_linear<Wire>(), place: Vec.new_linear<std.os.Fd>()
     }
     let whole = Result<bool, Trouble>.Ok(false)
     for i in 0..parts.len {

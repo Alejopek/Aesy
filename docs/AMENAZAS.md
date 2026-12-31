@@ -104,7 +104,7 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 
 ### Permisos
 
-- **PE-1.** Permisos por equipo y por función. Entrada remota, archivos, portapapeles, comandos y scrcpy
+- **PE-1.** Permisos por equipo y por función. Entrada remota, archivos, carpetas compartidas, portapapeles, comandos y scrcpy
   empiezan **apagados**.
 - **PE-2.** El permiso se revisa en `core/`, en un único punto, al recibir y al enviar. Una respuesta vale para
   la conversación que se estaba viendo: si el aviso pasa a ser de otra, no sale. **Límite:** si una app no usa
@@ -184,7 +184,35 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
 - **AR-4.** La conexión de datos usa TLS con el certificado fijado del mismo equipo, y va siempre a la
   dirección de la sesión: el paquete solo elige el puerto, entre 1739 y 1764.
 - **AR-5.** Dónde se guarda lo elige la persona en ese mismo equipo: ningún mensaje lo cambia, y en la PC tampoco el servicio.
-  Nunca la carpeta personal entera ni una oculta. Si la elegida no se puede usar, va a Descargas y se avisa.
+  Nunca la carpeta personal entera ni una oculta. Si la elegida no se puede usar, va a Descargas y se avisa. La única
+  excepción es una carpeta compartida: ahí el otro equipo puede dejar archivos (CA-5).
+
+### Carpetas compartidas
+
+Un equipo emparejado puede mirar las carpetas que la persona eligió en este, bajar archivos y dejar otros. Si a ese equipo lo
+roban o lo comprometen, eso es lo que ve: por eso se comparte carpeta por carpeta y no el disco.
+
+- **CA-1.** Un permiso propio por equipo, **apagado** de fábrica, y hace falta además el de archivos. Encenderlo acá no abre
+  nada del otro lado. Sin ninguna carpeta elegida no se ve nada, aunque esté encendido. Apagarlo corta lo que esté pasando.
+- **CA-2.** Qué se comparte se elige solo en el equipo que comparte, hasta 8 carpetas; ningún mensaje lo cambia. En la PC
+  tiene que estar dentro de la carpeta personal o de un disco aparte (`/mnt`, `/media`, `/run/media`), y nunca es la personal
+  entera ni algo oculto o dentro de algo oculto. Se decide con la ruta ya sin enlaces y en cada pedido. En Android es el
+  permiso que da el selector del sistema. Quitar una en la app o en la ventana corta lo que esté pasando; editar el archivo a
+  mano vale desde el pedido siguiente. Si la lista no se puede leer no se comparte nada, y la ventana no la reescribe.
+- **CA-3.** Una ruta viaja como lista de hasta 17 nombres, contando la compartida y el archivo. Un nombre vacío, `.`, `..`, con
+  separadores, control o que empiece con punto descarta el paquete: no se corrige. Lo oculto (`.env`, `.git`) no se muestra
+  ni se entrega. **Límite:** un nombre de más de 200 bytes tampoco aparece.
+- **CA-4.** La PC baja nombre por nombre desde la carpeta ya abierta y no atraviesa ningún enlace: cambiar una carpeta por un
+  enlace a mitad de camino no lleva a otro lado. Un enlace no se muestra. Solo se entregan archivos comunes. Una ruta que no
+  existe y una que no se comparte se contestan igual.
+- **CA-5.** Se puede ver, bajar y dejar; no se puede borrar, renombrar, crear carpetas vacías ni pisar. Lo que se deja cumple
+  AR-1 a AR-4, tampoco puede ser oculto y nunca nace ejecutable. **Límite:** quien puede dejar archivos en una carpeta de
+  código puede dejar uno que después alguien ejecute; se avisa al elegirla. En la PC, el encierro del servicio solo deja
+  escribir en las elegidas.
+- **CA-6.** Hasta 1000 nombres por respuesta, primero las carpetas y después los archivos del más nuevo al más viejo, elegidos
+  entre los primeros 5000 que se miran; si falta algo, se dice. Hasta 64 archivos pedidos en espera por equipo. Cada lista
+  cuenta 128 KiB del cupo de LI-1. Los nombres ajenos se muestran como texto (EN-2) y no se registran (RE-1). **Límite:** una
+  carpeta de red que no contesta frena al servicio, que tiene un solo hilo.
 
 ### Equipo local
 

@@ -14,6 +14,7 @@ pub fn put_devices(mut w: std.json.Writer, views: [View]) {
                 o.field_u64("link", v.link)
                 o.field_bool("impostor", v.impostor)
                 o.field("allowed", [f.name() for f in v.allowed])
+                if v.folders { o.field_bool("folders", true) }
                 if v.asking is .Some(ask) {
                     o.field_object("asking") { mut q =>
                         q.field_str("code", ask.code)

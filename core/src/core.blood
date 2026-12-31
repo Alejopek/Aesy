@@ -73,6 +73,8 @@ pub struct View {
     pub impostor: bool
     pub allowed: Vec<Feature>
     pub asking: Option<Ask>
+    /// Está conectado y sabe mostrar carpetas. Si allá se lo permiten, se sabe al pedirlas.
+    pub folders: bool = false
 }
 
 priv const HANDSHAKE_MS: u64 = 5000
@@ -448,8 +450,7 @@ priv fn Core.handle(mut c: Core, now: Now, i: u64, line: [u8], mut out: Vec<Acti
     if !c.me.accepts.contains(kind) { return }
     let .Some(message) = parse_message(kind, root) else { return }
     // PE-2: el único lugar donde algo recibido pasa el permiso.
-    let feature = message.feature()
-    if !c.devices[d].allows(feature) {
+    if c.devices[d].lacks(message, true) is .Some(feature) {
         if c.links[i].blocked.contains(feature) { return }
         c.links[i].blocked.push(feature)
         out.push(.Blocked { id: c.devices[d].id.clone(), feature })
@@ -634,7 +635,7 @@ pub fn Core.allow(mut c: Core, id: str, feature: Feature, on: bool, mut out: Vec
 pub fn Core.send(mut c: Core, now: Now, id: str, message: Message, mut out: Vec<Action>) -> Result<(), Refusal> {
     let .Some(i) = c.open_at(id) else { return .Err(if c.device_at(id) is .Some(_) { .Offline } else { .NotPaired }) }
     let .Some(d) = c.paired_at(c.links[i]) else { return .Err(.NotPaired) }
-    if !c.devices[d].allows(message.feature()) { return .Err(.Denied) }
+    if c.devices[d].lacks(message, false) is .Some(_) { return .Err(.Denied) }
     if !c.links[i].peer.accepts.contains(message.kind()) { return .Err(.Unsupported) }
     let bytes = std.bytes.Bytes.into_vec(message.encode(now.wall))
     if bytes.len() > MAX_PACKET { return .Err(.TooBig) }
@@ -694,7 +695,7 @@ pub fn Core.views(c: Core, now: Now) -> Vec<View> {
     let out: Vec<View> = []
     for d in c.devices {
         let link = if c.open_at(d.id) is .Some(i) && c.paired_at(c.links[i]) is .Some(_) { c.links[i].no } else { 0 }
-        out.push(View { id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), paired: true, online: link > 0, link, impostor: c.impostors.contains(d.id), allowed: d.features(), asking: .None })
+        out.push(View { id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), paired: true, online: link > 0, link, impostor: c.impostors.contains(d.id), allowed: d.features(), asking: .None, folders: c.accepts(d.id, FOLDERS) })
     }
     for l in c.links {
         if l.stage != .Open || c.paired_at(l) is .Some(_) { continue }

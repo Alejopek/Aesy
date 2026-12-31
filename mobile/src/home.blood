@@ -168,6 +168,7 @@ priv fn draw_device(s: State, d: aesy.model.Device, k: Look, w: f32, mut v: nati
         draw_address(s, k, mut v)
     }
     if linked && d.allows("clipboard") { draw_door(mut v, "clips", .Copy, s.t("Copiado en ${d.name}", "Copied on ${d.name}"), k, .Clips) }
+    if linked && d.folders && d.allows("files") { draw_door(mut v, "folders", .Folder, s.t("Carpetas de ${d.name}", "Folders on ${d.name}"), k, .Folders) }
     draw_door(mut v, "permits", .Shield, s.t("Permisos de ${d.name}", "Permissions for ${d.name}"), k, .Permits)
 }
 

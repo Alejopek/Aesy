@@ -169,6 +169,7 @@ class AesyService : Service() {
         plugins.add(FindMyPhonePlugin(this))
         plugins.add(TextLinkPlugin(this))
         plugins.add(filesPlugin)
+        plugins.add(FoldersPlugin(this, filesPlugin))
         plugins.add(notificationsPlugin)
         plugins.add(mediaPlugin)
         plugins.add(picturePlugin)
@@ -385,6 +386,12 @@ class AesyService : Service() {
             Landing.choose(this, null)
             return JsonObj().put("ok", true).toJson()
         }
+        if (parsed.str("do") == "unshare") {
+            val name = parsed.str("name") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+            if (!Shares.remove(this, name)) return JsonObj().put("ok", false).put("why", "unknown").toJson()
+            filesPlugin.unshared(name)
+            return JsonObj().put("ok", true).toJson()
+        }
         // Solo cuando la persona toca el botón. Se entera GitHub, que ve la dirección de internet del teléfono y nada más.
         if (parsed.str("do") == "release") {
             // De a una: si ya se está preguntando, esa respuesta vale para los dos toques.
@@ -396,7 +403,7 @@ class AesyService : Service() {
         }
         if (parsed.str("do") == "open") {
             val what = parsed.str("what") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
-            if (what !in setOf("notifications", "post", "battery", "autostart", "app", "release", "folder")) {
+            if (what !in setOf("notifications", "post", "battery", "autostart", "app", "release", "folder", "share_folder")) {
                 return JsonObj().put("ok", false).put("why", "bad").toJson()
             }
             startActivity(Intent(this, AccessActivity::class.java)
@@ -406,7 +413,12 @@ class AesyService : Service() {
         if (parsed.str("do") == "pick") {
             val id = parsed.str("id") ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
             if (onlinePairedDevices().none { it.first == id }) return JsonObj().put("ok", false).put("why", "offline").toJson()
-            startActivity(Intent(this, PickActivity::class.java).putExtra("id", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val pick = Intent(this, PickActivity::class.java).putExtra("id", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            parsed["into"]?.let { value ->
+                val into = FilesCore.parts(value)?.takeIf { it.isNotEmpty() } ?: return JsonObj().put("ok", false).put("why", "bad").toJson()
+                pick.putStringArrayListExtra("into", ArrayList(into))
+            }
+            startActivity(pick)
             return JsonObj().put("ok", true).toJson()
         }
         if (parsed.str("do") == "clip") {
@@ -496,6 +508,8 @@ class AesyService : Service() {
             .put("icon", AppIcon.current(this))
             .put("folder", Landing.label(this))
             .put("folder_ok", Landing.root(this) != null)
+        val shares = Shares.list(this).map { JsonObj().put("name", it.first).put("ok", it.second) as JsonValue }
+        out.put("shares", JsonArray(shares.toMutableList()))
         out.put("accent", accent?.let { JsonNum(it.toString()) } ?: JsonNull)
         return out.toJson()
     }
@@ -690,6 +704,7 @@ class AesyService : Service() {
         val onlinePaired = LinkedHashMap<String, Long>()
         val newNames = LinkedHashMap<String, String>()
         val allowedFileDevices = LinkedHashSet<String>()
+        val browseDevices = LinkedHashSet<String>()
         val mediaDevices = LinkedHashSet<String>()
         var hasDisconnectedPairedDevice = false
         for (item in list) {
@@ -699,6 +714,7 @@ class AesyService : Service() {
                 val id = d.str("id")
                 val allowed = d.arr("allowed")?.items?.mapNotNull { (it as? JsonStr)?.value }.orEmpty()
                 if (id != null && "files" in allowed) allowedFileDevices.add(id)
+                if (id != null && "browse" in allowed) browseDevices.add(id)
                 if (id != null && "media" in allowed && d.bool("online") == true) mediaDevices.add(id)
             }
             if (d.bool("online") == true && d.bool("paired") == true) {
@@ -714,7 +730,7 @@ class AesyService : Service() {
             if (hasDisconnectedPairedDevice && multicastLock?.isHeld != true) multicastLock?.acquire()
             if (!hasDisconnectedPairedDevice && multicastLock?.isHeld == true) multicastLock?.release()
         }
-        filesPlugin.recheckPermissions(allowedFileDevices)
+        filesPlugin.recheckPermissions(allowedFileDevices, browseDevices)
         // Antes que la música: ella pide carátulas por la conexión nueva.
         picturePlugin.devicesChanged(onlinePaired)
         remoteMediaPlugin.devicesChanged(mediaDevices)

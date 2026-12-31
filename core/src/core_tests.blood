@@ -18,14 +18,14 @@ fn all_kinds() -> Vec<str> {
 
 fn fresh() -> Core {
     let accepts = all_kinds()
-    accepts.push("aesy.beat")
+    for more in ["aesy.beat", "aesy.folder", FOLDERS] { accepts.push(more.clone()) }
     Core.new(Me { id: PC, name: "PC", kind: "desktop", spki: [7], port: 1716, accepts, sends: [] }, [])
 }
 
 fn identity(id: str, name: str) -> Vec<u8> { identity_with(id, name, "") }
 
 fn identity_with(id: str, name: str, more: str) -> Vec<u8> {
-    std.bytes.of_str("{\"id\":1,\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$id\",\"deviceName\":\"$name\",\"deviceType\":\"phone\",\"protocolVersion\":8,\"tcpPort\":1716,\"targetDeviceId\":\"$PC\",\"targetProtocolVersion\":8,\"incomingCapabilities\":[\"kdeconnect.ping\",\"aesy.beat\",\"kdeconnect.share.request\"]$more}}\n")
+    std.bytes.of_str("{\"id\":1,\"type\":\"kdeconnect.identity\",\"body\":{\"deviceId\":\"$id\",\"deviceName\":\"$name\",\"deviceType\":\"phone\",\"protocolVersion\":8,\"tcpPort\":1716,\"targetDeviceId\":\"$PC\",\"targetProtocolVersion\":8,\"incomingCapabilities\":[\"kdeconnect.ping\",\"aesy.beat\",\"kdeconnect.share.request\",\"aesy.folder\",\"aesy.folder.request\"]$more}}\n")
 }
 
 fn say(kind: str, body: str) -> Vec<u8> { std.bytes.of_str("{\"id\":1,\"type\":\"$kind\",\"body\":$body}\n") }
@@ -431,6 +431,31 @@ test "PE-1 PE-2: lo apagado no entra ni sale" {
     assert c.send(at(10), PHONE, .Battery(Battery { percent: .Some(1), charging: false }), mut out) == .Err(.Unsupported)
 }
 
+test "CA-1: mandar archivos no deja mirar carpetas, y mirar exige las dos" {
+    let (c, link) = known()
+    let out: Vec<Action> = []
+    let packets = [
+        say("aesy.folder.request", "{\"list\":[]}"), say("aesy.folder.request", "{\"take\":[\"F\",\"a\"]}")
+        say("kdeconnect.share.request", "{\"filename\":\"a\",\"aesyInto\":[\"F\"]}")
+    ]
+    let show = Message.Folder(Folder { path: [] })
+    assert !c.devices[0].allows(.Browse)
+    let _ = c.allow(PHONE, .Files, true, mut out)
+    out.clear()
+    for packet in packets { c.received(at(10), link, packet, mut out) }
+    assert out == [.Blocked { id: PHONE, feature: .Browse }] && c.send(at(10), PHONE, show, mut out) == .Err(.Denied)
+    // Pedirle a la otra no abre las de acá.
+    assert c.send(at(10), PHONE, .FolderAsk([]), mut out) == .Ok(())
+    c.received(at(10), link, say("aesy.folder", "{\"path\":[]}"), mut out)
+    assert delivered(out) == 1
+    let _ = c.allow(PHONE, .Browse, true, mut out)
+    for packet in packets { c.received(at(10), link, packet, mut out) }
+    assert delivered(out) == 4 && c.send(at(10), PHONE, show, mut out) == .Ok(())
+    let _ = c.allow(PHONE, .Files, false, mut out)
+    for packet in packets { c.received(at(10), link, packet, mut out) }
+    assert delivered(out) == 4 && c.send(at(10), PHONE, .FolderAsk([]), mut out) == .Err(.Denied)
+}
+
 test "PE-2: un tipo que este equipo no anunció no entra aunque sea válido" {
     let (c, link) = known()
     let out: Vec<Action> = []
@@ -670,7 +695,7 @@ test "LI-1: hasta 256 capacidades" {
     for (n, ok) in [(255u64, true), (256u64, false)] {
         let more = ""
         for _ in 0..n { more.push("\"a\",") }
-        let line = std.text.from_utf8_lossy(identity(PHONE, "x")).replace("[\"kdeconnect.ping\",\"aesy.beat\",\"kdeconnect.share.request\"]", "[$more\"a\"]")
+        let line = std.text.from_utf8_lossy(identity(PHONE, "x")).replace("[\"kdeconnect.ping\",\"aesy.beat\",\"kdeconnect.share.request\",\"aesy.folder\",\"aesy.folder.request\"]", "[$more\"a\"]")
         assert parse_identity(std.bytes.of_str(line)).is_some() == ok
     }
 }

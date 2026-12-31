@@ -10,7 +10,7 @@ priv fn text(rows: Vec<Row>) -> str {
     out
 }
 priv fn rows_of(text: str) -> Vec<Row> { restored(text.split(" ")) }
-priv const USUAL: str = "mirror clips media+transfers|notices permits"
+priv const USUAL: str = "mirror clips media+transfers|notices folders permits"
 
 /// Agarra `c` de donde está y la lleva `dx`, `dy`.
 priv fn drag(rows: Vec<Row>, tall: Vec<Tall>, w: f32, c: Card, dx: f32, dy: f32) -> str {
@@ -24,7 +24,7 @@ test "el orden guardado se repara: ni lo roto ni lo viejo esconde una tarjeta" {
     // Repetida vale una vez; la que falta, en su fila detrás de la que siempre tuvo antes.
     let fixed = restored(["notices|media+notices", "clips+rara"])
     for c in every() { assert seat_of(fixed, c) is .Some(_) }
-    assert text(restored(["permits", "mirror"])) == "permits mirror clips media transfers notices"
+    assert text(restored(["permits", "mirror"])) == "permits mirror clips media transfers notices folders"
     assert Prefs.parse("{\"cards\":7}", false).cards == usual()
 }
 
@@ -32,7 +32,8 @@ test "sin nada guardado se ve como siempre, y lo que no está no deja un hueco" 
     let tall = all(100.0)
     assert at(usual(), tall, 1000.0, .Clips).w == 1000.0 && at(usual(), tall, 1000.0, .Media).w == 492.0
     assert at(usual(), tall, 1000.0, .Notices).x == 508.0 && at(usual(), tall, 1000.0, .Notices).y == at(usual(), tall, 1000.0, .Media).y
-    assert at(usual(), tall, 1000.0, .Permits).y == at(usual(), tall, 1000.0, .Transfers).y + 114.0
+    assert at(usual(), tall, 1000.0, .Folders).y == at(usual(), tall, 1000.0, .Transfers).y + 114.0
+    assert at(usual(), tall, 1000.0, .Permits).y == at(usual(), tall, 1000.0, .Folders).y + 114.0
     let few = some([.Notices, .Permits])
     assert at(usual(), few, 1000.0, .Notices).w == 1000.0 && at(usual(), few, 1000.0, .Permits).y == 114.0
     // Angosta: una debajo de la otra.
@@ -51,9 +52,9 @@ test "cualquiera va al lado de cualquiera, de los dos lados" {
     let rows = restored(["mirror", "clips", "media", "transfers", "notices", "permits"])
     let tall = some([.Clips, .Notices, .Permits])
     let base = "mirror clips media transfers"
-    assert drag(rows, tall, 1120.0, .Notices, 160.0, -114.0) == "mirror clips|notices media transfers permits"
-    assert drag(rows, tall, 1120.0, .Notices, -160.0, -114.0) == "mirror notices|clips media transfers permits"
-    assert drag(rows, tall, 1120.0, .Permits, 160.0, -100.0) == "$base notices|permits"
+    assert drag(rows, tall, 1120.0, .Notices, 160.0, -114.0) == "mirror clips|notices media transfers folders permits"
+    assert drag(rows, tall, 1120.0, .Notices, -160.0, -114.0) == "mirror notices|clips media transfers folders permits"
+    assert drag(rows, tall, 1120.0, .Permits, 160.0, -100.0) == "$base notices|permits folders"
     for a in [Card.Clips, .Notices, .Permits] {
         for b in [Card.Clips, .Notices, .Permits] {
             if a == b { continue }
@@ -80,12 +81,12 @@ test "arrastrar para arriba y para abajo no la achica, y al medio vuelve a lo an
     }
     assert drag(rows, tall, 1120.0, .Notices, 5.0, 8.0) == text(rows)
     let pair = restored(["mirror", "clips|notices", "media", "transfers", "permits"])
-    assert drag(pair, tall, 1120.0, .Notices, -284.0, 114.0) == "mirror clips notices media transfers permits"
+    assert drag(pair, tall, 1120.0, .Notices, -284.0, 114.0) == "mirror clips notices folders media transfers permits"
     // Debajo de otra en su columna, y tres en una fila.
     let few = some([.Clips, .Media, .Notices])
     let trio = restored(["mirror", "clips|media", "notices", "transfers", "permits"])
-    assert drag(trio, few, 1120.0, .Notices, 370.0, -114.0) == "mirror clips|media|notices transfers permits"
-    assert drag(trio, few, 800.0, .Notices, 210.0, 0.0) == "mirror clips|media+notices transfers permits"
+    assert drag(trio, few, 1120.0, .Notices, 370.0, -114.0) == "mirror clips|media|notices folders transfers permits"
+    assert drag(trio, few, 800.0, .Notices, 210.0, 0.0) == "mirror clips|media+notices folders transfers permits"
 }
 
 priv fn up(r: Vec<Row>, c: Card, w: f32) -> str { text(shifted(r, all(100.0), c, true, w)) }
@@ -94,26 +95,26 @@ priv fn side(r: Vec<Row>, c: Card, right: bool) -> str { text(slid(r, all(100.0)
 
 test "ordenar con la ventana angosta no desarma lo que va de a dos" {
     let tall = some([.Media, .Notices, .Permits])
-    assert drag(rows_of("mirror clips media|notices transfers permits"), tall, 500.0, .Notices, 0.0, -114.0) == "mirror clips notices|media transfers permits"
+    assert drag(rows_of("mirror clips media|notices transfers permits"), tall, 500.0, .Notices, 0.0, -114.0) == "mirror clips notices|media folders transfers permits"
     // Con una oculta en el medio también.
-    assert drag(usual(), tall, 500.0, .Notices, 0.0, -114.0) == "mirror clips notices+transfers|media permits"
-    assert drag(usual(), tall, 500.0, .Permits, 0.0, -228.0) == "permits mirror clips media+transfers|notices"
+    assert drag(usual(), tall, 500.0, .Notices, 0.0, -114.0) == "mirror clips notices+transfers|media folders permits"
+    assert drag(usual(), tall, 500.0, .Permits, 0.0, -228.0) == "permits mirror clips media+transfers|notices folders"
 }
 
 test "con los botones se llega a los mismos lugares" {
     // En su columna se cambia con la vecina; en la punta sale a una fila propia.
-    assert up(usual(), .Transfers, 1120.0) == "mirror clips transfers+media|notices permits"
-    assert up(usual(), .Notices, 1120.0) == "mirror clips notices media transfers permits"
-    assert down(usual(), .Transfers, 1120.0) == "mirror clips media|notices transfers permits"
-    assert down(usual(), .Clips, 1120.0) == "mirror media+transfers|notices clips permits"
+    assert up(usual(), .Transfers, 1120.0) == "mirror clips transfers+media|notices folders permits"
+    assert up(usual(), .Notices, 1120.0) == "mirror clips notices media transfers folders permits"
+    assert down(usual(), .Transfers, 1120.0) == "mirror clips media|notices transfers folders permits"
+    assert down(usual(), .Clips, 1120.0) == "mirror media+transfers|notices clips folders permits"
     assert up(usual(), .Mirror, 1120.0) == USUAL && down(usual(), .Permits, 1120.0) == USUAL
     // Angosta, se cambia con la de al lado sin desarmar la fila.
-    assert up(usual(), .Notices, 500.0) == "mirror clips media+notices|transfers permits"
-    assert side(usual(), .Clips, true) == "mirror|clips media+transfers|notices permits"
-    assert side(usual(), .Clips, false) == "clips|mirror media+transfers|notices permits"
-    assert side(usual(), .Mirror, true) == "clips|mirror media+transfers|notices permits"
-    assert side(usual(), .Notices, false) == "mirror clips notices|media+transfers permits"
-    assert side(usual(), .Media, true) == "mirror clips transfers|media+notices permits"
+    assert up(usual(), .Notices, 500.0) == "mirror clips media+notices|transfers folders permits"
+    assert side(usual(), .Clips, true) == "mirror|clips media+transfers|notices folders permits"
+    assert side(usual(), .Clips, false) == "clips|mirror media+transfers|notices folders permits"
+    assert side(usual(), .Mirror, true) == "clips|mirror media+transfers|notices folders permits"
+    assert side(usual(), .Notices, false) == "mirror clips notices|media+transfers folders permits"
+    assert side(usual(), .Media, true) == "mirror clips transfers|media+notices folders permits"
     assert side(usual(), .Notices, true) == USUAL
 }
 

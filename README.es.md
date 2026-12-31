@@ -32,6 +32,7 @@ Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Li
 |---|---|
 | **Notificaciones** | Las ves en la PC, agrupadas por app y con sus imágenes. Respondé, usá sus botones o descartalas. |
 | **Archivos y carpetas** | Arrastralos a la ventana o compartilos desde Android. Entre dos Aesy, las carpetas conservan su estructura y quien manda sabe qué llegó entero. En los dos elegís en qué carpeta se guarda. |
+| **Carpetas compartidas** | Mirá desde un equipo las carpetas que elegiste compartir en el otro, bajá archivos y dejá otros ahí. No se borra ni se pisa nada. |
 | **Portapapeles y texto** | Copiás de un lado y pegás del otro, y desde los dos ves lo último que copiaste en la PC. Los enlaces se abren en el navegador. |
 | **Touchpad y teclado** | El teléfono mueve el puntero, con gestos de dos y tres dedos, y escribe en cualquier idioma. |
 | **Música y volumen** | Manejás lo que suena, en los dos sentidos y con su carátula. |
@@ -42,7 +43,7 @@ Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Li
 | **Una sola cara** | Colores Material You que siguen a tu escritorio, y el teléfono cambia con él. Las tarjetas se acomodan como quieras y hay ocho íconos para elegir. En español y en inglés. |
 
 Habla el protocolo 8 de KDE Connect con código propio: también se empareja con el KDE Connect de otra PC. Todavía faltan SMS,
-llamadas, comandos remotos, diapositivas y ver los archivos del teléfono. [Qué anda y cómo se comprobó](docs/PARIDAD.md).
+llamadas, comandos remotos y diapositivas. [Qué anda y cómo se comprobó](docs/PARIDAD.md).
 
 <div align="center">
 <picture>
@@ -77,7 +78,7 @@ protocolos que tienen Hyprland, Sway, niri y otros, y GNOME no. Por ahora solo s
 En el teléfono, dale a Aesy el acceso a notificaciones desde sus Ajustes. Desde Android 13 sale gris para lo que se instala desde
 un archivo: tocalo igual, abrí la información de la app y, en el menú **⋮**, permití los ajustes restringidos.
 
-Después encendé lo que quieras para cada equipo: archivos, portapapeles, touchpad y teclado empiezan apagados. Si tenés un
+Después encendé lo que quieras para cada equipo: archivos, carpetas compartidas, portapapeles, touchpad y teclado empiezan apagados. Si tenés un
 firewall en la PC, abrí UDP 1716 y TCP 1716 a 1764. Aesy puede convivir con KDE Connect.
 
 ## Agentes de IA
@@ -93,8 +94,8 @@ texto de cada uno. Todo eso se va al proveedor del agente. No puede leer el port
 
 - Lo que mandás va por TLS, directo de un equipo al otro. Cada uno recuerda el certificado del otro, y si cambia se corta la
   conexión. Solo el saludo con el que se encuentran, que lleva el nombre del equipo, va sin cifrar.
-- Los permisos son por equipo y por función. Archivos, portapapeles, touchpad y teclado empiezan apagados.
-- El servicio corre sin root, encerrado por systemd: de tu carpeta personal solo puede escribir en la suya y en la que elegiste para lo que llega.
+- Los permisos son por equipo y por función. Archivos, carpetas compartidas, portapapeles, touchpad y teclado empiezan apagados.
+- El servicio corre sin root, encerrado por systemd: de tu carpeta personal solo puede escribir en la suya, en la que elegiste para lo que llega y en las que compartís.
 - Sin telemetría. Hay dos cosas que usan internet, y las dos se ven en Ajustes: las carátulas que un reproductor solo da
   como dirección web, y **Buscar actualización**, solo cuando lo tocás.
 

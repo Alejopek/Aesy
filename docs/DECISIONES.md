@@ -497,3 +497,18 @@ teléfono conectado se abre ese, aunque la tarjeta sea de otro, porque Android n
 
 De paso apareció un error de la 0.3.0: al mover las tarjetas cambió dónde vive el campo de «Responder» y nadie le avisó a quien le da
 el foco. Ahora los dos usan la misma función, y una prueba dibuja la ventana y busca cada campo.
+
+## 2026-12-31 · Carpetas compartidas, con mensajes propios
+
+Ale eligió «solo las carpetas que elija». Las reglas son CA-1 a CA-6.
+
+KDE Connect usa SFTP: el teléfono levanta un servidor SSH y la PC lo monta. Se descartó: pide otro servidor y otra clave en cada lado,
+montarlo no se puede desde el encierro del servicio, y un disco montado promete borrar y renombrar. Acá pedir una lista es un mensaje, y
+el archivo viaja por el canal que ya existía, con su certificado fijado, su suma y sus permisos. Con KDE Connect oficial no anda.
+
+Se comparte carpeta por carpeta y se puede dejar archivos, no solo mirar. Eso obliga a que el encierro de systemd deje escribir ahí, y por
+eso cambiar la lista reinicia el servicio. La decisión de qué se muestra vive en `core` (`may_share`) y se toma en cada pedido; la unidad
+repite la misma regla porque corre antes que el servicio y no le cree.
+
+`std` de Blood no tiene `openat`. Se abre `/proc/self/fd/N/<nombre>` sin seguir el último enlace, que en Linux es lo mismo: parte de la
+carpeta ya abierta y no de una ruta que alguien pudo cambiar.

@@ -32,7 +32,7 @@ class PickActivity : SendActivity() {
             uris.isEmpty() || id == null -> finish()
             uris.size > MAX_ITEMS -> leave(dev.aesy.module.R.string.aesy_share_too_many)
             svc == null -> leave(dev.aesy.module.R.string.aesy_share_no_device)
-            else -> openAndQueue(svc, id, uris.toList())
+            else -> openAndQueue(svc, id, uris.toList(), intent.getStringArrayListExtra("into"))
         }
     }
 }

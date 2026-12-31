@@ -28,7 +28,7 @@ abstract class SendActivity : Activity() {
         finish()
     }
 
-    protected fun openAndQueue(svc: AesyService, deviceId: String, uris: List<Uri>) {
+    protected fun openAndQueue(svc: AesyService, deviceId: String, uris: List<Uri>, into: List<String>? = null) {
         Thread({
             val opened = mutableListOf<FilesPlugin.OpenedShare>()
             try {
@@ -37,7 +37,7 @@ abstract class SendActivity : Activity() {
                     val descriptor = contentResolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("open failed")
                     try {
                         val meta = queryMeta(uri, descriptor)
-                        opened.add(FilesPlugin.OpenedShare(descriptor, meta.first, meta.second, meta.third))
+                        opened.add(FilesPlugin.OpenedShare(descriptor, meta.first, meta.second, meta.third, into))
                         pendingDescriptors = opened.map { it.descriptor }
                     } catch (t: Throwable) {
                         descriptor.close()

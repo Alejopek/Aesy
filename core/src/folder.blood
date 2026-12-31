@@ -1,0 +1,130 @@
+namespace aesy.core
+
+// Mirar las carpetas que la otra persona eligió compartir. Las reglas están en docs/AMENAZAS.md (CA-1 a CA-6).
+
+/// Quien la anuncia sabe mostrar sus carpetas compartidas y recibir un archivo en una de ellas.
+pub const FOLDERS: str = "aesy.folder.request"
+
+pub const MAX_SHARES: u64 = 8
+/// LI-1: con nombres de 200 bytes entra holgado en un paquete.
+pub const MAX_ENTRIES: u64 = 1000
+/// La compartida, las carpetas de adentro y el archivo.
+pub const MAX_PARTS: u64 = MAX_FOLDERS + 1
+
+/// Sin tamaño es una carpeta. `modified` en milisegundos.
+@derive(Eq, Show)
+pub struct Entry { pub name: str, pub size: Option<u64> = .None, pub modified: u64 = 0 }
+
+/// Por qué no se pudo. `Gone` también es lo que se contesta por algo que existe y no se comparte.
+@derive(Copy, Eq, Show)
+pub enum Snag { Gone, Busy, Io }
+
+/// Lo que hay en `path`. Vacío son las carpetas compartidas; la primera parte es siempre el nombre de una.
+@derive(Eq, Show)
+pub struct Folder {
+    pub path: Vec<str>
+    pub entries: Vec<Entry> = []
+    /// Había más de lo que entra.
+    pub cut: bool = false
+    pub snag: Option<Snag> = .None
+}
+
+pub fn Snag.name(s: Snag) -> str { match s { .Gone => "gone", .Busy => "busy", .Io => "io" } }
+
+priv fn snag_of(b: std.json.Value) -> Option<Snag> {
+    match text(b, "why")? { "gone" => .Some(.Gone), "busy" => .Some(.Busy), _ => .Some(.Io) }
+}
+
+/// CA-3: cumple lo mismo que un nombre de archivo y no es oculto. No se corrige: arreglado sería otro.
+pub fn is_open_name(name: str) -> bool { !name.starts_with(".") && safe_name(name) == .Some(name.clone()) }
+
+/// CA-3: una ruta viaja como lista de partes, así que no hay separadores que interpretar.
+priv fn parts_of(list: std.json.Value) -> Option<Vec<str>> {
+    if !list.is_array() || list.len() > MAX_PARTS { return .None }
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let part = list.at_view(i)?.as_str()?
+        if !is_open_name(part) { return .None }
+        out.push(part)
+    }
+    .Some(out)
+}
+
+/// Un archivo está siempre dentro de una compartida.
+priv fn inner_parts(list: std.json.Value) -> Option<Vec<str>> { parts_of(list).filter { p => p.len() > 1 } }
+
+priv fn parse_folder(b: std.json.Value) -> Option<Folder> {
+    let path = parts_of(b.get_view("path")?)?
+    let entries: Vec<Entry> = []
+    if b.get_view("entries") is .Some(list) {
+        if !list.is_array() || list.len() > MAX_ENTRIES { return .None }
+        for i in 0..list.len() {
+            let o = list.at_view(i)?
+            let name = text(o, "name") ?? continue
+            if is_open_name(name) { entries.push(Entry { name, size: count(o, "size"), modified: count(o, "modified") ?? 0 }) }
+        }
+    }
+    .Some(Folder { path, entries, cut: yes(b, "cut"), snag: snag_of(b) })
+}
+
+priv fn put_folder(mut w: std.json.Writer, f: Folder) {
+    w.field("path", f.path)
+    if f.snag is .Some(s) { w.field_str("why", s.name()); return }
+    w.field_array("entries") { mut a =>
+        for e in f.entries {
+            a.object { mut o =>
+                o.field_str("name", e.name)
+                o.field_opt("size", e.size)
+                if e.modified > 0 { o.field_u64("modified", e.modified) }
+            }
+        }
+    }
+    if f.cut { w.field_bool("cut", true) }
+}
+
+/// Las carpetas por nombre y después los archivos, del más nuevo al más viejo: si no entran todos, quedan esos.
+pub fn Folder.arrange(mut f: Folder) {
+    f.entries.sort_by { a, b =>
+        if a.size.is_some() != b.size.is_some() { return if a.size is .None { .Less } else { .Greater } }
+        if a.size is .Some(_) && a.modified != b.modified { return b.modified.cmp(a.modified) }
+        a.name.cmp(b.name)
+    }
+    if f.entries.len() > MAX_ENTRIES { f.cut = true; f.entries.truncate(MAX_ENTRIES) }
+}
+
+/// CA-2: `path` y `home` ya sin enlaces. Vale lo que está dentro de la carpeta personal o de un disco aparte. Nunca la
+/// personal entera ni algo oculto, que es donde los programas guardan claves y sesiones.
+pub fn may_share(home: str, path: str) -> bool {
+    // También puede vivir en un disco aparte.
+    if "$home/".starts_with("$path/") { return false }
+    for base in [home.clone(), "/mnt", "/media", "/run/media"] {
+        if base.len() < 2 || !path.starts_with("$base/") { continue }
+        let inner = path[base.len() + 1..].clone()
+        for part in inner.split("/") { if !is_open_name(part) { return false } }
+        return true
+    }
+    false
+}
+
+/// Las rutas que eligió la persona, una por renglón.
+pub fn parse_shares(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in raw.split("\n") {
+        if out.len() < MAX_SHARES && line.starts_with("/") && !out.contains(line.clone()) { out.push(line.clone()) }
+    }
+    out
+}
+
+/// Cómo se llama cada una para el otro lado: su último nombre, numerado si se repite.
+pub fn share_names(paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in paths {
+        let parts = path.split("/")
+        let base = parts[parts.len() - 1].clone()
+        let name = base.clone()
+        let n: u64 = 2
+        while out.contains(name) { name = "$base ($n)"; n += 1 }
+        out.push(name)
+    }
+    out
+}

@@ -11,17 +11,23 @@ pub struct Device {
     priv allowed: u64
 }
 
-/// PE-1: sin entrada remota, archivos ni portapapeles hasta que alguien los encienda.
+/// PE-1: sin entrada remota, archivos, carpetas ni portapapeles hasta que alguien los encienda.
 priv const DEFAULT_ALLOWED: u64 = 0b11101010111
 
 priv fn bit(f: Feature) -> u64 {
     match f {
         .Battery => 1, .Ping => 2, .Find => 4, .Text => 16, .Files => 8, .Clipboard => 32,
-        .Notifications => 64, .Input => 128, .Media => 256, .Volume => 512, .Theme => 1024,
+        .Notifications => 64, .Input => 128, .Media => 256, .Volume => 512, .Theme => 1024, .Browse => 2048,
     }
 }
 
 pub fn Device.allows(d: Device, f: Feature) -> bool { d.allowed & bit(f) != 0 }
+
+/// PE-2: el permiso que falta para que `m` entre o salga.
+fn Device.lacks(d: Device, m: Message, incoming: bool) -> Option<Feature> {
+    if !d.allows(m.feature()) { return .Some(m.feature()) }
+    if m.opens_here(incoming) && !d.allows(.Browse) { .Some(.Browse) } else { .None }
+}
 
 pub fn Device.allow(mut d: Device, f: Feature, on: bool) {
     d.allowed = if on { d.allowed | bit(f) } else { d.allowed - (d.allowed & bit(f)) }

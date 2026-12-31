@@ -3,7 +3,7 @@
 Anota en DESTINO lo que la ventana le pide."""
 import base64, hashlib, json, subprocess, socket, sys
 
-ALL = ["battery", "ping", "find", "text", "files", "clipboard", "notifications", "input", "media", "volume", "theme"]
+ALL = ["battery", "ping", "find", "text", "files", "clipboard", "notifications", "input", "media", "volume", "theme", "browse"]
 PHONE = {"id": "a" * 32, "name": "Redmi Note 13", "kind": "phone", "paired": True, "online": True, "impostor": False, "allowed": ALL}
 LAPTOP = {"id": "b" * 32, "name": "thinkpad", "kind": "laptop", "paired": True, "online": False, "impostor": False, "allowed": ALL[:4]}
 NEAR = {"id": "c" * 32, "name": "Pixel 9", "kind": "phone", "paired": False, "online": True, "impostor": False, "allowed": []}
@@ -87,7 +87,33 @@ def showcase():
             transfer(3, "Patagonia trip.mp4", 100 << 20, 700 << 20, "active", True), transfer(3, "Patagonia trip.mp4", 420 << 20, 700 << 20, "active", True)]
 
 
+def entry(name, size=None):
+    return {"name": name, **({} if size is None else {"size": size, "modified": 1798640400000})}
+
+
+TREE = {
+    (): [entry("DCIM"), entry("Documentos"), entry("Muchas"), entry("Vacía")],
+    ("DCIM",): [entry("Camera"), entry("Screenshots")],
+    ("DCIM", "Camera"): [entry("Bariloche"), entry("VID_20261230_201455.mp4", 734003200), entry("IMG_20261230_201402.jpg", 4123456),
+                         entry("Un nombre larguísimo de esos que pone la gente cuando no quiere perder nada, versión final 2 (corregida).pdf", 918273), entry("nota.txt", 0)],
+    ("Muchas",): [entry(f"foto {n:04}.jpg", 1000 * n) for n in range(1000)],
+    ("Vacía",): [],
+}
+
+
+def look(asked):
+    """Lo que contestaría el teléfono al pedirle una carpeta."""
+    body = asked.get("packet", {}).get("body", {})
+    path = body.get("list")
+    if path is None or asked["packet"]["type"] != "aesy.folder.request":
+        return []
+    found = {"entries": TREE[tuple(path)], "cut": len(TREE[tuple(path)]) == 1000} if tuple(path) in TREE else {"why": "gone"}
+    return [{"event": "packet", "id": PHONE["id"], "packet": {"type": "aesy.folder", "body": {"path": path, **found}}}]
+
+
 SCENES = {
+    "carpetas": [devices({**PHONE, "folders": True}, LAPTOP), FOLDER, BATTERY, {"event": "shares", "shares": [
+        {"name": "Fotos", "path": "/home/ana/Fotos", "ok": True}, {"name": "ana", "path": "/home/ana", "ok": False}]}],
     "nadie": [devices()],
     "equipo": [devices(PHONE, LAPTOP, NEAR), HOSTS, FOLDER, TAILNET, BATTERY, *NOTICES, *MEDIA],
     "avisos": [devices(PHONE), BATTERY, *MANY],
@@ -131,6 +157,8 @@ def main():
                 out = [{"ok": False, "why": "bad"}]
             if asked["do"] == "picture":
                 out.append(PICTURES[asked["key"]])
+            if asked["do"] == "send":
+                out += look(asked)
             client.sendall("".join(json.dumps(o, ensure_ascii=False) + "\n" for o in out).encode())
 
 

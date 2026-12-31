@@ -22,6 +22,8 @@ pub struct Device {
     /// Otro equipo usó este ID con otro certificado.
     pub impostor: bool = false
     pub allowed: Vec<str> = []
+    /// Sabe mostrar sus carpetas compartidas.
+    pub folders: bool = false
     pub asking: Option<Ask> = .None
     pub battery: Option<aesy.core.Battery> = .None
     pub notices: Vec<aesy.core.Notice> = []
@@ -63,7 +65,7 @@ priv const MAX_PLAYERS: u64 = 32
 
 /// Lo que cambió y merece decirse aunque no se esté mirando esa parte.
 @derive(Eq, Show)
-pub enum News { Blocked { id: str, feature: str }, Pairing { id: str, how: str }, Reply { id: str, notice: str }, Theme(aesy.core.Theme), Players { id: str, fresh: Vec<str> } }
+pub enum News { Blocked { id: str, feature: str }, Pairing { id: str, how: str }, Reply { id: str, notice: str }, Theme(aesy.core.Theme), Players { id: str, fresh: Vec<str> }, Folder { id: str, folder: aesy.core.Folder } }
 
 /// Un equipo de la misma persona en su red de Tailscale.
 @derive(Eq, Show)
@@ -76,6 +78,8 @@ pub struct Model {
     pub hosts: Vec<str> = []
     /// Dónde guarda el servicio lo que llega.
     pub folder: str = ""
+    /// Las que esta PC comparte.
+    pub shares: Vec<Share> = []
     pub transfers: Vec<Transfer> = []
     /// `.None`: la PC no tiene Tailscale, o está apagado.
     pub tailnet: Option<Vec<Peer>> = .None
@@ -121,12 +125,14 @@ pub fn Model.apply(mut m: Model, e: std.json.Value, now: u64) -> Option<News> {
             }
             m.tailnet = if aesy.core.yes(e, "on") { .Some(peers) } else { .None }
         }
+        "shares" => m.shares = parse_shares(e.get_view("shares")?),
         "transfer" => m.put_transfer(e, now),
         "clips" => m.clips = aesy.core.parse_clips(e)?,
         "packet" => {
             let packet = e.get_view("packet")?
             let message = aesy.core.parse_message(aesy.core.text(packet, "type")?, packet)?
             if message is .Theme(theme) { return .Some(.Theme(theme.clone())) }
+            if message is .Folder(folder) { return .Some(.Folder { id, folder: folder.clone() }) }
             if message is .Players(names) {
                 let i = m.at(id)?
                 m.devices[i].follow(names)
@@ -155,7 +161,7 @@ priv fn Model.put_devices(mut m: Model, list: std.json.Value) {
         let online = aesy.core.yes(o, "online")
         let d = Device {
             name: aesy.core.text(o, "name") ?? "", kind: aesy.core.text(o, "kind") ?? "", paired: aesy.core.yes(o, "paired"), online, link: aesy.core.count(o, "link") ?? 0
-            impostor: aesy.core.yes(o, "impostor"), allowed: aesy.core.strings(o, "allowed"), asking, id
+            impostor: aesy.core.yes(o, "impostor"), allowed: aesy.core.strings(o, "allowed"), asking, id, folders: aesy.core.yes(o, "folders")
         }
         // Sin conexión no se sabe nada de él: mostrar lo último sería mentir.
         if online && d.paired {
@@ -292,6 +298,7 @@ pub fn feature_name(spanish: bool, feature: str) -> str {
         "find" => say(spanish, "Hacer sonar", "Ring"),
         "text" => say(spanish, "Texto y enlaces", "Text and links"),
         "files" => say(spanish, "Archivos", "Files"),
+        "browse" => say(spanish, "Mis carpetas compartidas", "My shared folders"),
         "clipboard" => say(spanish, "Portapapeles", "Clipboard"),
         "notifications" => say(spanish, "Notificaciones", "Notifications"),
         "input" => say(spanish, "Mouse y teclado", "Mouse and keyboard"),
@@ -323,6 +330,7 @@ pub fn feature_detail(spanish: bool, feature: str) -> str {
         "find" => say(spanish, "Sonar fuerte hasta encontrarlo", "Ring loudly until found"),
         "text" => say(spanish, "Mandar textos y abrir enlaces", "Send text and open links"),
         "files" => say(spanish, "Mandar y recibir archivos. Dónde llegan se elige en Ajustes", "Send and receive files. Where they arrive is chosen in Settings"),
+        "browse" => say(spanish, "El otro equipo ve lo que hay en las carpetas que elegiste, baja archivos y deja otros. Necesita Archivos", "The other device sees what is in the folders you chose, downloads files and leaves others. Needs Files"),
         "clipboard" => say(spanish, "Copiar en uno y pegar en el otro. No comparte contraseñas marcadas", "Copy on one, paste on the other. Skips marked passwords"),
         "notifications" => say(spanish, "Ver, responder y descartar las del teléfono", "See, answer and dismiss the phone's"),
         "input" => say(spanish, "El otro equipo mueve el mouse y escribe en esta PC", "The other device moves the mouse and types on this PC"),

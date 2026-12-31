@@ -24,7 +24,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Entrada remota | `mousepad.*` | 1 | Usado en el Redmi | Redmi, sin medir la demora. De la PC, con compositor de prueba. Emulado con teclado y con uno, dos y tres dedos: mover, clic, clic derecho y del medio, desplazar en los dos ejes y arrastrar |
 | Multimedia | `mpris.*` | 1 | Usado en el Redmi | Redmi, un video del navegador de la PC. De la PC, falso. Emulado en los dos sentidos |
 | Volumen de la PC | `systemvolume.*` | 1 | Usado en el Redmi | Falso y emulado |
-| Archivos del teléfono | `sftp.*` | 2 | Pendiente | |
+| Archivos del teléfono | `aesy.folder` en vez de `sftp.*` | 2 | Falta el Redmi | Con mensajes propios: no anda con KDE Connect oficial. Entre dos servicios de Aesy reales (`pruebas/carpetas.sh`); ver «Carpetas compartidas» |
 | Presentaciones | `presenter` | 2 | Pendiente | |
 | Comandos | `runcommand.*` | 2 | Pendiente | |
 | Pantalla y cámaras del teléfono | scrcpy | 2 | Usado en el Redmi | Redmi: las dos cámaras desde la ventana, abiertas ya derechas. Girando el teléfono en la mano, con y sin bloqueo de giro, las dos se enderezaron solas y el sensor se apagó al cerrarlas. Sin cable: vinculado con el código desde la ventana, y la cámara de atrás se abrió sola por Wi-Fi |
@@ -46,6 +46,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Historial del portapapeles | `aesy.clips`, `aesy.clips.request` | Ver y volver a copiar lo último de la PC, desde los dos lados. Redmi: lista, tocar copia de verdad, lo marcado como contraseña no aparece y borrar en la PC vacía la página |
 | Tailscale | ninguno | Encuentra a los equipos propios fuera de casa |
 | Carpetas enteras y confirmación | `aesy.files` | Se conserva la estructura y el que manda sabe que llegó completo |
+| Carpetas compartidas | `aesy.folder`, `aesy.folder.request` | Ver las carpetas elegidas del otro equipo, bajar y dejar archivos, en los dos sentidos. Entre dos servicios reales: permisos, enlaces, ocultos, no pisar, cambiar la carpeta por un enlace a mitad de camino y apagar mientras viaja. Emulado en los dos sentidos: elegir la carpeta en el selector de Android, bajar 40 MB con la misma suma, subir girando la pantalla en el medio, y dejar de compartir a mitad de un archivo, que se cortó en 40 ms y se descartó. La ventana, con un servicio de mentira. Falta el teléfono real |
 | Colores compartidos | `aesy.theme` | El teléfono usa la paleta de la PC y cambia con ella |
 | Preguntas de un agente de IA | ninguno (`aesy mcp`) | Estado y avisos, solo lectura y apagado de entrada. Con un servicio de mentira (`pruebas/mcp.sh`) y Claude Code contestando con esos datos. Con el Redmi conectado: 1 ms por pregunta, mirando solo cantidades |
 | Latido | `aesy.beat` | Nota una conexión muerta y despierta al teléfono |

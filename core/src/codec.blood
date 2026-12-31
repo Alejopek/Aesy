@@ -212,10 +212,15 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
             let payload = payload_of(root)
             // AR-3: un tamaño o un puerto inválidos no se toman por un archivo vacío.
             if payload is .None && root.get_view("payloadSize") is .Some(_) && int(root, "payloadSize") != .Some(0) { return .None }
+            // Un destino que no se entiende no se cambia por otro.
+            let into: Vec<str> = if b.get_view("aesyInto") is .Some(list) { parts_of(list)? } else { [] }
             let folder = if b.get_view("aesyFolder") is .None { "" } else { text(b, "aesyFolder")? }
+            let name = safe_name(raw)?
+            // CA-5: en una compartida tampoco entra algo oculto, ni él ni su carpeta.
+            if !into.is_empty() { for part in "$folder/$name".split("/") { if part.starts_with(".") { return .None } } }
             return .Some(.File(File {
-                name: safe_name(raw)?, payload, modified: count(b, "lastModified"), open: yes(b, "open")
-                folder: safe_folder(folder)?, sum: yes(b, "aesySum")
+                name, payload, modified: count(b, "lastModified"), open: yes(b, "open")
+                folder: safe_folder(folder)?, sum: yes(b, "aesySum"), into
             }))
         }
         if text(b, "url") is .Some(url) { return if is_web(url) { .Some(.Link(url)) } else { .Some(.Text(url)) } }
@@ -224,6 +229,11 @@ pub fn parse_message(kind: str, root: std.json.Value) -> Option<Message> {
     if kind == "kdeconnect.share.request.update" {
         return .Some(.Batch { files: count(b, "numberOfFiles")?, bytes: count(b, "totalPayloadSize")? })
     }
+    if kind == FOLDERS {
+        if b.get_view("take") is .Some(list) { return .Some(.FileAsk(inner_parts(list)?)) }
+        return .Some(.FolderAsk(parts_of(b.get_view("list")?)?))
+    }
+    if kind == "aesy.folder" { return .Some(.Folder(parse_folder(b)?)) }
     if kind == "kdeconnect.clipboard" { return .Some(.Clipboard { text: text(b, "content")?, at: 0 }) }
     if kind == "kdeconnect.clipboard.connect" {
         // Con 0 el protocolo dice que no hay nada que copiar.
@@ -394,8 +404,12 @@ priv fn write_body(mut w: std.json.Writer, m: Message) {
             if f.open { w.field_bool("open", true) }
             if !f.folder.is_empty() { w.field_str("aesyFolder", f.folder) }
             if f.sum { w.field_bool("aesySum", true) }
+            if !f.into.is_empty() { w.field("aesyInto", f.into) }
         }
         .Batch { files, bytes } => { w.field_u64("numberOfFiles", files); w.field_u64("totalPayloadSize", bytes) }
+        .FolderAsk(path) => w.field("list", path),
+        .FileAsk(path) => w.field("take", path),
+        .Folder(f) => put_folder(mut w, f),
         .Clipboard { text, at } => {
             w.field_str("content", text)
             if at > 0 { w.field_u64("timestamp", at) }

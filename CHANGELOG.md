@@ -2,6 +2,11 @@
 
 ## Unreleased · Sin publicar
 
+- See the folders the other device shares, on the phone and on the PC: download files from them and leave others there. Each device
+  shows only the folders chosen on it, up to eight, and only to the devices you allow. Nothing can be deleted, renamed or overwritten,
+  and hidden files are never shown. Both sides need this version. *Ver las carpetas que comparte el otro equipo, en el teléfono y en la
+  PC: bajar archivos y dejar otros ahí. Cada equipo muestra solo las carpetas que se eligieron en él, hasta ocho, y solo a los equipos
+  que dejes. No se puede borrar, renombrar ni pisar nada, y lo oculto no se muestra. Hace falta esta versión en los dos.*
 - The phone's screen and cameras also work without a cable, over Android's wireless debugging (Android 11 or later). The first time you
   pair it from the window, with the six digits the phone shows. *La pantalla y las cámaras del teléfono también andan sin cable, con la
   depuración inalámbrica de Android (11 o más nuevo). La primera vez se vincula desde la ventana, con los seis números que muestra el

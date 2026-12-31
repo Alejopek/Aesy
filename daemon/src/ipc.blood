@@ -170,6 +170,7 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
             d.tell(i, d.devices_line(at))
             d.tell(i, d.hosts_line())
             d.tell(i, line { mut w => w.field_str("event", "folder"); w.field_str("path", d.downloads) })
+            d.tell(i, d.shares_line())
             d.tell(i, d.tailnet_line())
             d.tell(i, d.clips_line())
             // Las que ya estaban andando: una trabada puede tardar en volver a avisar.
@@ -199,7 +200,7 @@ fn Daemon.request(mut d: Daemon, i: u64, raw: [u8], at: aesy.core.Now, mut queue
             .None => .Some("bad"),
         }
         "send" => d.send_raw(at, id, root, mut queue),
-        "file" => match d.send_paths(id, aesy.core.strings(root, "paths")) {
+        "file" => match d.send_paths(id, aesy.core.strings(root, "paths"), aesy.core.strings(root, "into")) {
             .Err(e) => .Some(e.clone()),
             .Ok((first, count)) => {
                 d.tell(i, line { mut w => w.field_bool("ok", true); w.field_u64("first", first); w.field_u64("count", count) })
@@ -230,7 +231,7 @@ fn Daemon.send_raw(mut d: Daemon, at: aesy.core.Now, id: str, root: std.json.Val
     let .Some(packet) = root.get_view("packet") else { return .Some("bad") }
     let .Some(message) = aesy.core.parse_message(aesy.core.text(packet, "type") ?? "", packet) else { return .Some("bad") }
     // Un archivo necesita un canal abierto por el daemon: va por `file`.
-    if message.feature() == .Files { return .Some("bad") }
+    if message is .File(_) || message is .Batch { .. } { return .Some("bad") }
     d.send(at, id, message, mut queue)
 }
 

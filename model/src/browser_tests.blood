@@ -1,0 +1,42 @@
+namespace aesy.model
+
+test "una respuesta tarde o de otro equipo no cambia la carpeta que se mira" {
+    let b = Browser { device: "a" }
+    assert b.go(["F"], 10) == .FolderAsk(["F"])
+    let old = aesy.core.Folder { path: [], entries: [aesy.core.Entry { name: "F" }] }
+    let own = aesy.core.Folder { path: ["F"], entries: [aesy.core.Entry { name: "x", size: .Some(1) }] }
+    assert !b.hear("a", old) && !b.hear("b", own) && b.folder is .None
+    assert !b.silent(10) && b.silent(10 + PATIENCE)
+    assert !b.hear("a", own) && b.folder == .Some(own.clone()) && !b.silent(1 << 60)
+    // Que falle un archivo se avisa, sin borrar la lista. Que falle otra cosa, no.
+    let steps: Vec<(Vec<str>, bool)> = [(["F", "x"], true), (["G", "x"], false), (["F", "x", "y"], false)]
+    for (path, told) in steps {
+        assert b.hear("a", aesy.core.Folder { path: path.clone(), snag: .Some(.Gone) }) == told && b.folder == .Some(own.clone())
+    }
+    assert b.into("x") == ["F".clone(), "x"] && b.above().is_empty()
+    // Se volvió antes de que contestara: lo que falló no es un archivo.
+    let _ = b.go(["F", "G"], 20)
+    let _ = b.go(["F"], 21)
+    assert !b.hear("a", aesy.core.Folder { path: ["F", "G"], snag: .Some(.Gone) })
+}
+
+test "CA-3: en la última carpeta no se ofrece entrar a otra" {
+    let deep = ["a" for _ in 0..aesy.core.MAX_PARTS - 1]
+    let entries: Vec<aesy.core.Entry> = [aesy.core.Entry { name: "c" }, aesy.core.Entry { name: "f", size: .Some(1) }]
+    let b = Browser { device: "a" }
+    for (path, left) in [(deep.clone(), 1u64), (["a".clone()], 2)] {
+        let _ = b.go(path, 0)
+        let _ = b.hear("a", aesy.core.Folder { path: path.clone(), entries: entries.clone() })
+        assert b.folder is .Some(f) && f.entries.len() == left && f.cut == (left == 1)
+    }
+}
+
+test "las compartidas de esta PC y lo que muestra otro equipo" {
+    let m = Model {}
+    hear(mut m, "{\"event\":\"shares\",\"shares\":[{\"name\":\"F\",\"path\":\"/a/F\",\"ok\":true},{\"name\":\"G\",\"path\":\"/a/G\"}]}")
+    assert m.shares == [Share { name: "F", path: "/a/F", ok: true }, Share { name: "G", path: "/a/G", ok: false }]
+    hear(mut m, "{\"event\":\"devices\",\"devices\":[{\"id\":\"a\",\"paired\":true,\"online\":true,\"folders\":true}]}")
+    assert m.devices[0].folders
+    let line = "{\"event\":\"packet\",\"id\":\"a\",\"packet\":{\"type\":\"aesy.folder\",\"body\":{\"path\":[]}}}"
+    assert m.apply(std.json.Value.parse(line) catch { _ => .Null }, 0) == .Some(.Folder { id: "a", folder: aesy.core.Folder { path: [] } })
+}

@@ -14,6 +14,9 @@ fn draw_pages(s: State, k: Look, mut v: native.View<Msg>) {
     if s.pages.contains(.Clips) {
         v.screen("clips", page(s.t("Copiado en la PC", "Copied on the PC"), k)) { v => v.on_back(.Back); draw_clips(s, k, mut v) }
     }
+    if s.pages.contains(.Folders) {
+        v.screen("folders", page(s.t("Carpetas", "Folders"), k)) { v => v.on_back(.Back); draw_folders(s, k, mut v) }
+    }
     if s.pages.contains(.Settings) {
         v.screen("settings", page(s.t("Ajustes", "Settings"), k)) { v => v.on_back(.Back); draw_settings(s, k, mut v) }
     }
@@ -142,6 +145,83 @@ priv fn draw_clips(s: State, k: Look, mut v: native.View<Msg>) {
             }
         }
         v.text("why", s.t("Android no deja que una app lea el historial de este teléfono: de acá solo está lo que pasó por Aesy.", "Android does not let an app read this phone's own history: from here you only see what went through Aesy."), small_type(k.soft))
+    }
+}
+
+// Las carpetas compartidas de la PC
+
+/// Con la letra del sistema más grande crece igual: la lista necesita saber cuánto mide cada renglón.
+priv fn entry_height(env: native.Env) -> f32 { 72.0 * std.num.max<f32>(env.font_scale, 1.0) }
+
+/// Hace cuánto cambió. Vacío si no se sabe, o si los relojes no coinciden.
+priv fn ago(s: State, modified: u64, now: i64) -> str {
+    let then = modified.to_i64()
+    if then == 0 || then > now { return "" }
+    let minutes = (now - then) / 60000
+    if minutes < 1 { s.t("recién", "just now") }
+    else if minutes < 60 { s.t("hace $minutes min", "$minutes min ago") }
+    else if minutes < 1440 { s.t("hace ${minutes / 60} h", "${minutes / 60} h ago") }
+    else if minutes < 2880 { s.t("ayer", "yesterday") }
+    else { s.t("hace ${minutes / 1440} días", "${minutes / 1440} days ago") }
+}
+
+priv fn draw_entry(s: State, e: aesy.core.Entry, k: Look, mut v: native.View<Msg>) {
+    let when = ago(s, e.modified, v.time())
+    let size = if e.size is .Some(bytes) { aesy.model.size_text(s.spanish(), bytes) } else { "" }
+    let detail = if size.is_empty() { when.clone() } else if when.is_empty() { size.clone() } else { "$size · $when" }
+    let file = e.size is .Some(_)
+    let what = if file { s.t("Bajar ${e.name}", "Download ${e.name}") } else { s.t("Abrir la carpeta ${e.name}", "Open folder ${e.name}") }
+    v.row("e", native.Style { height: entry_height(v.env) - 8.0, padding_x: 18.0, radius: 24.0, gap: 14.0, align: .Center, background: k.high, press_background: k.low }) { v =>
+        v.on_press(if file { .Take(e.name.clone()) } else { .Enter(e.name.clone()) })
+        v.label(if detail.is_empty() { what.clone() } else { "$what, $detail" })
+        v.role(.Button)
+        draw_icon(mut v, "i", if file { .Text } else { .Folder }, 22.0, k.soft)
+        v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0 }) { v =>
+            v.lines("n", e.name, 1, native.Style { weight: .Medium, ..body_type(k.ink) })
+            if !detail.is_empty() { v.lines("d", detail, 1, small_type(k.soft)) }
+        }
+        if file { draw_icon(mut v, "go", .Down, 18.0, k.soft) }
+    }
+}
+
+/// Qué decir cuando no hay renglones que mostrar. Vacío: hay.
+priv fn folder_state(s: State, b: aesy.model.Browser, pc: str, linked: bool, now: i64) -> str {
+    if !linked { return s.t("Sin conexión.", "Offline.") }
+    let f = b.folder.clone() ?? return if b.silent(now.to_u64() * 1000000) {
+        s.t("No contesta. Fijate que en $pc estén encendidos Archivos y Mis carpetas compartidas para este teléfono.", "No answer. Check that Files and My shared folders are on for this phone on $pc.")
+    } else { s.t("Esperando a $pc…", "Waiting for $pc…") }
+    if f.snag is .Some(snag) { return aesy.model.snag_text(s.spanish(), snag) }
+    if !f.entries.is_empty() { return "" }
+    if b.path.is_empty() { s.t("$pc todavía no comparte ninguna carpeta. Se eligen en Aesy, en Ajustes.", "$pc is not sharing any folder yet. They are chosen in Aesy, in Settings.") }
+    else { s.t("Está vacía.", "It is empty.") }
+}
+
+priv fn draw_folders(s: State, k: Look, mut v: native.View<Msg>) {
+    let b = s.browser.clone() ?? return
+    let d = s.model.devices[s.model.at(b.device) ?? return].clone()
+    let linked = s.folders_link() is .Some(_)
+    let now = v.time()
+    // Sin esto, nada vuelve a dibujar cuando se termina la paciencia.
+    if linked && b.folder is .None && !b.silent(now.to_u64() * 1000000) { v.after("quiet${b.asked}", 6100.0, .Tick) }
+    let why = folder_state(s, b, d.name, linked, now)
+    let title = if b.path.is_empty() { s.t("Carpetas de ${d.name}", "Folders on ${d.name}") } else { b.path[b.path.len() - 1].clone() }
+    let below = covered(v.env) + 16.0
+    v.col("page", native.Style { flex: 1.0, background: k.surface }) { v =>
+        v.col("top", native.Style { padding_x: SIDE, padding_top: 10.0, padding_bottom: 12.0, gap: 10.0 }) { v =>
+            v.col("head", native.Style { gap: 2.0 }) { v =>
+                v.role(.Header)
+                v.lines("title", title, 2, head_type(k.ink))
+                if !b.path.is_empty() { v.lines("path", std.text.join(b.path, " / "), 2, small_type(k.soft)) }
+            }
+            if linked && !b.path.is_empty() && b.folder is .Some(f) && f.snag is .None {
+                v.row("go", native.Style {}) { v => pill(mut v, "upload", .Some(.Up), s.t("Subir acá", "Upload here"), k.filled(), .Upload) }
+            }
+            if linked && b.folder is .Some(f) && f.cut { v.text("cut", s.t("Hay más de lo que se ve acá.", "There is more than what is shown here."), small_type(k.soft)) }
+            if !why.is_empty() { v.text("why", why, body_type(k.ink)) }
+        }
+        if why.is_empty() && b.folder is .Some(f) {
+            v.list("rows", f.entries.len(), entry_height(v.env), native.Style { flex: 1.0, padding_x: SIDE, padding_bottom: below }) { v, i => draw_entry(s, f.entries[i], k, mut v) }
+        }
     }
 }
 
@@ -274,6 +354,7 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
                 }
             }
         }
+        if s.status.known { draw_shares(s, k, mut v) }
         card(mut v, "motion", s.t("Movimiento", "Motion"), k) { v =>
             v.row("m", WRAP) { v =>
                 choice(mut v, "full", s.t("Completo", "Full"), s.prefs.motion is .Full, k, .Motion(.Full))
@@ -327,6 +408,24 @@ priv fn draw_settings(s: State, k: Look, mut v: native.View<Msg>) {
             v.text("what", s.t("Une este teléfono con tu PC directo, por tu propia red. No usa cuentas ni servidores, y no manda estadísticas. Solo al buscar una actualización le pregunta a GitHub.", "Links this phone and your PC directly, over your own network. No accounts, no servers and no statistics. Only when you check for updates does it ask GitHub."), body_type(k.ink))
             v.text("how", s.t("Escrita en Blood. Habla el protocolo de KDE Connect, con código propio.", "Written in Blood. It speaks KDE Connect's protocol, with its own code."), body_type(k.soft))
             v.text("care", s.t("Es experimental, nadie la auditó y depende de un compilador en desarrollo. Software libre, GPL-3.0-or-later.", "It is experimental, unaudited and depends on a compiler still in development. Free software, GPL-3.0-or-later."), body_type(k.soft))
+        }
+    }
+}
+
+priv fn draw_shares(s: State, k: Look, mut v: native.View<Msg>) {
+    card(mut v, "shares", s.t("Carpetas que comparto", "Folders I share"), k) { v =>
+        v.text("d", s.t("Solo se ven desde los equipos donde enciendas “Mis carpetas compartidas” en sus permisos. Quien las ve puede bajar archivos y dejar otros, no borrar ni cambiar. No compartas una carpeta con programas si no confiás en el otro equipo.", "Only devices where you turn on “My shared folders” in their permissions can see them. Whoever sees them can download files and leave others, not delete or change. Do not share a folder with programs unless you trust the other device."), body_type(k.soft))
+        for share in s.status.shares {
+            v.row("s${share.name}", native.Style { gap: 10.0, align: .Center, min_height: 48.0 }) { v =>
+                v.col("t", native.Style { grow: 1.0, shrink: 1.0, basis: 0.0 }) { v =>
+                    v.lines("n", share.name, 2, native.Style { weight: .Medium, ..body_type(k.ink) })
+                    if !share.ok { v.text("bad", s.t("No se puede leer ahora", "Cannot be read right now"), small_type(k.error)) }
+                }
+                round(mut v, "no", .Close, s.t("Dejar de compartir ${share.name}", "Stop sharing ${share.name}"), 48.0, Skin { bg: k.low, ink: k.soft }, .Unshare(share.name.clone()))
+            }
+        }
+        if s.status.shares.len() < aesy.core.MAX_SHARES {
+            v.row("go", native.Style {}) { v => pill(mut v, "add", .Some(.Plus), s.t("Agregar carpeta", "Add folder"), k.tonal(), .Access("share_folder")) }
         }
     }
 }

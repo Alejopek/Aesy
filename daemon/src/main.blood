@@ -3,18 +3,18 @@ namespace aesy.daemon
 // Variables que se leen: AESY_STATE (carpeta del estado) y AESY_NAME (nombre visible).
 
 /// Lo que este equipo entiende y lo que manda. Una función aparece acá recién cuando anda.
-priv const ACCEPTS: [str; 19] = [
+priv const ACCEPTS: [str; 21] = [
     aesy.core.FILES_PLUS, "aesy.beat", "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request"
     "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.notification", "kdeconnect.mousepad.request", "kdeconnect.mpris"
     "kdeconnect.mpris.request", "kdeconnect.systemvolume.request", "aesy.ring", "aesy.ringing", aesy.core.PICTURES, "aesy.picture.request"
-    "aesy.turn", "aesy.clips.request"
+    "aesy.turn", "aesy.clips.request", aesy.core.FOLDERS, "aesy.folder"
 ]
-priv const SENDS: [str; 23] = [
+priv const SENDS: [str; 25] = [
     aesy.core.FILES_PLUS, "aesy.beat", "kdeconnect.ping", "kdeconnect.battery", "kdeconnect.findmyphone.request", "kdeconnect.share.request"
     "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.notification.request", "kdeconnect.notification.reply"
     "kdeconnect.notification.action", "kdeconnect.mousepad.echo", "kdeconnect.mousepad.keyboardstate", "kdeconnect.mpris"
     "kdeconnect.mpris.request", "kdeconnect.systemvolume", "aesy.theme", "aesy.ring", "aesy.ringing", aesy.core.PICTURES
-    "aesy.picture.request", "aesy.turn.request", "aesy.clips"
+    "aesy.picture.request", "aesy.turn.request", "aesy.clips", aesy.core.FOLDERS, "aesy.folder"
 ]
 
 /// Desde 1716. Si KDE Connect está abierto, conviven: usa el puerto siguiente.

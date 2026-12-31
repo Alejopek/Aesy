@@ -40,6 +40,41 @@ data class TransferProgress(
 
 class TransferException(val why: String) : IOException(why)
 
+/** Sin `size` es una carpeta. `modified` en milisegundos. */
+data class FolderEntry(val name: String, val size: Long? = null, val modified: Long = 0)
+
+/** LI-1: cuánto se le acepta a cada equipo mientras espera al único hilo de las carpetas. */
+class AskGate {
+    private val listing = HashSet<String>()
+    private val recent = HashMap<String, ArrayDeque<Long>>()
+    private val takes = HashMap<String, Int>()
+
+    /** Un listado en espera y 8 por segundo. */
+    @Synchronized
+    fun list(id: String, now: Long): Boolean {
+        val times = recent.getOrPut(id) { ArrayDeque() }
+        while (times.isNotEmpty() && now - times.first() >= 1000) times.removeFirst()
+        if (times.size >= 8 || !listing.add(id)) return false
+        times.addLast(now)
+        return true
+    }
+
+    @Synchronized
+    fun listStarted(id: String) { listing.remove(id) }
+
+    /** `queued`: los que ya esperan para salir. */
+    @Synchronized
+    fun take(id: String, queued: Int): Boolean {
+        val waiting = takes[id] ?: 0
+        if (waiting + queued >= FilesCore.MAX_TAKES) return false
+        takes[id] = waiting + 1
+        return true
+    }
+
+    @Synchronized
+    fun takeDone(id: String) { takes[id] = (takes[id] ?: 1) - 1 }
+}
+
 object FilesCore {
     const val FIRST_PORT = 1739
     const val LAST_PORT = 1764
@@ -49,6 +84,12 @@ object FilesCore {
     const val STALL_TIMEOUT_MS = 30_000
     const val TELL_INTERVAL_MS = 100L
     const val MAX_UNSIZED = 1L shl 32
+    const val MAX_SHARES = 8
+    const val MAX_ENTRIES = 1000
+    const val MAX_ROWS = 5000
+    const val MAX_TAKES = 64
+    /** La compartida y todo lo que se puede bajar desde ella. */
+    const val MAX_PARTS = 17
 
     fun bindDataPort(from: Int = FIRST_PORT, to: Int = LAST_PORT): ServerSocket {
         var last: IOException? = null
@@ -82,6 +123,62 @@ object FilesCore {
         }
         return true
     }
+
+    /** CA-3: igual que `is_open_name` de `core`. No corrige: vale o no vale. */
+    fun isOpenName(name: String): Boolean {
+        if (name.isEmpty() || name.startsWith('.') || name.length > 200) return false
+        var i = 0
+        while (i < name.length) {
+            val c = name.codePointAt(i)
+            if (c < 0x20 || c in 0x7F..0x9F || c == '/'.code || c == '\\'.code || c in 0xD800..0xDFFF) return false
+            if (c == 0x061C || c == 0x200E || c == 0x200F || c in 0x2028..0x202E || c in 0x2066..0x2069) return false
+            i += Character.charCount(c)
+        }
+        return name.toByteArray(Charsets.UTF_8).size <= 200
+    }
+
+    /** Una ruta que llegó como lista de nombres; `null` si algo no vale. */
+    fun parts(value: JsonValue?): List<String>? {
+        val items = (value as? JsonArray)?.items ?: return null
+        if (items.size > MAX_PARTS) return null
+        return items.map { (it as? JsonStr)?.value?.takeIf(::isOpenName) ?: return null }
+    }
+
+    /** Por bytes, como compara Blood: el orden de `String` en Java es otro fuera del plano básico. */
+    private fun byName(a: String, b: String): Int {
+        val x = a.toByteArray(Charsets.UTF_8)
+        val y = b.toByteArray(Charsets.UTF_8)
+        for (i in 0 until minOf(x.size, y.size)) if (x[i] != y[i]) return (x[i].toInt() and 0xFF) - (y[i].toInt() and 0xFF)
+        return x.size - y.size
+    }
+
+    /** Como `Folder.arrange`: lo que queda y si hubo que cortar. */
+    fun arrange(entries: List<FolderEntry>): Pair<List<FolderEntry>, Boolean> {
+        val sorted = entries.sortedWith { a, b ->
+            when {
+                (a.size == null) != (b.size == null) -> if (a.size == null) -1 else 1
+                a.size != null && a.modified != b.modified -> b.modified.compareTo(a.modified)
+                else -> byName(a.name, b.name)
+            }
+        }
+        return sorted.take(MAX_ENTRIES) to (sorted.size > MAX_ENTRIES)
+    }
+
+    /** Como `share_names`: numerado si se repite. */
+    fun shareName(base: String, taken: Collection<String>): String {
+        var name = base
+        var n = 2
+        while (name in taken) name = "$base (${n++})"
+        return name
+    }
+
+    /** CA-1: lo que el otro pidió o dejó en una carpeta compartida necesita también ese permiso. */
+    fun mustCut(deviceId: String, shared: Boolean, files: Set<String>, browse: Set<String>): Boolean =
+        deviceId !in files || (shared && deviceId !in browse)
+
+    /** CA-5: lo que iba a una compartida y no se puede dejar ahí falla. Nunca cae en Descargas. */
+    fun <T> land(into: List<String>?, shared: (List<String>) -> T?, usual: () -> T): T =
+        if (into == null) usual() else shared(into) ?: throw TransferException("io")
 
     fun isWebUrl(url: String): Boolean {
         if (url.length > 8192) return false

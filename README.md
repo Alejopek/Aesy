@@ -32,6 +32,7 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 |---|---|
 | **Notifications** | See them on the PC grouped by app, with their pictures. Reply, use their buttons or dismiss them. |
 | **Files and folders** | Drag them onto the window, or share them from Android. Between two Aesy, folders keep their structure and the sender knows what arrived whole. On both you choose the folder they land in. |
+| **Shared folders** | From one device, look through the folders you chose to share on the other, download files and leave others there. Nothing gets deleted or overwritten. |
 | **Clipboard and text** | Copy on one side, paste on the other, and see the last things you copied on the PC from either one. Links open in the browser. |
 | **Touchpad and keyboard** | The phone moves the pointer, with two and three finger gestures, and types in any language. |
 | **Music and volume** | Control what is playing, in both directions, with its cover. |
@@ -42,7 +43,7 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 | **One look** | Material You colours that follow your desktop, and the phone changes with it. Arrange the cards your way, and choose from eight icons. English and Spanish. |
 
 It speaks KDE Connect's protocol, version 8, with its own code: it also pairs with KDE Connect on another PC. SMS, calls,
-remote commands, slides and browsing the phone's files are not there yet. [What works, and how it was checked](docs/PARIDAD.md).
+remote commands and slides are not there yet. [What works, and how it was checked](docs/PARIDAD.md).
 
 <div align="center">
 <picture>
@@ -77,7 +78,7 @@ compositor for protocols that Hyprland, Sway, niri and others have, and GNOME do
 On the phone, give Aesy access to notifications from its Settings. Android 13 and later grey it out for apps installed from a
 file: tap it anyway, then open Aesy's App info, and in the **⋮** menu choose *Allow restricted settings*.
 
-Then turn on what you want for each device: files, clipboard, touchpad and keyboard start off. If a firewall is running on the
+Then turn on what you want for each device: files, shared folders, clipboard, touchpad and keyboard start off. If a firewall is running on the
 PC, open UDP 1716 and TCP 1716 to 1764. Aesy can live next to KDE Connect.
 
 ## AI agents
@@ -93,8 +94,8 @@ app, title and text. All of that goes to the agent's provider. It cannot read th
 
 - What you send goes over TLS, straight from one device to the other. Each one remembers the other's certificate, and if it
   changes the connection is refused. Only the greeting that lets them find each other, with the device's name, is in the clear.
-- Permissions are set per device and per feature. Files, clipboard, touchpad and keyboard start off.
-- The service runs without root, inside a systemd sandbox: in your home it can only write to its own folder and to the one where files arrive.
+- Permissions are set per device and per feature. Files, shared folders, clipboard, touchpad and keyboard start off.
+- The service runs without root, inside a systemd sandbox: in your home it can only write to its own folder, to the one where files arrive and to the ones you share.
 - No telemetry. Two things use the internet, and you can see both in Settings: covers that a player only gives as a web
   address, and **Check for updates**, only when you tap it.
 

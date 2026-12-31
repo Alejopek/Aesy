@@ -2,9 +2,9 @@ namespace aesy.core
 
 /// Lo que se permite o se niega por equipo.
 @derive(Copy, Eq, Show)
-pub enum Feature { Battery, Ping, Find, Text, Files, Clipboard, Notifications, Input, Media, Volume, Theme }
+pub enum Feature { Battery, Ping, Find, Text, Files, Clipboard, Notifications, Input, Media, Volume, Theme, Browse }
 
-pub const FEATURES: [Feature; 11] = [.Battery, .Ping, .Find, .Text, .Files, .Clipboard, .Notifications, .Input, .Media, .Volume, .Theme]
+pub const FEATURES: [Feature; 12] = [.Battery, .Ping, .Find, .Text, .Files, .Browse, .Clipboard, .Notifications, .Input, .Media, .Volume, .Theme]
 
 pub fn Feature.name(f: Feature) -> str {
     match f {
@@ -19,6 +19,7 @@ pub fn Feature.name(f: Feature) -> str {
         .Media => "media",
         .Volume => "volume",
         .Theme => "theme",
+        .Browse => "browse",
     }
 }
 
@@ -47,6 +48,8 @@ pub struct File {
     pub folder: str = ""
     /// Propio de Aesy: después de los `size` bytes van 32 más con el SHA-256.
     pub sum: bool = false
+    /// Propio de Aesy (`FOLDERS`): en qué carpeta compartida de quien recibe tiene que quedar.
+    pub into: Vec<str> = []
 }
 
 /// Quien la anuncia entiende `File.folder` y `File.sum`.
@@ -189,6 +192,10 @@ pub enum Message {
     Link(str)
     File(File)
     Batch { files: u64, bytes: u64 }
+    /// Propios de Aesy: qué hay en una carpeta compartida, la respuesta, y el pedido de un archivo de ahí.
+    FolderAsk(Vec<str>)
+    Folder(Folder)
+    FileAsk(Vec<str>)
     /// `at` en milisegundos solo al conectar; en un cambio en vivo es 0.
     Clipboard { text: str, at: u64 }
     /// Propio de Aesy: el historial del portapapeles de la PC, recortado, y el pedido de uno entero.
@@ -240,6 +247,8 @@ pub fn Message.kind(m: Message) -> str {
         .Find => "kdeconnect.findmyphone.request",
         .Text(_) | .Link(_) | .File(_) => "kdeconnect.share.request",
         .Batch { .. } => "kdeconnect.share.request.update",
+        .FolderAsk(_) | .FileAsk(_) => FOLDERS,
+        .Folder(_) => "aesy.folder",
         .Clipboard { at, .. } => if at == 0 { "kdeconnect.clipboard" } else { "kdeconnect.clipboard.connect" },
         .ClipsAsk | .ClipTake(_) => "aesy.clips.request",
         .Clips(_) => "aesy.clips",
@@ -271,7 +280,7 @@ pub fn Message.feature(m: Message) -> Feature {
         .Battery(_) | .TurnAsk(_) | .Turn { .. } => .Battery,
         .Find | .Ring(_) | .Ringing(_) => .Find,
         .Text(_) | .Link(_) => .Text,
-        .File(_) | .Batch { .. } => .Files,
+        .File(_) | .Batch { .. } | .FolderAsk(_) | .Folder(_) | .FileAsk(_) => .Files,
         .Clipboard { .. } | .ClipsAsk | .Clips(_) | .ClipTake(_) => .Clipboard,
         .Notice(_) | .NoticeGone(_) | .NoticesAsk | .NoticeDismiss(_) | .NoticeReply { .. } | .NoticeAct { .. } => .Notifications,
         .Input(_) | .InputDone(_) | .Keyboard(_) => .Input,
@@ -280,5 +289,15 @@ pub fn Message.feature(m: Message) -> Feature {
         .Theme(_) => .Theme,
         .PictureAsk { of, .. } => of.feature(),
         .Picture(p) => p.of.feature(),
+    }
+}
+
+/// CA-1: si hace falta, además, haber encendido que ese equipo mire las carpetas de acá.
+pub fn Message.opens_here(m: Message, incoming: bool) -> bool {
+    match m {
+        .FolderAsk(_) | .FileAsk(_) => incoming,
+        .Folder(_) => !incoming,
+        .File(f) => incoming && !f.into.is_empty(),
+        _ => false,
     }
 }

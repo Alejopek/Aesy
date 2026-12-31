@@ -36,7 +36,18 @@ extern service Disk {
 priv const KEEP_SIZE: i32 = 1
 
 /// Un archivo que espera su turno. Va de a uno por equipo, en orden.
-struct Job { no: u64 = 0, device: str, path: str, folder: str, name: str, nested: bool }
+struct Job {
+    no: u64 = 0
+    device: str
+    path: str
+    folder: str
+    name: str
+    nested: bool
+    /// De una carpeta compartida de acá, porque lo pidió el otro equipo.
+    shared: Vec<str> = []
+    /// A cuál de las compartidas de allá va.
+    into: Vec<str> = []
+}
 
 linear struct Transfer {
     no: u64
@@ -61,6 +72,10 @@ linear struct Transfer {
     /// Uno u otro, y ninguno al terminar.
     listener: Vec<std.os.Fd>
     wire: Vec<Wire>
+    /// La carpeta compartida donde se escribe: abierta, así nadie la cambia por otra a mitad de camino (CA-4).
+    place: Vec<std.os.Fd>
+    /// Sale de una compartida de acá o entra en ella: corta también si se apaga ese permiso.
+    shared: bool = false
     sent: bool = false
     until: u64
     told_at: u64 = 0
@@ -154,17 +169,19 @@ fn Daemon.next_transfer(mut d: Daemon) -> u64 {
 /// PE-2 también mientras dura: si se apaga el permiso o se desempareja, se corta lo que esté en curso.
 fn Daemon.recheck_transfers(mut d: Daemon, at: aesy.core.Now) needs { World } {
     let allowed = [v.id.clone() for v in d.core.views(at) if v.paired && v.allowed.contains(.Files)]
+    let browsing = [v.id.clone() for v in d.core.views(at) if v.paired && v.allowed.contains(.Browse)]
     for i in 0..d.transfers.len_linear() {
-        if !d.transfers[i].over && !allowed.contains(d.transfers[i].device) { d.give_up(at, i, .Denied) }
+        let still = allowed.contains(d.transfers[i].device) && (!d.transfers[i].shared || browsing.contains(d.transfers[i].device))
+        if !d.transfers[i].over && !still { d.give_up(at, i, .Denied) }
     }
-    d.jobs.retain { job => allowed.contains(job.device) }
+    d.jobs.retain { job => allowed.contains(job.device) && (job.shared.is_empty() || browsing.contains(job.device)) }
 }
 
 // Enviar
 
 /// Empiezan en la vuelta siguiente: quien los pidió recibe la respuesta antes que los avances.
 /// Devuelve el número del primero y cuántos son: los demás siguen en orden.
-fn Daemon.send_paths(mut d: Daemon, id: str, paths: Vec<str>) -> Result<(u64, u64), str> needs { World } {
+fn Daemon.send_paths(mut d: Daemon, id: str, paths: Vec<str>, into: Vec<str>) -> Result<(u64, u64), str> needs { World } {
     let found: Vec<Job> = []
     for path in paths {
         if !path.starts_with("/") { return .Err("bad") }
@@ -174,7 +191,7 @@ fn Daemon.send_paths(mut d: Daemon, id: str, paths: Vec<str>) -> Result<(u64, u6
     if d.core.channel(id) is .None { return .Err("offline") }
     if d.jobs.len() + found.len() > MAX_JOBS { return .Err("busy") }
     let first = d.last_transfer + 1
-    for i in 0..found.len() { found[i].no = d.next_transfer() }
+    for i in 0..found.len() { found[i].no = d.next_transfer(); found[i].into = into.clone() }
     let count = found.len()
     d.jobs.append_move(move found)
     .Ok((first, count))
@@ -188,7 +205,10 @@ fn Daemon.start_jobs(mut d: Daemon, at: aesy.core.Now, mut queue: Vec<aesy.core.
         for k in 0..d.transfers.len_linear() { if !d.transfers[k].incoming && d.transfers[k].device == device { busy = true } }
         if busy { i += 1; continue }
         let job = d.jobs.remove(i) ?? return
-        if (try d.offer(at, job, mut queue)) is .Err(why) { d.publish_failure(job.no, job.device, job.name, false, why) }
+        if (try d.offer(at, job, mut queue)) is .Err(why) {
+            if job.shared.is_empty() { d.publish_failure(job.no, job.device, job.name, false, why) }
+            else { let _ = d.core.send(at, job.device, .Folder(aesy.core.Folder { path: job.shared.clone(), snag: .Some(.Gone) }), mut queue) }
+        }
     }
 }
 
@@ -203,7 +223,8 @@ priv fn listen_data() -> (std.os.Fd, u16) needs { std.sys.Net } fails { Trouble 
 fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.core.Action>) needs { World } fails { Trouble } {
     let .Some((cert, host)) = d.core.channel(job.device) else { fail Trouble.Offline }
     let how: std.sys.OpenHow = if job.nested { .ReadNonBlockNoFollow } else { .ReadNonBlock }
-    let .Ok(file) = (try std.sys.Fs.open(job.path, how)) else { fail Trouble.Io }
+    if !job.into.is_empty() && !d.core.accepts(job.device, aesy.core.FOLDERS) { fail Trouble.Unsupported }
+    let file = if job.shared.is_empty() { try { std.sys.Fs.open(job.path, how)? } catch { _ => fail Trouble.Io } } else { open_shared(job.shared)? }
     errdefer std.sys.Fs.close_quiet(move file)
     let .Ok(st) = (try std.sys.Fs.stat_fd(file)) else { fail Trouble.Io }
     let .Some(name) = aesy.core.safe_name(job.name) else { fail Trouble.Io }
@@ -211,7 +232,7 @@ fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.
     let sum = d.core.accepts(job.device, aesy.core.FILES_PLUS)
     let folder = if sum { aesy.core.safe_folder(job.folder) ?? "" } else { "" }
     let modified = Option.Some(std.num.max(st.modified.ns / 1_000_000, 0).to_u64())
-    let message = aesy.core.File { name: name.clone(), payload: .None, modified, folder, sum }
+    let message = aesy.core.File { name: name.clone(), payload: .None, modified, folder, sum, into: job.into.clone() }
     if st.len == 0 {
         d.core.send(at, job.device, .File(message), mut queue).map_err { move e => refused(e) }?
         std.sys.Fs.close_quiet(move file)
@@ -232,8 +253,8 @@ fn Daemon.offer(mut d: Daemon, at: aesy.core.Now, job: Job, mut queue: Vec<aesy.
     let listeners = Vec.new_linear<std.os.Fd>()
     listeners.push_linear(move listener)
     d.transfers.push_linear(Transfer {
-        no, device: job.device.clone(), name, incoming: false, path: job.path.clone(), size: .Some(st.len), stamp: st.modified.ns, host, cert
-        file, sum, digest, tail: std.bytes.Bytes.new(), listener: listeners, wire: Vec.new_linear<Wire>(), until: at.mono + OFFER_MS
+        no, device: job.device.clone(), name, incoming: false, path: if job.shared.is_empty() { job.path.clone() } else { std.sys.Fs.read_link(here(file)) ?? "" }, size: .Some(st.len), stamp: st.modified.ns, host, cert
+        file, sum, digest, tail: std.bytes.Bytes.new(), listener: listeners, wire: Vec.new_linear<Wire>(), place: Vec.new_linear<std.os.Fd>(), shared: !job.shared.is_empty(), until: at.mono + OFFER_MS
     })
     d.publish_transfer(d.transfers.len_linear() - 1, "active", .None)
 }
@@ -265,10 +286,22 @@ fn Daemon.fetch(mut d: Daemon, at: aesy.core.Now, id: str, f: aesy.core.File) ne
     let active: u64 = 0
     for i in 0..d.transfers.len_linear() { if d.transfers[i].incoming && d.transfers[i].device == id { active += 1 } }
     if active >= MAX_INCOMING { fail Trouble.Busy }
-    try { std.sys.Fs.make_dir_all(d.downloads)? } catch { e => fail trouble_of(e) }
-    let dir = try { enter_folder(d.downloads, f.folder)? } catch { std.sys.IoError { kind, path } => fail trouble_of(std.sys.IoError { kind, path }), e => fail e }
+    let place = Vec.new_linear<std.os.Fd>()
+    errdefer close_place(move place)
+    // CA-5: si esa carpeta no está, no se cambia por otra.
+    let base = if f.into.is_empty() {
+        try { std.sys.Fs.make_dir_all(d.downloads)? } catch { e => fail trouble_of(e) }
+        d.downloads.clone()
+    } else {
+        let fd = open_shared_folder(f.into)?
+        let path = here(fd)
+        place.push_linear(move fd)
+        path
+    }
+    let dir = try { enter_folder(base, f.folder)? } catch { std.sys.IoError { kind, path } => fail trouble_of(std.sys.IoError { kind, path }), e => fail e }
     let .Some(payload) = f.payload else {
-        let path = try { reserve(dir, f.name)? } catch { _ => fail Trouble.Io }
+        let path = try { real_path(reserve(dir, f.name)?)? } catch { _ => fail Trouble.Io }
+        close_place(move place)
         d.publish_done(d.next_transfer(), id, f.name, true, path)
         d.notify_file(at, id, f.name, path)
         return
@@ -286,7 +319,7 @@ fn Daemon.fetch(mut d: Daemon, at: aesy.core.Now, id: str, f: aesy.core.File) ne
     wires.push_linear(move wire)
     d.transfers.push_linear(Transfer {
         no, device: id.clone(), name: f.name.clone(), incoming: true, path, dir, size: payload.size, modified: f.modified, host, cert
-        file, sum: f.sum && payload.size is .Some(_), digest, tail: std.bytes.Bytes.new(), listener: Vec.new_linear<std.os.Fd>(), wire: wires
+        file, sum: f.sum && payload.size is .Some(_), digest, tail: std.bytes.Bytes.new(), listener: Vec.new_linear<std.os.Fd>(), wire: wires, place, shared: !f.into.is_empty()
         until: at.mono + OFFER_MS
     })
     d.publish_transfer(d.transfers.len_linear() - 1, "active", .None)
@@ -446,7 +479,7 @@ fn Daemon.complete(mut d: Daemon, at: aesy.core.Now, i: u64) needs { World } {
             let path = reserve(d.transfers[i].dir, d.transfers[i].name)?
             errdefer { let _ = try std.sys.Fs.remove(path) }
             std.sys.Fs.rename(temp, path)?
-            d.transfers[i].path = path
+            d.transfers[i].path = real_path(path)?
         } catch { _ => { d.give_up(at, i, .Io); return } }
     }
     d.transfers[i].wire[0].finish(mut d.poller)
@@ -490,7 +523,8 @@ fn Daemon.cancel(mut d: Daemon, at: aesy.core.Now, no: Option<u64>, id: str) -> 
 }
 
 fn Transfer.free(move t: Transfer, mut poller: std.sys.Poller) needs { World } {
-    let Transfer { file, digest, listener, wire, .. } = move t
+    let Transfer { file, digest, listener, wire, place, .. } = move t
+    close_place(move place)
     std.sys.Fs.close_quiet(move file)
     digest.free()
     listener.drain_with { move fd => { let _ = try std.sys.Poll.deregister_fd(mut poller, fd.borrow()); std.sys.Net.close_quiet(move fd) } }

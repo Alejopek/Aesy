@@ -8,7 +8,7 @@ priv const GAP: f32 = 14.0
 priv const GUTTER: f32 = 16.0
 
 @derive(Copy, Eq, Show)
-enum Card { Mirror, Clips, Media, Transfers, Notices, Permits }
+enum Card { Mirror, Clips, Media, Transfers, Notices, Folders, Permits }
 
 /// Una fila: columnas de izquierda a derecha, y en cada una sus tarjetas de arriba abajo.
 @derive(Eq, Show)
@@ -25,16 +25,16 @@ struct Spot { card: Card, row: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0
 @derive(Copy)
 struct Seat { row: u64, col: u64, at: u64 }
 
-priv fn every() -> Vec<Card> { [.Mirror, .Clips, .Media, .Transfers, .Notices, .Permits] }
+priv fn every() -> Vec<Card> { [.Mirror, .Clips, .Media, .Transfers, .Notices, .Folders, .Permits] }
 
 fn usual() -> Vec<Row> {
-    [alone(.Mirror), alone(.Clips), Row { cols: [[.Media, .Transfers], [.Notices]] }, alone(.Permits)]
+    [alone(.Mirror), alone(.Clips), Row { cols: [[.Media, .Transfers], [.Notices]] }, alone(.Folders), alone(.Permits)]
 }
 
 priv fn alone(c: Card) -> Row { Row { cols: [[c]] } }
 
 fn Card.name(c: Card) -> str {
-    match c { .Mirror => "mirror", .Clips => "clips", .Media => "media", .Transfers => "transfers", .Notices => "notices", .Permits => "permits" }
+    match c { .Mirror => "mirror", .Clips => "clips", .Media => "media", .Transfers => "transfers", .Notices => "notices", .Folders => "folders", .Permits => "permits" }
 }
 
 fn card_named(name: str) -> Option<Card> {
@@ -309,6 +309,7 @@ fn State.shows(s: State, d: aesy.model.Device) -> Vec<Card> {
     if linked && d.allows("media") && d.current() is .Some(p) && (!(p.title ?? "").is_empty() || p.playing == .Some(true)) { out.push(.Media) }
     if s.model.transfers.any({ t => t.device == d.id }) { out.push(.Transfers) }
     if linked && d.allows("notifications") && !d.notices.is_empty() { out.push(.Notices) }
+    if browsable(d) { out.push(.Folders) }
     out.push(.Permits)
     out
 }
