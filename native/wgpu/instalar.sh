@@ -2,6 +2,8 @@
 # Compila wgpu-native v29.0.1.1 para la ventana y lo deja en ~/.local/wgpu-native. Hace falta cargo y Clang.
 # No se usa el que publican: pide de entrada 220 MB de memoria de video, y no hay forma de elegir otra cosa desde afuera.
 # Con esta única línea cambiada son 45, con el mismo gasto de CPU y GPU.
+# Va solo con Vulkan, que es lo único que Blood usa para dibujar: con OpenGL adentro, abrirla carga los controladores de
+# todas las marcas instaladas (NVIDIA, LLVM) y son 25 MB más.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 destino=$HOME/.local/wgpu-native
@@ -24,7 +26,7 @@ patch -d "$arma/fuente" -p1 <<'PARCHE'
 PARCHE
 # La versión de Rust que fija el proyecto es la mínima; con esto `rustup` no descarga otra.
 rm -f -- "$arma/fuente/rust-toolchain.toml"
-(cd "$arma/fuente" && CARGO_TARGET_DIR="$arma/target" cargo build --release --locked)
+(cd "$arma/fuente" && CARGO_TARGET_DIR="$arma/target" cargo build --release --locked --no-default-features --features wgsl,vulkan)
 # Se copia al lado y se cambia de una vez: si se corta o no hay lugar, queda la que estaba.
 poner() { install -D -m "$1" -- "$2" "$3.nuevo" && mv -f -- "$3.nuevo" "$3"; }
 poner 644 "$arma/webgpu.h" "$destino/include/webgpu/webgpu.h"

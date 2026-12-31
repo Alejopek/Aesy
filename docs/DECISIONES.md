@@ -334,6 +334,12 @@ La biblioteca publicada reserva de entrada unos 220 MB de memoria de video, que 
 GPU quedan igual. Alternativas: usar OpenGL, que no es seguro que dé una ventana transparente, o dejarlo. La
 biblioteca publicada también sirve: solo gasta más.
 
+Desde la 0.3.0 se compila además sin OpenGL. Blood pide Vulkan para dibujar, pero al empezar arranca todos los métodos, y
+OpenGL carga los controladores de cada marca instalada aunque no haya una placa de esa marca. En una notebook con Intel y el
+paquete de NVIDIA, la ventana pasa de 60 a 35 MB (PSS). Las mismas nueve pantallas difieren entre bibliotecas lo mismo que
+cada una consigo misma, que es lo que se mueve; con vidrio y todo en movimiento, el procesador queda igual. No se pierde nada: sin
+Vulkan la ventana tampoco abría antes. Bajar más tocando el asignador de memoria se probó y no cambia.
+
 ## 2026-12-30 · El lector de avisos se reconecta solo
 
 Al actualizar la app, HyperOS dejó el lector de avisos sin conectar aunque el permiso seguía dado: sin avisos ni música

@@ -9,7 +9,7 @@ tiene pruebas propias.
 | `native/wayland` | C | 705 | Puntero, teclado y portapapeles piden pasar descriptores por el socket de Wayland, y `std` no sabe hacerlo | `native/wayland/test.sh`, `pruebas/escritorio.sh` |
 | `native/drop` | C | 448 | `pkg/ui` no recibe lo que se arrastra desde otra ventana en Linux | `native/drop/test.sh` |
 | `native/glass` | C | 62 | `pkg/ui` pide siempre una ventana opaca y no deja elegir otra cosa. Cambia dos valores de lo que ya le pasa a wgpu | Falta: necesita placa y compositor. Se mira a mano en un Hyprland de prueba |
-| `native/wgpu` | — | 1 | `wgpu-native` reserva 220 MB de video y no deja elegir. No es código nuestro: es su versión publicada con una línea cambiada | Se mide con la ventana abierta |
+| `native/wgpu` | — | 1 | `wgpu-native` reserva 220 MB de video y no deja elegir. No es código nuestro: es su versión publicada con una línea cambiada y solo con Vulkan | Se mide con la ventana abierta |
 | `mobile/modules` | Kotlin | 6260 | Android exige sus propias clases para servicios, permisos, avisos, sesiones multimedia y tiles, y la clave vive en Android Keystore. El touchpad es una vista nativa: Blood Native entrega un dedo por vez y descarta los otros. `AesyInk` pinta los contornos que calcula Blood: el dibujo de Blood Native en Android gastaba un núcleo entero | `test.sh` y `test-touchpad.sh` |
 
 El puente con Android (`mobile/bridge`) no tiene C: Blood exporta los símbolos JNI. Tampoco lo tienen D-Bus,
