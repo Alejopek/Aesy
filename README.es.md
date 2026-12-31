@@ -38,6 +38,7 @@ Notificaciones, archivos, portapapeles, música y un touchpad entre Android y Li
 | **Pantalla y cámaras** | Ves la pantalla del teléfono en la PC y, desde Android 12, también sus cámaras. En Hyprland la imagen gira con el teléfono. Usa [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 o más nuevo, que necesita la depuración USB. |
 | **Encontrar el teléfono** | Suena aunque esté en silencio, y cualquiera de los dos lados lo calla. |
 | **Fuera de casa** | Si los dos equipos usan la misma cuenta de [Tailscale](https://tailscale.com), se encuentran solos. |
+| **Agentes de IA** | `aesy mcp` deja que un asistente pregunte por el teléfono, solo para leer. [Cómo se enciende](#agentes-de-ia). |
 | **Una sola cara** | Colores Material You que siguen a tu escritorio, y el teléfono cambia con él. Ocho íconos para elegir. En español y en inglés. |
 
 Habla el protocolo 8 de KDE Connect con código propio: también se empareja con el KDE Connect de otra PC. Todavía faltan SMS,
@@ -78,6 +79,15 @@ un archivo: tocalo igual, abrí la información de la app y, en el menú **⋮**
 
 Después encendé lo que quieras para cada equipo: archivos, portapapeles, touchpad y teclado empiezan apagados. Si tenés un
 firewall en la PC, abrí UDP 1716 y TCP 1716 a 1764. Aesy puede convivir con KDE Connect.
+
+## Agentes de IA
+
+`aesy mcp` es un servidor [MCP](https://modelcontextprotocol.io). En Claude Code se agrega con `claude mcp add aesy -- aesy mcp`;
+en otros clientes, el programa es `aesy` y el argumento `mcp`.
+
+Viene **apagado**: se enciende en Aesy → Ajustes → Agente de IA, y los avisos aparte. Encendido, comparte el nombre, tipo,
+conexión y batería de tus equipos, lo que suena y las transferencias en curso; con los avisos, también la app, el título y el
+texto de cada uno. Todo eso se va al proveedor del agente. No puede leer el portapapeles, mandar, contestar ni borrar nada.
 
 ## Seguridad y privacidad
 

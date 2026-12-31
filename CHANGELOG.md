@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 · sin publicar
+
+Changes for the PC. *Cambios para la PC.*
+
+- Move the cards by dragging them by their name, or with the buttons that appear when you click it. The order is remembered. *Mover
+  las tarjetas arrastrándolas del nombre, o con los botones que aparecen al tocarlo. El orden se recuerda.*
+- `aesy mcp`: an AI agent can ask about your devices. It can only look, it starts off, and reading notifications is a separate switch in
+  Settings. *Un agente de IA puede preguntar por tus equipos. Solo mira, viene apagado, y leer los avisos se enciende aparte en
+  Ajustes.*
+- The window uses about 25 MB less memory and opens faster on PCs with several graphics drivers installed. *La ventana usa unos 25 MB
+  menos y abre más rápido en PCs con controladores gráficos de varias marcas.*
+- `aesy` finds the service even when it is started without the session's variables. *`aesy` encuentra el servicio aunque lo abran sin
+  las variables de la sesión.*
+
 ## 0.2.0 · 2026-12-30
 
 - Clipboard history of the PC, in the window and on the phone: the last 30 texts of the day, kept only in memory. Android does not

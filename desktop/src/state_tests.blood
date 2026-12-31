@@ -225,6 +225,14 @@ test "las preferencias rotas vuelven a lo de fábrica y las buenas se guardan en
     for bad in ["", "{", "[]", "{\"motion\":\"otra\",\"icon\":\"../x\"}"] { assert Prefs.parse(bad, true) == Prefs { spanish: true } }
 }
 
+test "AG-1: apagar el agente apaga también los avisos, y volver a encenderlo no los trae" {
+    let s = fresh()
+    press(mut s, .Agent(aesy.model.Agent { on: true, notices: true }))
+    assert s.agent.notices && s.wishes.any({ w => w is .Agent })
+    press(mut s, .Agent(aesy.model.Agent.parse(std.bytes.of_str(aesy.model.Agent { notices: true }.encode()))))
+    assert s.agent == aesy.model.Agent {}
+}
+
 test "descartar todas pide mantener apretado, o Enter dos veces" {
     let s = fresh()
     let _ = hear(mut s, "{\"event\":\"devices\",\"devices\":[${device_json(A, true, true)}]}", 0)

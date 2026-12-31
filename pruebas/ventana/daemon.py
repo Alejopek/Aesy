@@ -127,6 +127,8 @@ def main():
             asked = json.loads(line)
             if asked["do"] == "watch":
                 out += SCENES[scene]
+            if asked["do"] == "mcp_end":
+                out = [{"ok": False, "why": "bad"}]
             if asked["do"] == "picture":
                 out.append(PICTURES[asked["key"]])
             client.sendall("".join(json.dumps(o, ensure_ascii=False) + "\n" for o in out).encode())

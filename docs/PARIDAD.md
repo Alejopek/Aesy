@@ -47,6 +47,7 @@ Google contra el daemon y la ventana reales: no dice nada de HyperOS, del Wi-Fi 
 | Tailscale | ninguno | Encuentra a los equipos propios fuera de casa |
 | Carpetas enteras y confirmación | `aesy.files` | Se conserva la estructura y el que manda sabe que llegó completo |
 | Colores compartidos | `aesy.theme` | El teléfono usa la paleta de la PC y cambia con ella |
+| Preguntas de un agente de IA | ninguno (`aesy mcp`) | Estado y avisos, solo lectura y apagado de entrada. Con un servicio de mentira (`pruebas/mcp.sh`) y Claude Code contestando con esos datos. Con el Redmi conectado: 1 ms por pregunta, mirando solo cantidades |
 | Latido | `aesy.beat` | Nota una conexión muerta y despierta al teléfono |
 
 Se anuncian como capacidades: con un KDE Connect oficial no se mandan.

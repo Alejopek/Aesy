@@ -12,6 +12,16 @@ test "LI-5: un equipo que repite o inventa reproductores no llena la memoria" {
 
 priv fn hear(mut m: Model, line: str) { let _ = m.apply(std.json.Value.parse(line) catch { _ => .Null }, 0) }
 
+test "AG-1: el agente empieza apagado, y lo roto o a medias no enciende nada" {
+    for a in [Agent {}, Agent { on: true }, Agent { on: true, notices: true }] { assert Agent.parse(std.bytes.of_str(a.encode())) == a }
+    for bad in ["", "{", "[]", "true", "{\"on\":1}", "{\"on\":\"true\"}", "{\"notices\":true}", "{\"on\":false,\"notices\":true}"] { assert Agent.parse(std.bytes.of_str(bad)) == Agent {} }
+    assert Agent.parse(std.bytes.of_str("{\"on\":true,\"notices\":1}")) == Agent { on: true }
+    let big = "{\"on\":true,\"x\":\""
+    for _ in 0..500 { big.push("0123456789") }
+    assert Agent.parse(std.bytes.of_str("$big\"}")) == Agent {}
+    assert Agent { notices: true }.encode() == Agent {}.encode()
+}
+
 test "un cambio de volumen toca solo lo que trae" {
     let m = Model {}
     hear(mut m, "{\"event\":\"devices\",\"devices\":[{\"id\":\"a\",\"paired\":true,\"online\":true}]}")

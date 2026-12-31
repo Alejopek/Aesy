@@ -41,6 +41,7 @@ inseguro. Se reduce con sanitizers, fuzzing y dejando las claves fuera de su mem
    ejecutar nada.
 8. Sockets de otros programas de la PC que se leen: MPRIS, Quickshell (qué reproductor está elegido en Caelestia) y
    `tailscaled` (qué equipos hay).
+9. La entrada y la salida estándar de `aesy mcp`, del lado de un agente de IA.
 
 ## Reglas
 
@@ -193,6 +194,30 @@ impide preparar una colisión de antemano, y los límites PA-2 y PA-3 acotan los
   `github.com`, sin seguir a dónde manda y sin leer ningún contenido: GitHub ve la dirección de internet del equipo y nada
   de Aesy. La respuesta tiene que ser una versión de este repositorio, con tres números; si no, se descarta. Aesy no baja
   ni instala nada: abre la página en el navegador.
+
+### Agente de IA
+
+`aesy mcp` le deja a un asistente preguntar por el teléfono (MCP por la entrada y la salida estándar). Frontera nueva: lo
+que entra por la entrada estándar lo escribe un programa guiado por un modelo, y lo que sale se va a su proveedor.
+
+- **AG-1.** Empieza apagado. El permiso es `agente.json` (`{"on":true,"notices":false}`) en la carpeta de ajustes. Si
+  falta, no se puede leer, pesa más de 4 KiB o no es JSON, todo está apagado. Un campo que no es booleano vale apagado, y
+  `notices` sin `on` no vale. Apagado, no se conecta siquiera al servicio. **Límite:** la carpeta sale de `XDG_CONFIG_HOME`; si
+  el agente arranca `aesy mcp` sin esa variable y la persona la tiene cambiada, vale el `agente.json` de `~/.config/aesy`.
+- **AG-2.** El permiso se lee en cada llamada: apagarlo corta en la siguiente, sin reiniciar nada.
+- **AG-3.** Solo lectura. No hay herramienta para el portapapeles, ni para mandar, borrar, contestar, hacer sonar o
+  emparejar. De los equipos se cuentan solo los emparejados.
+- **AG-4.** Un aviso lo escribe otra persona y puede traer órdenes para el agente. Los textos ajenos van en campos JSON
+  propios, nunca dentro de una frase nuestra, y el resultado dice que son datos de terceros y no instrucciones.
+  **Límite:** eso ayuda pero no lo garantiza; por eso no hay ninguna herramienta que haga algo (AG-3).
+- **AG-5.** Línea de entrada de hasta 64 KiB (lo que sobra se descarta sin guardarlo), profundidad JSON de LI-1, hasta 50
+  avisos, cada texto recortado sin partir un carácter y el resultado entero hasta 64 KiB.
+- **AG-6.** El servicio tiene 5 s para contar lo que sabe; si no, la llamada falla. Nada de lo que pasa por acá se escribe
+  en un registro ni en la salida de errores (RE-1).
+
+**Límite:** un agente que ya puede correr comandos como la persona puede usar `aesy watch` o hablarle al socket (LO-2), y
+también cambiar `agente.json`. El interruptor vale para el que solo tiene MCP, y evita entregarle los avisos sin querer. Y
+lo que el agente lee se va a su proveedor.
 
 ## Pruebas de regresión obligatorias
 

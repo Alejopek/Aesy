@@ -2,6 +2,6 @@
 Package {
     name: "aesy.cli"
     entry: "aesy.cli.main"
-    caps: [.Net, .Env, .Fs, .Stdio]
-    deps: [Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }]
+    caps: [.Net, .Env, .Fs, .Stdio, .Clock]
+    deps: [Dep { name: "aesy.core", source: .Path { path: "../core" }, caps: [] }, Dep { name: "aesy.model", source: .Path { path: "../model" }, caps: [] }]
 }

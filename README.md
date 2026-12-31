@@ -38,6 +38,7 @@ Notifications, files, clipboard, music and a touchpad between Android and Linux,
 | **Screen and cameras** | See the phone's screen and, from Android 12, its cameras on the PC. On Hyprland the picture turns with the phone. It uses [scrcpy](https://github.com/Genymobile/scrcpy) 2.2 or later, which needs USB debugging. |
 | **Find my phone** | It rings even when silenced, and either side can stop it. |
 | **Away from home** | If both devices use the same [Tailscale](https://tailscale.com) account, they find each other. |
+| **AI agents** | `aesy mcp` lets an assistant ask about your phone, read-only. [How to turn it on](#ai-agents). |
 | **One look** | Material You colours that follow your desktop, and the phone changes with it. Eight icons to choose from. English and Spanish. |
 
 It speaks KDE Connect's protocol, version 8, with its own code: it also pairs with KDE Connect on another PC. SMS, calls,
@@ -78,6 +79,15 @@ file: tap it anyway, then open Aesy's App info, and in the **⋮** menu choose *
 
 Then turn on what you want for each device: files, clipboard, touchpad and keyboard start off. If a firewall is running on the
 PC, open UDP 1716 and TCP 1716 to 1764. Aesy can live next to KDE Connect.
+
+## AI agents
+
+`aesy mcp` is an [MCP](https://modelcontextprotocol.io) server. In Claude Code, add it with `claude mcp add aesy -- aesy mcp`;
+in other clients, the command is `aesy` and the argument `mcp`.
+
+It starts **off**: turn it on in Aesy → Settings → AI agent, with notifications as a separate switch. Once on, it shares your
+devices' name, type, connection and battery, what is playing and the transfers in progress; with notifications, also each one's
+app, title and text. All of that goes to the agent's provider. It cannot read the clipboard, send, reply or delete anything.
 
 ## Security and privacy
 

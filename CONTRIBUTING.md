@@ -28,12 +28,12 @@ The packages are made inside a throwaway Ubuntu 24.04 container: `paquetes/ubunt
 ## Test
 
 ```sh
-blood test core                              # and model, theme, sound, daemon, desktop, linux/dbus…
+blood test core                              # and model, theme, sound, daemon, desktop, cli, linux/dbus…
 (cd mobile && bash compartir.sh && npx blood-native test)
 mobile/modules/aesy/test.sh                  # the Kotlin side, against a real server
 native/tls/test.sh                           # and drop, wayland: the C, with sanitizers
 pruebas/red.sh pruebas/hostil.sh             # and archivos, escritorio, convivir, tailscale, dos-caminos, oficial, velocidad
-pruebas/servicio.sh && pruebas/instalador.sh && pruebas/otro-usuario.sh
+pruebas/mcp.sh && pruebas/servicio.sh && pruebas/instalador.sh && pruebas/otro-usuario.sh
 ```
 
 The network tests run in a virtual network, without root and without touching yours.

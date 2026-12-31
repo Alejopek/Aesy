@@ -158,6 +158,25 @@ priv fn landing(s: State, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
+/// Los avisos van aparte: los escribe otra gente, y lo que el agente lee se va a su proveedor (AG-1).
+priv fn agent(s: State, k: Look, mut v: ui.View<Msg>) {
+    let a = s.agent
+    card(mut v, "agent", s.t("Agente de IA", "AI agent"), k) { v =>
+        v.row("on", ui.Box { gap: 14.0, align: .Center }) { v =>
+            write(mut v, "d", s.t("Que un agente pueda preguntar por tus equipos: batería, conexión, qué suena y qué se está pasando. Solo mira.", "Let an agent ask about your devices: battery, connection, what is playing and what is being sent. It can only look."), 13.5, PLAIN, k.ink)
+            v.space()
+            toggle(mut v, "s", s.t("Agente de IA", "AI agent"), a.on, k, .Agent(aesy.model.Agent { on: !a.on }))
+        }
+        if !a.on { return }
+        v.row("notices", ui.Box { gap: 14.0, align: .Center }) { v =>
+            write(mut v, "d", s.t("También leer las notificaciones. Lo que lea le llega a la empresa del agente, y un mensaje ajeno podría intentar darle órdenes.", "Also read notifications. What it reads reaches the company behind the agent, and someone else's message could try to give it orders."), 13.5, PLAIN, k.ink)
+            v.space()
+            toggle(mut v, "s", s.t("Leer las notificaciones", "Read notifications"), a.notices, k, .Agent(aesy.model.Agent { on: true, notices: !a.notices }))
+        }
+        write(mut v, "how", s.t("Se agrega como servidor MCP con esta orden: aesy mcp", "Add it as an MCP server with this command: aesy mcp"), 13.0, PLAIN, k.soft)
+    }
+}
+
 fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
     head(mut v, s.t("Ajustes", "Settings"), "", k)
     card(mut v, "colours", s.t("Colores", "Colours"), k) { v =>
@@ -223,6 +242,7 @@ fn settings(s: State, k: Look, w: f32, mut v: ui.View<Msg>) {
             choice(mut v, "en", "English", !s.prefs.spanish, k, .Spanish(false))
         }
     }
+    agent(s, k, mut v)
     card(mut v, "limits", s.t("Lo que Android no deja", "What Android does not allow"), k) { v =>
         write(mut v, "a", s.t("Portapapeles: desde Android 10, una app en segundo plano no puede leerlo. Para mandar lo que copiaste en el teléfono, usá el mosaico de ajustes rápidos o el botón de la notificación de Aesy.", "Clipboard: since Android 10 a background app cannot read it. To send what you copied on the phone, use the quick settings tile or the button in Aesy's notification."), 13.0, PLAIN, k.ink)
         write(mut v, "b", s.t("Códigos: desde Android 15, el sistema oculta los códigos de un solo uso en las notificaciones. Acá llegan ocultos, a propósito.", "Codes: since Android 15 the system hides one-time codes in notifications. They arrive hidden here, on purpose."), 13.0, PLAIN, k.ink)

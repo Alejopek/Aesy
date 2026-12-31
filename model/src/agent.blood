@@ -1,0 +1,16 @@
+namespace aesy.model
+
+/// AG-1: qué puede preguntar un agente de IA por `aesy mcp`. Lo escribe la ventana y lo lee cada pregunta.
+@derive(Copy, Eq, Show)
+pub struct Agent { pub on: bool = false, pub notices: bool = false }
+
+pub const AGENT_FILE: str = "agente.json"
+
+/// Lo que no se entienda queda apagado, y los avisos sin lo demás no valen nada.
+pub fn Agent.parse(bytes: [u8]) -> Agent {
+    let root = aesy.core.parse_json(bytes, 4096) ?? return Agent {}
+    let on = aesy.core.yes(root, "on")
+    Agent { on, notices: on && aesy.core.yes(root, "notices") }
+}
+
+pub fn Agent.encode(a: Agent) -> str { "{\"on\":${a.on},\"notices\":${a.on && a.notices}}\n" }

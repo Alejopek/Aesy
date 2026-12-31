@@ -457,3 +457,16 @@ La revisión encontró que Android puede dar el mismo nombre a dos archivos igua
 en los nombres de carpeta: buscándola con el original se hacía una por archivo. Queda sin resolver, por raro: si se saca la tarjeta
 en medio de una bajada, el pedazo queda ahí con nombre oculto. Y si en la carpeta elegida ya hay un archivo llamado como la que
 llega, cada archivo cae en una carpeta numerada; no se pierde nada.
+
+## 2026-12-30 · Un agente de IA solo pregunta
+
+`aesy mcp` va dentro del programa de terminal y habla con el servicio por el mismo socket: nada nuevo en el servicio. Junta lo
+que manda `watch` con `aesy.model` y corta al llegar la respuesta a una orden que no existe, con 5 s de plazo por `Poll` (las
+tareas de Blood piden que todos los servicios sean `shareable`, y estos no lo son).
+
+Solo lee, y está apagado hasta que exista `agente.json` (AG-1 a AG-6). Se descartaron las herramientas para contestar o mandar:
+un aviso es texto de un desconocido y podría dirigirlas.
+
+La especificación vigente (2026-07-28) sacó `initialize` y `ping` y pide `server/discover` con la versión en cada pedido. Se
+sirven las dos formas: la nueva, y el saludo de 2025-11-25 y 2025-06-18, que es el que usan los clientes de hoy. Las anteriores
+a esas no: 2025-03-26 obliga a aceptar lotes.

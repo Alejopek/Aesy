@@ -14,6 +14,7 @@ priv const USAGE: str = "Uso: aesy ORDEN [EQUIPO] [DATOS]
   send EQUIPO RUTA...           manda archivos o carpetas y muestra el avance
   cancel EQUIPO                 corta las transferencias con ese equipo
   watch                         muestra las novedades en JSON
+  mcp                           deja preguntar a un agente de IA (MCP); apagado de entrada
   --version                     qué versión es esta
 
 EQUIPO es el nombre, el ID o el comienzo del ID."
@@ -32,6 +33,7 @@ priv const USAGE_EN: str = "Usage: aesy COMMAND [DEVICE] [DATA]
   send DEVICE PATH...           sends files or folders and shows the progress
   cancel DEVICE                 stops the transfers with that device
   watch                         prints what happens, as JSON
+  mcp                           lets an AI agent ask (MCP); off by default
   --version                     which version this is
 
 DEVICE is its name, its ID or the start of the ID."
@@ -43,17 +45,28 @@ priv fn in_spanish() -> bool needs { std.sys.Env } {
 priv fn t(es: str, en: str) -> str needs { std.sys.Env } { if in_spanish() { es.clone() } else { en.clone() } }
 
 @derive(Copy, Eq, Show)
-priv enum Stop { Usage, NoDaemon, Closed, NoDevice, Ambiguous }
+enum Stop { Usage, NoDaemon, Closed, NoDevice, Ambiguous }
 
-priv linear struct Daemon { fd: std.os.Fd, rx: std.bytes.Bytes }
+linear struct Daemon { fd: std.os.Fd, rx: std.bytes.Bytes }
 
-priv fn Daemon.open() -> Daemon needs { std.sys.Unix, std.sys.Env } fails { Stop } {
-    let path = std.sys.Env.var("AESY_SOCKET") ?? "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/aesy.sock"
+/// Un cliente de MCP puede arrancarlo sin `XDG_RUNTIME_DIR`: systemd siempre la pone acá.
+priv fn runtime_dir() -> str needs { std.sys.Unix, std.sys.Env, std.sys.Net } {
+    let given = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if given.starts_with("/") { return given }
+    let .Ok((a, b)) = move (try std.sys.Unix.pair()) else { return "" }
+    defer std.sys.Net.close_quiet(move a)
+    defer std.sys.Net.close_quiet(move b)
+    let .Ok(me) = (try std.sys.Unix.peer(a)) else { return "" }
+    "/run/user/${me.uid()}"
+}
+
+fn Daemon.open() -> Daemon needs { std.sys.Unix, std.sys.Env, std.sys.Net } fails { Stop } {
+    let path = std.sys.Env.var("AESY_SOCKET") ?? "${runtime_dir()}/aesy.sock"
     let .Ok(fd) = (try std.sys.Unix.connect(path)) else { fail Stop.NoDaemon }
     Daemon { fd, rx: std.bytes.Bytes.new() }
 }
 
-priv fn Daemon.close(move d: Daemon) needs { std.sys.Net } {
+fn Daemon.close(move d: Daemon) needs { std.sys.Net } {
     let Daemon { fd, .. } = move d
     std.sys.Net.close_quiet(move fd)
 }
@@ -154,9 +167,11 @@ priv fn Daemon.packet(mut d: Daemon, id: str, kind: str, body: (mut std.json.Wri
     })?
 }
 
-priv fn run() -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+priv fn run() -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Clock } fails { Stop } {
     let order = arg(0)?
     if order == "--version" { print("aesy ${aesy.core.RELEASE}\n"); return 0 }
+    // Antes de conectarse: el permiso se mira en cada llamada.
+    if order == "mcp" { return serve() }
     let d = Daemon.open()?
     defer d.close()
     if order == "connect" {

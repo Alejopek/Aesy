@@ -50,7 +50,7 @@ enum Page { Device, Add, Settings }
 
 /// Lo que hay que hacer afuera de la ventana. Lo hace `main`, que es quien puede.
 @derive(Eq, Show)
-enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon }
+enum Wish { Files { id: str, folder: bool }, Image, Folder, Start, Show(str), Prefs, Source, Adb { show: Feed, id: str }, Mirror { show: Feed, phone: Plugged }, Unmirror, Release, Browse, Icon, Agent }
 
 
 /// Un botón que se está manteniendo apretado.
@@ -111,6 +111,8 @@ enum Msg {
     Spanish(bool)
     Sound(bool)
     Glass(bool)
+    /// Qué le contesta `aesy mcp` a un agente de IA.
+    Agent(aesy.model.Agent)
     Icon(str)
     /// Esconde o trae la barra de los equipos.
     Rail
@@ -151,6 +153,7 @@ struct State {
     clipping: bool = false
     mirror: Mirror = .Idle
     release: aesy.model.Release = .Idle
+    agent: aesy.model.Agent = aesy.model.Agent {}
     /// La que eligió la persona. La que de verdad se usa la dice el servicio.
     folder: str = ""
     /// Recién elegida: falta que el servicio vuelva a arrancar.
@@ -358,6 +361,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Spanish(on) => { s.prefs.spanish = on; s.wishes.push(.Prefs) }
         .Sound(on) => { s.prefs.sound = on; s.wishes.push(.Prefs); if on { s.sound(.On) } }
         .Glass(on) => { s.prefs.glass = on; s.wishes.push(.Prefs) }
+        .Agent(agent) => { s.agent = agent; s.wishes.push(.Agent) }
         .Icon(id) => { s.prefs.icon = move id; s.wishes.push(.Prefs); s.wishes.push(.Icon) }
         .Rail => { s.prefs.rail = !s.prefs.rail; s.wishes.push(.Prefs) }
         .Source(source) => { s.source = source; s.wishes.push(.Source) }

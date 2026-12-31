@@ -67,6 +67,8 @@ priv fn read(path: str, max: u64) -> str needs { std.sys.Fs } {
     bytes.to_str() ?? ""
 }
 
+priv fn agent_of(p: aesy.theme.Places) -> aesy.model.Agent needs { std.sys.Fs } { aesy.model.Agent.parse(std.bytes.of_str(read("${p.config}/${aesy.model.AGENT_FILE}", MAX_CONFIG))) }
+
 priv fn save(p: aesy.theme.Places, name: str, text: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.write_atomic("${p.config}/$name", std.bytes.of_str(text))) is .Ok(_)
 }
@@ -163,6 +165,8 @@ priv fn grant(mut s: State, mut o: Outside, mut links: Links, p: aesy.theme.Plac
             .Start => o.start_service("StartUnit"),
             .Show(path) => o.reveal(path),
             .Prefs => if !save(p, "ventana.json", s.prefs.encode()) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
+            // Si no se pudo guardar, se muestra lo que sigue valiendo: decir «apagado» sin que lo esté sería peor que el error.
+            .Agent => if !save(p, aesy.model.AGENT_FILE, s.agent.encode()) { s.agent = agent_of(p); s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) },
             .Source => {
                 if !save(p, "tema.json", s.source.encode()) { s.say(s.t("No se pudieron guardar los ajustes.", "The settings could not be saved.")) }
                 s.reload(p)
@@ -212,7 +216,7 @@ priv fn run() -> u8 needs { World, ui.WindowHost, aesy.drop.Sys, aesy.glass.Sys 
     for dir in [std.path.parent(p.config) ?? "/", p.config.clone()] { let _ = try std.sys.Fs.create_dir(dir) }
     let source = aesy.theme.Source.parse(read("${p.config}/tema.json", MAX_CONFIG)) ?? .Caelestia
     let start = (source.palette(read(p.scheme, MAX_CONFIG)) ?? aesy.theme.Palette.from_seed(aesy.theme.FALLBACK_SEED, true)).layered()
-    let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: Paint.of(start), to: Paint.of(start), now: std.sys.Clock.now(), folder: read("${p.config}/carpeta", MAX_CONFIG) }
+    let s = State { prefs: Prefs.parse(read("${p.config}/ventana.json", MAX_CONFIG), in_spanish()), source, from: Paint.of(start), to: Paint.of(start), now: std.sys.Clock.now(), folder: read("${p.config}/carpeta", MAX_CONFIG), agent: agent_of(p) }
     // Una versión nueva puede traerlo dibujado de otra manera.
     if s.prefs.icon != USUAL_ICON { let _ = wear_icon(data_home(), s.prefs.icon) }
     let o = Outside { bus: aesy.dbus.Bus.new(own_uid() ?? 0) }
